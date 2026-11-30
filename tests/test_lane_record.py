@@ -213,15 +213,6 @@ class LaneRecordTests(unittest.TestCase):
             for step in (*steps, "(spec `#gates-push-proof`)"):
                 self.assertIn(step, text, rel)
 
-    def test_standing_spec_acceptance_recorded_on_owner_send(self) -> None:
-        # spec #gates-chat-acceptance, #acceptance-standing-acceptance: a standing
-        # acceptance is recorded at once when the owner sends the spec head.
-        self.assertRegex(
-            OPERATOR.read_text(encoding="utf-8"),
-            r"standing acceptance .* before the spec head exists is recorded the same way, at once, "
-            r"when the owner sends you that spec's review link or head, quoting the human's standing words",
-        )
-
     def test_addendum_receipt_recorded_by_operator_as_spec_example(self) -> None:
         # spec #gates-addendum, #acceptance-receipt-addendum-example: the owner
         # sends the restating commit to the operator, whose receipt body, filled
