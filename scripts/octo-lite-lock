@@ -336,9 +336,13 @@ def gb(size: int) -> str:
 def scoped(limit: int, argv: list[str]) -> list[str]:
     """argv run in a scope of the user's service manager held to limit bytes:
     past it the scope's largest process is ended, never swapped out, and its
-    other processes run on (#lock-limit)."""
+    other processes run on (#lock-limit). The scope stops with the unit this
+    command runs in, the last part of its cgroup, so the job never runs on past
+    the CPUs it held; a unit the manager does not know, such as an ssh
+    session's, still starts it."""
+    unit = Path("/proc/self/cgroup").read_text().rstrip().rsplit("/", 1)[-1]
     return ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={limit}",
-            "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "--", *argv]
+            "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-p", f"PartOf={unit}", "--", *argv]
 
 
 def unheld(limit: int) -> str | None:
@@ -421,9 +425,10 @@ def main(argv: list[str]) -> int:
         print(f"octo-lite-lock: the job runs with no memory limit, as the box cannot hold it to one: {why}",
               file=sys.stderr, flush=True)
         limit = None
-    pipe, _ = os.pipe()  # HOLDER's, its write end open until this command exits
-    run = argv if limit is None else scoped(
-        limit, ["sh", "-c", HOLDER.format(pid=os.getpid(), fd=pipe), "sh", *argv])
+    run = argv
+    if limit is not None:
+        pipe, _ = os.pipe()  # HOLDER's, its write end open until this command exits
+        run = scoped(limit, ["sh", "-c", HOLDER.format(pid=os.getpid(), fd=pipe), "sh", *argv])
     # returns once CMD runs, its dispositions its own
     job = subprocess.Popen(run, env={**os.environ, TOLD: str(len(held))})
     signal.signal(signal.SIGINT, signal.SIG_IGN)

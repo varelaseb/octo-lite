@@ -434,6 +434,31 @@ class LimitTest(BoxLockCase):
         self.assertEqual((run.returncode, run.stdout), (0, "ran\n"), run.stderr)
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{UNHELD.pattern}\Z")
 
+    def test_a_job_ends_when_the_unit_running_its_lock_stops(self):
+        # #lock-limit: the job's scope stops with the user unit its lock runs
+        # in, as herdr.service's, so it never runs on once its CPUs are free
+        unit = f"octo-lite-lock-test-{os.getpid()}-{time.monotonic_ns()}.service"
+        out = self.tmp / "mine.out"
+        started = subprocess.run(
+            ["systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no", f"--unit={unit}",
+             "-p", "KillMode=control-group", "-p", f"StandardOutput=file:{out}", f"--working-directory={self.tmp}",
+             "-E", f"XDG_STATE_HOME={self.env['XDG_STATE_HOME']}",
+             *self.boxed("mine", job=f'echo $$ >"$0.pid"; {JOB}')], capture_output=True, text=True)
+        if started.returncode:
+            self.skipTest(f"no user service manager to run the lock in: {started.stderr.strip()}")
+        self.addCleanup(self.end, "mine")
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", unit], capture_output=True)
+        self.wait_ran("mine")
+        if unheld := UNHELD.search(out.read_text()):
+            self.skipTest(f"the box cannot hold a job to a limit: {unheld[1]}")
+        pid = int(self.read("mine", "pid"))
+        self.servers.append(pid)  # one running on is ended, and waited for, as the test ends
+        subprocess.run(["systemctl", "--user", "stop", unit], check=True)
+        deadline = time.monotonic() + 10
+        while alive(pid):
+            self.assertLess(time.monotonic(), deadline, "the job runs on past its lock")
+            time.sleep(0.02)
+
 
 class MergeTest(BoxLockCase):
     def test_a_merge_path_job_runs_before_every_job_waiting(self):
