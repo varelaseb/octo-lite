@@ -94,7 +94,8 @@ named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
 before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief via `herdr-say`); Codex only when the operator
+(`-- claude`, CLI default model; brief, then `/goal`, in the
+[spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
 explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and only one integrator writes the integration branch.
 
@@ -123,8 +124,9 @@ tickets.
 
 Use `herdr-say` for commands. It returns only once Herdr has observed the
 target change state, so delivery needs no separate acknowledgement. Send each
-message that sets a worker to work (brief, resume, repair) with
-`herdr-await <name> <message>` instead, by name, on Claude run in the
+message that sets a worker to work (brief, resume, repair), or the `/goal`
+that follows a brief in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent),
+with `herdr-await <name> <message>` instead, by name, on Claude run in the
 background, never `herdr agent wait` yourself, and when that wait ends follow
 the [wait recipe](../herdr-comms/SKILL.md#wait-on-an-agent)
 (`spec/domains/herdr-transport.spec.html#roles-goal`, `#transport-await`).
