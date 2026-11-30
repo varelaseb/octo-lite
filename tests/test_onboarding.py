@@ -341,6 +341,7 @@ class OnboardingTest(unittest.TestCase):
             (root / path).write_text(text)
         (root / "scripts").mkdir()
         self.installer = shutil.copy2(INSTALLER, root / "scripts/install-octo-lite")
+        shutil.copy2(ROOT / "scripts/x-search", root / "scripts/x-search")  # the X token's check
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         checkout, other = (self.prefix.parent / name for name in ("project", "old-clone"))
         for clone in (checkout, other):
@@ -454,6 +455,7 @@ class AfterPullTest(unittest.TestCase):
         (self.upstream / "agents/role.md").write_text("role\n")
         (self.upstream / "package-lock.json").write_text("{}")
         shutil.copy2(INSTALLER, self.upstream / "scripts/install-octo-lite")
+        shutil.copy2(ROOT / "scripts/x-search", self.upstream / "scripts/x-search")  # the X token's check
         self.git(self.upstream, "init", "-q")
         self.commit("installer")
         self.clone = base / "clone"

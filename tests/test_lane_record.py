@@ -1180,45 +1180,15 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("each in its own worktree and branch off the lane branch in the goal's repository", team)
         self.assertIn("each briefed with your brief's goal and its repository", team)
 
-    def test_researcher_hands_the_x_token_to_curl_on_stdin_only(self) -> None:
-        # spec #roles-research-x, #acceptance-research-x, #acceptance-research-x-missing:
-        # the researcher reads the token from the X credential file at each search
-        # and no command line holds it; with no file, or one whose line holds no
-        # value, no search runs. It takes the line's value as the installer's
-        # check does, one pair of matching quotes around it dropped, never
-        # running the file (spec/domains/install.spec.html#acceptance-x-token-quoted,
-        # #install-x-token).
+    def test_researcher_searches_x_through_x_search_alone(self) -> None:
+        # spec #roles-research-x, #acceptance-research-x-no-read: the researcher
+        # searches X with x-search, which reads the token itself
+        # (tests/test_x_search.py), so nothing its contract has it run names the
+        # X credential file or holds the token.
         text = (ROOT / "agents/researcher.md").read_text(encoding="utf-8")
-        block = next(b for _, b in re.findall(r"\n( *)```sh\n(.*?)\n\1```", text, flags=re.DOTALL) if "x.env" in b)
-        with tempfile.TemporaryDirectory() as tmp:
-            home, out, bin_ = Path(tmp, "home"), Path(tmp, "out"), Path(tmp, "bin")
-            for d in (home / ".config/workbench", out, bin_):
-                d.mkdir(parents=True)
-            (bin_ / "curl").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$OUT/argv"\ncat > "$OUT/stdin"\n')
-            (bin_ / "curl").chmod(0o755)
-            env = {**os.environ, "HOME": str(home), "OUT": str(out), "PATH": f"{bin_}:{os.environ['PATH']}"}
-            run = lambda: subprocess.run(["bash", "-c", block], env=env, capture_output=True, text=True)
-            run()
-            self.assertFalse((out / "argv").exists(), "searched with no X credential file")
-            for held in ("", "X_BEARER_TOKEN=\n", "TOKEN=kept\n"):
-                (home / ".config/workbench/x.env").write_text(held)
-                run()
-                self.assertFalse((out / "argv").exists(), f"searched with no X token: {held!r}")
-            # One pair of matching quotes around the value is dropped, as a shell
-            # assignment holds it; sourcing would run the planted command.
-            for n, quote in enumerate(("'", '"', "")):
-                with self.subTest(quote=quote):
-                    for f in ("argv", "stdin"):
-                        (out / f).unlink(missing_ok=True)
-                    token = f"AAAA%3D{n}$(touch {out}/ran)secret"
-                    (home / ".config/workbench/x.env").write_text(f"X_BEARER_TOKEN={quote}{token}{quote}\n")
-                    run()
-                    argv = (out / "argv").read_text()
-                    self.assertEqual((out / "stdin").read_text(), f"Authorization: Bearer {token}\n")
-                    self.assertFalse((out / "ran").exists(), "ran the X credential file")
-                    self.assertNotIn("secret", argv)
-                    self.assertIn("https://api.x.com/2/tweets/search/recent", argv)
-        self.assertNotRegex(block, r"\s(-v|--verbose|--trace\S*)\s")  # each prints the header
+        self.assertIn("`x-search '<query> -is:retweet'`", text)
+        for named in ("x.env", "X_BEARER_TOKEN", "Bearer", "api.x.com"):
+            self.assertNotIn(named, text)
 
     def test_report_skill_states_the_folder_other_lanes_read(self) -> None:
         # spec #roles-report, #boundary-report, #delivery-notes, #store-research:
