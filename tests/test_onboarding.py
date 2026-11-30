@@ -12,7 +12,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from tests.test_herdr import FAKE_HERDR, fake_herdr_env
+from tests.test_herdr import FAKE_HERDR, PART, fake_herdr_env
 from tests.test_install_keys import give_keys, install_command, main_installer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -350,6 +350,7 @@ class OnboardingTest(unittest.TestCase):
             (root / path).write_text(text)
         (root / "scripts").mkdir()
         self.installer = shutil.copy2(INSTALLER, root / "scripts/install-octo-lite")
+        shutil.copy2(ROOT / "scripts/x-search", root / "scripts/x-search")  # the X token's check
         (twin / "agents/skills/tdd").mkdir(parents=True)
         for clone in (root, twin):
             subprocess.run(["git", "init", "-q", str(clone)], check=True)
@@ -464,6 +465,7 @@ class AfterPullTest(unittest.TestCase):
         (self.upstream / "agents/role.md").write_text("role\n")
         (self.upstream / "package-lock.json").write_text("{}")
         shutil.copy2(INSTALLER, self.upstream / "scripts/install-octo-lite")
+        shutil.copy2(ROOT / "scripts/x-search", self.upstream / "scripts/x-search")  # the X token's check
         self.git(self.upstream, "init", "-q")
         self.commit("installer")
         self.clone = base / "clone"
@@ -652,8 +654,7 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(tomllib.loads(self.onboarding.read_text()), {**before, "operating_model": str(model)})
         self.started(self.spawn("w1"))
-        argv = Path(self.env["FAKE_START_ARGV"]).read_text().split("\0")
-        self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], str(model))
+        self.assertEqual(Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text(), PART.read_text() + "\n# Model\n")
 
     def spawn(self, name, *extra):
         return subprocess.Popen(

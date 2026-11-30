@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# x-search '<query>': one X API v2 recent search with the box's X token, up to
+# 100 posts with their dates and authors (octo-lite.spec.html#roles-research-x).
+# It reads the token from the X credential file itself before each search, so
+# no command an agent runs names that file or holds the token, and a new token
+# works at the next search. It is the file's one reader, the installer's check
+# included (install.spec.html#install-x-token): the line's value without one
+# surrounding pair of matching quotes, never sourced, so nothing in it runs.
+# The token reaches curl on its standard input, never its command line, and no
+# output holds it.
+# Out: X's answer on standard output; anything but posts also one line on
+# standard error, and the exit status tells them apart:
+#   0 X answered, with the posts found, if any
+#   1 no X token in the file, which the line names
+#   2 X refused the token (401, 403), with X's status and answer
+#   3 X may not be searched now, its 429 for a rate limit or a spent monthly
+#     cap with X's answer, or X did not answer: the token may be good
+#   4 X answered the query with an error, such as a 400, with X's answer
+set -euo pipefail
+[[ $# -eq 1 ]] || { echo "usage: x-search '<query>'" >&2; exit 64; }
+file="$HOME/.config/workbench/x.env"
+token="$(sed -n "/^X_BEARER_TOKEN=/{s///;s/^\([\"']\)\(.*\)\1\$/\2/;p;}" "$file" 2>/dev/null)" || true
+[[ -n "$token" ]] || { echo "x-search: no X token in $file" >&2; exit 1; }
+out="$(curl -s --max-time 10 -w '\n%{http_code}' -H @- --get https://api.x.com/2/tweets/search/recent \
+  --data-urlencode "query=$1" --data-urlencode max_results=100 \
+  --data-urlencode tweet.fields=created_at,author_id --data-urlencode expansions=author_id \
+  --data-urlencode user.fields=username,name <<<"Authorization: Bearer $token")" || true
+status="${out##*$'\n'}" status="${status#000}" # curl's 000: no answer
+body="${out%$'\n'*}" answer=""
+[[ -z "$body" ]] || printf '%s\n' "$body"
+[[ "$body" =~ \"(title|detail)\":\ ?\"([^\"]*)\" ]] && answer=" ${BASH_REMATCH[2]}"
+case "$status" in
+  2??) exit 0 ;;
+  401|403) echo "x-search: X token refused by X ($status$answer)" >&2; exit 2 ;;
+  429) echo "x-search: X answered ($status$answer)" >&2; exit 3 ;;
+  ""|5??) echo "x-search: X did not answer${status:+ ($status)}" >&2; exit 3 ;;
+  *) echo "x-search: X answered ($status$answer)" >&2; exit 4 ;;
+esac

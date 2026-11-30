@@ -4,7 +4,9 @@ spec/domains/octo-lite.spec.html#roles-report-folder; criterion
 #acceptance-report-folder. It runs the skill's own self-check.mjs by the command
 its SKILL.md gives, through the installed skill link, in a browser: run
 `npm ci && npx playwright-core install chromium` at the clone root once per
-clone. No fixture links outside the folder, so no test fetches."""
+clone. Only the GitHub fixture links outside the folder, into repos no one
+can fetch anonymously, which a stand-in `gh` on PATH answers as the box's
+authenticated gh would."""
 
 from __future__ import annotations
 
@@ -97,6 +99,28 @@ class ReportSelfCheckTest(unittest.TestCase):
             f"round-1/summary.html: {rules}",
             "round-1/summary.html: anchor !r not unique or not its id",
         })
+
+    def test_a_link_into_a_private_github_repo_reads_through_gh(self) -> None:
+        repo, sha = "varelaseb/report-fixture-private", "0123456789abcdef0123456789abcdef01234567"
+        at = f"repos/{repo}"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "reads").write_text("\n".join([at, f"{at}/contents/docs/a.md?ref={sha}",
+                                                  f"{at}/contents/docs?ref=feature/x", f"{at}/pulls/7"]) + "\n")
+        (bin_dir / "gh").write_text('#!/bin/sh\nfor a; do last=$a; done\n'
+                                    'grep -qxF -- "$last" "$(dirname "$0")/reads" && exit 0\n'
+                                    "echo 'gh: Not Found (HTTP 404)' >&2; exit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        self.env["PATH"] = f"{bin_dir}:{self.env['PATH']}"
+        reads = [f"https://github.com/{repo}", f"https://github.com/{repo}/blob/{sha}/docs/a.md#L3",
+                 f"https://raw.githubusercontent.com/{repo}/{sha}/docs/a.md",
+                 f"https://github.com/{repo}/tree/feature/x/docs", f"https://github.com/{repo}/pull/7"]
+        unread = [f"https://github.com/{repo}/blob/{sha}/docs/gone.md", f"https://github.com/{repo}/blob/main/docs/a.md",
+                  f"https://github.com/{repo}/pull/8", "https://github.com/varelaseb/report-fixture-unread"]
+        links = " ".join(f'<a href="{u}">{i}</a>' for i, u in enumerate(reads + unread))
+        folder = write(self.tmp / "gh", {"summary.html": page(SUMMARY), "query-a.txt": "query=ship weekly\n",
+                                         "findings.html": page(FINDINGS + f'\n<p data-anchor="gh" id="gh">{links}</p>')})
+        self.assertEqual(set(self.self_check(folder)), {f"findings.html: {u} answers gh: Not Found (HTTP 404)" for u in unread})
 
 
 if __name__ == "__main__":

@@ -37,8 +37,9 @@ def run(argv, env):
 
 
 class RecorderInstallTest(unittest.TestCase):
-    """A fresh clone carrying this clone's installer and ignores, the recorder's
-    stand-in folder and its lockfile, on a box where the Stageshow fetch fails."""
+    """A fresh clone carrying this clone's installer, the X search its key check
+    runs, and its ignores, the recorder's stand-in folder and its lockfile, on a
+    box where the Stageshow fetch fails."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -54,7 +55,7 @@ class RecorderInstallTest(unittest.TestCase):
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         upstream = base / "upstream"
-        for rel in ("scripts/install-octo-lite", ".gitignore", "Skillfile", "Skillfile.lock"):
+        for rel in ("scripts/install-octo-lite", "scripts/x-search", ".gitignore", "Skillfile", "Skillfile.lock"):
             (upstream / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, upstream / rel)
         (upstream / "agents").mkdir()

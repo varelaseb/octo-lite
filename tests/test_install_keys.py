@@ -2,7 +2,8 @@
 by --check; --undo leaves its file. The X token is the first such key.
 Spec: spec/domains/install.spec.html#install-keys and #install-x-token;
 criteria #acceptance-keys-rule (project rule) and every #acceptance-x-token-*
-but -after-pull, which tests/test_onboarding.py's after-pull box proves. X is
+but -after-pull, which tests/test_onboarding.py's after-pull box proves. The
+check proves the X token through x-search (tests/test_x_search.py). X is
 tests/floor-bin/curl: no test calls X."""
 
 from __future__ import annotations

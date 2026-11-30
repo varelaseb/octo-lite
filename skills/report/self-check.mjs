@@ -3,7 +3,30 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
+import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright-core'
+
+// A link into a GitHub repo that anonymous fetch cannot read, such as a private one, is read through the box's authenticated gh, its API,
+// never its token: each API path the link can name (a blob, tree, or raw link's once per way its ref and path split) until one answers.
+function ghPaths(url) {
+  const { hostname, pathname } = new URL(url), raw = hostname === 'raw.githubusercontent.com'
+  const [owner, repo, ...rest] = pathname.split('/').filter(Boolean)
+  if (!repo || !(raw || hostname === 'github.com')) return []
+  const [kind, ...tail] = raw ? ['raw', ...rest] : rest, at = `repos/${owner}/${repo}`
+  if (!kind) return [at]
+  if (['blob', 'tree', 'raw'].includes(kind)) return tail.map((_, i) => `${at}/contents/${tail.slice(i + 1).join('/')}?ref=${tail.slice(0, i + 1).join('/')}`)
+  const api = { pull: 'pulls', issues: 'issues', commit: 'commits' }[kind]
+  return api && tail[0] ? [`${at}/${api}/${tail[0]}`] : []
+}
+function viaGh(paths, r) {
+  let first
+  for (const api of paths) {
+    const g = spawnSync('gh', ['api', '--silent', api], { encoding: 'utf8', timeout: 20000 })
+    if (g.status === 0) return { status: 200 }
+    first ??= { status: g.error?.message ?? g.stderr.trim() }
+  }
+  return first ?? r
+}
 
 const dir = path.resolve(process.argv[2])
 const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])
@@ -42,7 +65,8 @@ for (const file of walk(dir).filter(f => f.endsWith('.html'))) {
       if (!fs.existsSync(to)) bad.push(`${at}: ${link} not found`)
       else if (hash && to.endsWith('.html') && !fs.readFileSync(to, 'utf8').includes(`id="${hash}"`)) bad.push(`${at}: ${link} has no such anchor`)
     } else if (/^https?:/.test(target)) {
-      const r = await fetch(target, { signal: AbortSignal.timeout(20000) }).catch(e => ({ status: e.message }))
+      let r = await fetch(target, { signal: AbortSignal.timeout(20000) }).catch(e => ({ status: e.message }))
+      if (!(r.status < 400)) r = viaGh(ghPaths(target), r)
       if (!(r.status < 400)) bad.push(`${at}: ${link} answers ${r.status}`)
     }
   }

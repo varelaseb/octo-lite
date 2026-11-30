@@ -179,9 +179,16 @@ token researchers search X with, kept as `X_BEARER_TOKEN=<token>` in
 never overwrites it, takes the key from its variable (`X_BEARER_TOKEN`) when
 set, and else asks only at a terminal, so piped consent answers are never read
 as a key; skipping writes nothing. `--check` proves each key with the cheapest
-call that uses it, for X one recent search: a missing or refused key is a
-problem, X not answering a stdout line. `--undo` leaves each key's file: the
-box owner deletes it.
+call that uses it, for X one recent search through `x-search`: a missing or
+refused key is a problem, X's 429 or X not answering a stdout line. `--undo`
+leaves each key's file: the box owner deletes it.
+
+`x-search '<query>'`, also on `PATH`, is the one X API v2 recent search
+researchers run: it reads the X token from `~/.config/workbench/x.env` itself
+before each search, so no command an agent runs names the file or holds the
+token, and prints X's answer, up to 100 posts with their dates and authors.
+When it cannot search, its error line and exit status say why
+([scripts/x-search](scripts/x-search)).
 
 `octo-lite-start`, installed on `PATH`, creates a Herdr space labelled with the
 lane name and starts the lane's orchestrator alone in it at the worktree,
