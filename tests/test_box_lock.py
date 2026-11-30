@@ -2,12 +2,13 @@
 in line, merge-path jobs first, short jobs beside them, while each one's
 share of memory is free, tells a waiting job its place, the jobs ahead of it,
 and what it waits on, tells a job the commit it starts on, pins each job to its
-CPUs and tells it their count, runs a nested job at once on its outer job's
-CPUs, caps the jobs naming a resource, keeps jobs of an earlier lock and a job
-that locks heavy.lock whole safe, and is also box-heavy. Spec:
+CPUs and tells it their count, holds each job to its memory limit, runs a
+nested job at once on its outer job's CPUs under its limit, caps the jobs
+naming a resource, keeps jobs of an earlier lock and a job that locks
+heavy.lock whole safe, and is also box-heavy. Spec:
 spec/domains/box-lock.spec.html, every criterion, one test each. Real flocks
-under a temporary XDG_STATE_HOME; the lock's CPU count and the box's memory
-are faked, never the box's."""
+and memory limits under a temporary XDG_STATE_HOME; the lock's CPU count and
+the box's memory are faked, never the box's, so a limit is small."""
 
 from __future__ import annotations
 
@@ -41,6 +42,14 @@ MEMORY = re.compile(r"octo-lite-lock: place 1 in line; waiting for (\S+ GB) of m
 RESOURCE = re.compile(r"octo-lite-lock: waiting for (\S+), which fits (\d+) jobs at once, all running\n")
 # The wait line as Command time reads it (scripts/octo-lite-command-time).
 TIME_WAIT = re.compile(r"^flock: getting lock took ([0-9.]+) seconds$", re.M)
+# The line a job held to no memory limit is told as it starts, naming why.
+UNHELD = re.compile(r"octo-lite-lock: the job runs with no memory limit, as the box cannot hold it to one: (\S.*)\n")
+# That line where it may be, on a box that cannot hold a job to a limit.
+MAYBE_UNHELD = f"(?:{UNHELD.pattern})?"
+# The line a job is told as it ends past its limit, naming the limit.
+REACHED = re.compile(r"octo-lite-lock: the job reached its memory limit, (\S+ GB); its largest process was ended\n")
+# A process growing to 0.3 GB, past the 0.2 GB a test holds its job to.
+GROW = "python3 -c 'b\"x\" * 3 * 10**8'"
 BEFORE = "93d480f"  # the lock as octo-lite ran it before merge-path jobs lined up first
 MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside the rest
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
@@ -65,7 +74,7 @@ sys.exit(lock.main(sys.argv[4:]))
 # workers, which they are, and the count it is told, says it runs, and runs
 # until the test ends it.
 RECORD = ('nproc >"$0.cpus"; sed -n "s/^Cpus_allowed_list:\\s*//p" /proc/self/status >"$0.on"; '
-          'echo "${BOX_HEAVY_CORES-}" >"$0.told"; touch "$0.ran"; echo ran')
+          'cat /proc/self/cgroup >"$0.cgroup"; echo "${BOX_HEAVY_CORES-}" >"$0.told"; touch "$0.ran"; echo ran')
 UNTIL_END = 'until [ -e "$0.end" ]; do sleep 0.02; done'
 JOB = f"{RECORD}; {UNTIL_END}"
 # A heavy job that leaves a server running as it ends, until the test ends it.
@@ -104,11 +113,11 @@ class BoxLockCase(unittest.TestCase):
         self.servers: list[int] = []
         self.addCleanup(self.stop)
 
-    def set_free(self, gb: int) -> None:
-        """The faked box has gb GB of memory free."""
+    def set_free(self, gb: float, total: float = 64) -> None:
+        """The faked box has gb GB of its total GB of memory free."""
         new = self.tmp / "meminfo.new"
-        new.write_text(f"MemTotal: {64 * 10**9 // 1024} kB\nMemFree: 1024 kB\n"
-                       f"MemAvailable: {gb * 10**9 // 1024} kB\n")
+        new.write_text(f"MemTotal: {int(total * 10**9) // 1024} kB\nMemFree: 1024 kB\n"
+                       f"MemAvailable: {int(gb * 10**9) // 1024} kB\n")
         new.replace(self.meminfo)
 
     def spawn(self, name: str, argv: list[str], **popen) -> subprocess.Popen:
@@ -216,7 +225,7 @@ class BoxLockCase(unittest.TestCase):
             out = out[STANDING.match(out).end():]
         wait = WAIT.match(out)
         self.assertTrue(wait, out)
-        self.assertEqual(out[wait.end():], "ran\n")
+        self.assertRegex(out[wait.end():], rf"\A{MAYBE_UNHELD}ran\n\Z")
         return float(wait[1])
 
     def read(self, name: str, what: str) -> str:
@@ -337,7 +346,7 @@ class CoresTest(BoxLockCase):
                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
         self.assertEqual(run.returncode, 3)
         self.assertEqual(run.stdout, "out\n")
-        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}err\n\Z")
+        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{MAYBE_UNHELD}err\n\Z")
 
     def test_a_job_run_from_a_deleted_folder_runs_and_ends_as_its_command_did(self):
         # #lock-recipe, on this machine's own CPUs
@@ -381,6 +390,48 @@ class CoresTest(BoxLockCase):
         self.wait_ran("outer", "inner")
         self.assertEqual((self.cpus("inner"), self.read("inner", "told")), (2, "2"))
         self.assertEqual(self.read("inner", "on"), self.read("outer", "on"))
+        self.assertEqual(self.read("inner", "cgroup"), self.read("outer", "cgroup"),
+                         "under the outer job's limit (#lock-limit)")
+
+
+class LimitTest(BoxLockCase):
+    def held(self, name: str) -> str:
+        """name's output, once its lock ended, on a box that holds jobs to a limit."""
+        self.jobs[name].wait(30)
+        out = self.read(name, "out") + "\n"
+        if unheld := UNHELD.search(out):
+            self.skipTest(f"the box cannot hold a job to a limit: {unheld[1]}")
+        return out
+
+    def test_a_process_past_the_jobs_share_is_ended_the_job_told_and_others_run_on(self):
+        # #acceptance-lock-limit: a box of 64 CPUs and 3.2 GB, a job of 4
+        # running; the agent's job of 4's share 0.2 GB, 3 GB free
+        self.set_free(3, total=3.2)
+        self.start("first", "--cores", "4", cpus=64)
+        self.wait_ran("first")
+        self.start("mine", "--cores", "4", cpus=64, job=f'{GROW}; echo "grew $?"; {RECORD}')
+        out = self.held("mine")
+        self.assertEqual(self.jobs["mine"].returncode, 0, out)  # as its command ended
+        self.assertRegex(out, rf"\ngrew 137\nran\n{REACHED.pattern}\Z")
+        self.assertEqual(REACHED.findall(out), ["0.2 GB"])
+        self.assertIsNone(self.jobs["first"].poll(), "the first agent's job runs on")
+
+    def test_a_job_alone_is_held_to_the_memory_free_as_it_starts(self):
+        # #acceptance-lock-limit-free: 16 CPUs and 64 GB, 0.2 GB free, no
+        # other job; a job of 4's share 16 GB, the job itself growing
+        self.set_free(0.2)
+        self.start("mine", job=f"exec {GROW}")
+        out = self.held("mine")
+        self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
+        self.assertEqual(REACHED.findall(out), ["0.2 GB"])
+
+    def test_a_box_that_cannot_hold_a_limit_runs_the_job_and_says_why(self):
+        # #acceptance-lock-limit-none: no user service manager to reach
+        env = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+        run = subprocess.run(self.boxed("job", job=RECORD), env=env, cwd=self.tmp,
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual((run.returncode, run.stdout), (0, "ran\n"), run.stderr)
+        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{UNHELD.pattern}\Z")
 
 
 class MergeTest(BoxLockCase):
@@ -723,7 +774,7 @@ class HeadTest(BoxLockCase):
         head = self.commit(folder)
         self.start("job", cwd=folder, job=RECORD).wait(30)
         self.assertRegex(self.read("job", "out") + "\n",
-                         rf"\A{WAIT.pattern}octo-lite-lock: runs on commit {head}\nran\n\Z")
+                         rf"\A{WAIT.pattern}octo-lite-lock: runs on commit {head}\n{MAYBE_UNHELD}ran\n\Z")
 
     def test_a_job_is_told_the_commit_it_lined_up_on_when_its_folder_moved(self):
         # #acceptance-lock-head-moved: a box of 4 CPUs held by a job of 4
@@ -736,8 +787,8 @@ class HeadTest(BoxLockCase):
         head = self.commit(folder)
         self.end("other")
         self.assertEqual(self.jobs["mine"].wait(30), 0)
-        self.assertIn(f"\nocto-lite-lock: runs on commit {head}, lined up on commit {lined}\nran\n",
-                      self.read("mine", "out") + "\n")
+        self.assertRegex(self.read("mine", "out") + "\n",
+                         rf"\nocto-lite-lock: runs on commit {head}, lined up on commit {lined}\n{MAYBE_UNHELD}ran\n")
 
 
 class AliasTest(BoxLockCase):
@@ -842,7 +893,7 @@ class SignalTest(BoxLockCase):
         run = subprocess.run([str(LOCK), "sh", "-c", f"kill -{int(sig)} $$"],
                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
         self.assertEqual(run.returncode, -sig)
-        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}\Z")
+        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{MAYBE_UNHELD}\Z")
 
     def test_a_job_killed_by_sigkill_kills_the_command_by_it_too(self):
         self.killed_by(signal.SIGKILL)
