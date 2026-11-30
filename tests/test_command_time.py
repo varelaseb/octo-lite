@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,22 @@ INSTALLER = ROOT / "scripts" / "install-octo-lite"
 # skillfile and npm stubbed unreachable: installer runs never fetch.
 OFFLINE = f"{ROOT / 'tests' / 'offline-bin'}:{os.environ['PATH']}"
 LOOP = "Slow iteration loop"
+# On PYTHONPATH, a disk of the fullness FAKE_DISK holds (fixtures/disk).
+FAKE_DISK = ROOT / "tests" / "fixtures" / "disk"
+# Herdr, as herdr-say reaches it: each prompt's target and text, one JSON line.
+FAKE_HERDR = """#!/usr/bin/env bash
+[[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
+echo '{"result":{}}'
+"""
+# du over a box: sizes in KiB, children first, as du prints them, after
+# FAKE_DU_SLEEP seconds; it logs its niceness and arguments.
+FAKE_DU = """#!/usr/bin/env bash
+echo "$(nice) $*" >>"$FAKE_DU_LOG"
+sleep "${FAKE_DU_SLEEP:-0}"
+printf '%s\\t%s\\n' 31457280 /home/admin/worktrees/lane-a 31457300 /home/admin/worktrees \\
+  10485760 /home/admin/.cache/octo-lite 10485800 /home/admin/.cache \\
+  41943200 /home/admin 41943300 /home 4 /srv/small 94371840 /
+"""
 SECONDS = re.compile(r"(?:(\d+)m )?([0-9.]+)s")
 
 
@@ -43,7 +60,21 @@ class HookCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.state = self.tmp / "state"
-        self.env = {**os.environ, "XDG_STATE_HOME": str(self.state), "HOME": str(self.tmp)}
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        for name, text in (("herdr", FAKE_HERDR), ("du", FAKE_DU)):
+            (bindir / name).write_text(text)
+            (bindir / name).chmod(0o755)
+        self.disk, self.sent, self.du = self.tmp / "disk", self.tmp / "sent.jsonl", self.tmp / "du.log"
+        self.disk.write_text("50")
+        self.env = {**os.environ, "XDG_STATE_HOME": str(self.state), "HOME": str(self.tmp),
+                    "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_DISK": str(self.disk),
+                    "PYTHONPATH": os.pathsep.join(filter(None, (str(FAKE_DISK), os.environ.get("PYTHONPATH")))),
+                    "FAKE_SENT": str(self.sent), "FAKE_DU_LOG": str(self.du)}
+        # A Herdr session of its own: the hook scans the box's processes by
+        # session, so in the default one a concurrent run's wait would hold
+        # this run's report.
+        self.env["HERDR_SESSION"] = f"test-{uuid.uuid4().hex}"
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
@@ -56,6 +87,24 @@ class HookCase(unittest.TestCase):
     def hook(self, payload: dict | str) -> subprocess.CompletedProcess:
         text = payload if isinstance(payload, str) else json.dumps(payload)
         return subprocess.run([str(HOOK)], input=text, capture_output=True, text=True, env=self.env)
+
+    def operator(self, session: str | None = None, pane: str = "w9:p1") -> Path:
+        """The operator of Herdr session session, else the caller's: its file."""
+        state = self.state / "octo-lite/sessions" / (session or self.env["HERDR_SESSION"])
+        state.mkdir(parents=True, exist_ok=True)
+        (state / "operator.toml").write_text(f'pane = "{pane}"\n')
+        return state / "operator.toml"
+
+    def messages(self, count: int, within: float = 10.0) -> list:
+        """The operator's messages, once there are count of them, else at the bound."""
+        end = time.monotonic() + within
+        while time.monotonic() < end:
+            sent = [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+            if len(sent) >= count:
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)  # and no more after it
+        return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
 
     def told(self, result: subprocess.CompletedProcess, event: str = "PostToolUse") -> str:
         """The one line the agent is told, checked to only inform."""
@@ -140,7 +189,8 @@ class CommandTimeTests(HookCase):
 
 
 class BoxLockTests(HookCase):
-    """A real flock holder fixture: another job holds heavy.lock a while."""
+    """A real flock holder fixture, another job holding heavy.lock a while,
+    and real searches naming the box lock or quoting its wait line."""
 
     def hold_lock(self) -> Path:
         lock = self.state / "octo-lite" / "heavy.lock"
@@ -166,14 +216,22 @@ class BoxLockTests(HookCase):
         self.assertGreaterEqual(waited, 0.5)
         self.assertLess(ran, waited)
 
-    def test_unreported_wait_is_named_with_the_way_to_report_it(self) -> None:
-        command = f"flock {self.hold_lock()} sleep 0.1"
-        ms, output = self.run_command(command)
-        line = self.told(self.claude(command, ms, output=output))
-        told = re.fullmatch(r"octo-lite: this command took (\S+), including its wait for the box lock; "
-                            r"take the lock with flock --verbose to tell the wait apart\.", line)
-        self.assertTrue(told, line)
-        self.assertGreaterEqual(seconds(told.group(1)), 0.5)
+    def test_command_naming_the_box_lock_is_told_nothing_of_it(self) -> None:
+        command = f"grep -rn heavy.lock {self.repo}"
+        _, output = self.run_command(command)
+        self.assertEqual("octo-lite: this command took 1.2s.",
+                         self.told(self.claude(command, 1234, output=output)))
+
+    def test_wait_line_quoted_inside_a_longer_line_reports_no_wait(self) -> None:
+        (self.repo / "notes.py").write_text('WAIT = "flock: getting lock took 65.000000 seconds"\n')
+        command = f"grep -rn 'getting lock took' {self.repo}"
+        _, output = self.run_command(command)
+        self.assertIn("flock: getting lock took 65.000000 seconds", output)
+        self.assertEqual("octo-lite: this command took 1m 10s.",
+                         self.told(self.claude(command, 70000, output=output)))
+        self.codex("PreToolUse", command, "call_q")
+        line = self.told(self.codex("PostToolUse", command, "call_q", f"Output:\n{output}"))
+        self.assertRegex(line, r"^octo-lite: this command took \S+\.$")
 
 
 class SlowLoopTests(HookCase):
@@ -260,6 +318,215 @@ class InformOnlyTests(HookCase):
         for result in (self.claude("ls", 1234), self.codex("PreToolUse", "ls", "c1"),
                        self.codex("PostToolUse", "ls", "c1"), self.hook("not json")):
             self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
+
+
+class DiskWarningTests(HookCase):
+    """spec/domains/disk.spec.html#warning, every acceptance-disk-warn-*
+    criterion: the fixture disk (fixtures/disk) filled past each level by a
+    lane agent's command; the operator's pane gets herdr-say's prompt."""
+
+    FOLDERS = ("Folders holding the most: /home/admin/worktrees/lane-a 30.0 GiB,"
+               " /home/admin/.cache/octo-lite 10.0 GiB, /srv/small 4.0 KiB.")
+    TAIL = "Nothing was removed; each lane frees only what it made."
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.operator_file = self.operator()
+
+    def run_at(self, full: int, **env: str) -> str:
+        """A lane agent's command, run with the disk at full%: the line it is told."""
+        self.disk.write_text(str(full))
+        saved, self.env = self.env, {**self.env, **env}
+        try:
+            return self.told(self.claude("npm ci", 1234))
+        finally:
+            self.env = saved
+
+    def warning(self, full: int, free: str) -> str:
+        return f"octo-lite disk warning: the box's disk is {full}% full, {free} free. {self.FOLDERS} {self.TAIL}"
+
+    def test_operator_is_told_once_the_disk_passes_85(self) -> None:
+        # acceptance-disk-warn-first: df's Use%, 5% kept for root.
+        self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(84))
+        self.assertEqual([], self.messages(1, within=1))
+        self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(86))
+        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.messages(1))
+        self.assertRegex(self.du.read_text(), r"^[1-9]\d* -x\S* .*/$", "a niced du of the root filesystem")
+
+    def test_operator_is_told_no_more_while_the_disk_stays_under_90(self) -> None:
+        # acceptance-disk-warn-once.
+        self.run_at(86)
+        for full in (86, 87, 89, 85):
+            self.run_at(full)
+        self.assertEqual(1, len(self.messages(2, within=1.5)))
+
+    def test_operator_is_told_once_more_past_90(self) -> None:
+        # acceptance-disk-warn-second.
+        self.run_at(86)
+        self.messages(1)
+        self.run_at(91)
+        self.run_at(93)
+        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")], ["w9:p1", self.warning(91, "8.6 GiB")]],
+                         self.messages(3, within=2))
+
+    def test_a_jump_past_both_levels_is_one_message(self) -> None:
+        # warning-levels: one message, both levels told.
+        self.run_at(92)
+        self.run_at(86)
+        self.assertEqual([["w9:p1", self.warning(92, "7.6 GiB")]], self.messages(2, within=1.5))
+
+    def test_each_level_is_told_again_once_the_disk_was_back_under_80(self) -> None:
+        # acceptance-disk-warn-again.
+        self.run_at(91)
+        self.messages(1)
+        self.run_at(80)
+        self.run_at(86)
+        self.assertEqual(1, len(self.messages(2, within=1.5)), "re-armed before the disk was under 80%")
+        self.run_at(79)
+        self.run_at(86)
+        self.assertEqual([self.warning(91, "8.6 GiB"), self.warning(86, "13.3 GiB")],
+                         [text for _, text in self.messages(2)])
+
+    def test_the_check_starts_no_process_until_a_level_is_newly_reached(self) -> None:
+        # warning-check: the read is cheap. Under 85%, rearming included, and
+        # past a level already told, the hook starts no process: one would cost
+        # every command of every agent.
+        spawns = self.tmp / "spawns.log"
+        self.run_at(86)
+        self.messages(1)
+        for full in (87, 50, 82, 79):
+            self.run_at(full, FAKE_SPAWNS=str(spawns))
+        self.assertFalse(spawns.exists(), spawns.read_text() if spawns.exists() else "")
+        self.run_at(86)
+        self.assertEqual(2, len(self.messages(2)), "not told again after the disk was under 80%")
+
+    def test_a_told_level_outlasts_the_weekly_record_sweep(self) -> None:
+        # warning-levels: told once until the disk is under 80%, however long
+        # it stays full; a new session's sweep of week-old records keeps it.
+        self.run_at(86)
+        self.messages(1)
+        old = time.time() - 8 * 86400
+        for record in (self.state / "octo-lite/command-time").iterdir():
+            os.utime(record, (old, old))
+        self.told(self.claude("ls", 10, session="s-new"))
+        self.assertEqual(1, len(self.messages(2, within=1.5)), "told again once its record was a week old")
+
+    def test_concurrent_agents_tell_a_level_once(self) -> None:
+        # warning-levels: once per session, however many agents cross it at once.
+        self.disk.write_text("86")
+        payload = {"session_id": "s", "cwd": str(self.repo), "hook_event_name": "PostToolUse",
+                   "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""},
+                   "duration_ms": 10}
+        hooks = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  env=self.env) for _ in range(6)]
+        for n, hook in enumerate(hooks):
+            hook.communicate(json.dumps({**payload, "session_id": f"s{n}", "tool_use_id": f"u{n}"}))
+        self.assertEqual(1, len(self.messages(2, within=2)))
+
+    def test_each_session_has_its_operator_and_levels(self) -> None:
+        # warning-levels: per session, the operator in its operator.toml.
+        self.operator("s2", pane="w4:p7")
+        self.run_at(86)
+        self.run_at(86, HERDR_SESSION="s2")
+        self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.messages(2)))
+
+    def test_with_no_operator_the_agent_is_told_beside_its_result(self) -> None:
+        # acceptance-disk-warn-no-operator, warning-no-operator.
+        self.operator_file.unlink()
+        told = (f"octo-lite: this command took 1.2s. octo-lite disk warning: the box's disk is 86% full,"
+                f" 13.3 GiB free. {self.TAIL}")
+        self.assertEqual(told, self.run_at(86))
+        self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(87))
+        self.assertEqual([], self.messages(1, within=1))
+
+    def test_the_warning_only_informs(self) -> None:
+        # acceptance-disk-warn-inform, warning-inform: the command's result
+        # reaches the agent at once, as without the warning, while the warning
+        # names folders; it removes nothing; a failed read adds nothing.
+        keep = self.tmp / "scratch" / "tmp.x1"
+        keep.mkdir(parents=True)
+        (keep / "run.log").write_text("kept")
+        started = time.monotonic()
+        self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(95, FAKE_DU_SLEEP="3"))
+        self.assertLess(time.monotonic() - started, 2.5, "the hook waited on the warning")
+        self.assertEqual(1, len(self.messages(1)))
+        self.assertEqual("kept", (keep / "run.log").read_text())
+        self.disk.write_text("not a number")
+        self.assertEqual("octo-lite: this command took 1.2s.", self.told(self.claude("ls", 1234)))
+
+
+class StallReportTests(HookCase):
+    """spec/domains/herdr-transport.spec.html#transport-stall-report, criteria
+    #acceptance-stall-told and #acceptance-stall-awaited's operator half: a
+    Claude lane agent's turn a dropped connection ended, as Claude 2.1.328's
+    StopFailure input carries it; the operator's pane gets herdr-say's prompt.
+    Waits are processes started as herdr-await starts them, among the box's."""
+
+    NAME, PANE = "ann9999-stall-owner", "wZZ9:p2"
+    TOLD = ("octo-lite: ann9999-stall-owner (pane wZZ9:p2) stopped on an API error"
+            " (server_error: API Error: Connection lost mid-response.) with no wait on it."
+            " Resume it: herdr-await ann9999-stall-owner continue")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.operator()
+        self.env["HERDR_PANE_ID"] = self.PANE
+        self.session("s-owner", self.NAME)
+
+    def session(self, session: str, name: str, source: str = "user") -> None:
+        """Claude's own record of a session: herdr-spawn's --name is a user name."""
+        records = self.tmp / ".claude/sessions"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / f"{100 + len(list(records.iterdir()))}.json").write_text(json.dumps(
+            {"sessionId": session, "kind": "interactive", "name": name, "nameSource": source}))
+
+    def stop(self, session: str = "s-owner", **env: str | None) -> None:
+        """The agent's turn ends on a dropped connection; the hook tells it nothing."""
+        payload = {"session_id": session, "transcript_path": "/dev/null", "cwd": str(self.repo),
+                   "hook_event_name": "StopFailure", "error": "server_error",
+                   "last_assistant_message": "API Error: Connection lost mid-response.\nRetry later."}
+        run = {k: v for k, v in {**self.env, **env}.items() if v is not None}
+        result = subprocess.run([str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=run)
+        self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
+
+    def wait_on(self, target: str, **env: str) -> subprocess.Popen:
+        """A herdr-await of the owner's pane on target."""
+        wait = subprocess.Popen(["sleep", "60"], env={**self.env, "HERDR_PANE_ID": "wZZ9:p1",
+                                                       "HERDR_AWAIT_ON": target, **env})
+        self.addCleanup(wait.wait)
+        self.addCleanup(wait.kill)
+        return wait
+
+    def test_a_lane_agent_stopped_with_no_wait_on_it_is_told_to_the_operator(self) -> None:
+        # acceptance-stall-told.
+        self.stop()
+        self.assertEqual([["w9:p1", self.TOLD]], self.messages(1))
+
+    def test_only_a_wait_of_its_session_on_it_holds_the_report(self) -> None:
+        # acceptance-stall-awaited: that wait names it stalled; the operator
+        # is told nothing, the wait on it by name or by pane.
+        self.wait_on("ann9999-stall-worker")
+        self.wait_on(self.NAME, HERDR_SESSION="s2")
+        self.stop()
+        self.assertEqual(1, len(self.messages(1)), "a wait on another agent or of another session held it")
+        for target in (self.NAME, self.PANE):
+            wait = self.wait_on(target)
+            self.stop()
+            wait.kill()
+        self.assertEqual([["w9:p1", self.TOLD]], self.messages(2, within=1.5))
+
+    def test_only_a_lane_agents_stop_is_told(self) -> None:
+        # transport-stall-report: not the operator's own turn, a one-shot
+        # Claude a command of the pane ran, a Claude in no Herdr pane, or a
+        # turn in a session with no operator.
+        self.session("s-operator", "ops-10")
+        self.session("s-judge", "tmp-58", source="derived")
+        self.stop("s-operator", HERDR_PANE_ID="w9:p1")
+        self.stop("s-judge")
+        self.stop(HERDR_PANE_ID=None)
+        self.stop(HERDR_SESSION="s3")
+        self.stop()
+        self.assertEqual([["w9:p1", self.TOLD]], self.messages(2, within=1.5))
 
 
 class HooksInformRuleTests(HookCase):

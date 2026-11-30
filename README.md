@@ -17,6 +17,12 @@ client, product, or engagement.
   graph after acceptance, fills the ready ticket frontier with
   parallel Herdr workers, integrates onto one branch, runs review, and
   leaves one PR ready for human review.
+- Research reports: a `researcher` answers a question for a human as an
+  executive summary and its research findings, the `report` skill's two pages,
+  which any agent loads to answer in writing and Proof publishes for comments.
+- Self-improvement lanes: on a goal the human names, a steward and three
+  `scientist`s set the goal's check, run critiqued experiments from one shared
+  log, and keep only what the check shows better, on one PR.
 - Templates bundled inside skills, not copied as top-level target repo
   template files.
 
@@ -37,9 +43,11 @@ own skills.
 
 tdd and Stageshow are third-party skills pinned in `Skillfile`. tdd is
 committed; Stageshow never is: the installer fetches it at its pin with
-`skillfile install` and its filming dependencies with `npm ci`. When the fetch
-fails it links everything else, then exits non-zero, its last line
-`Stageshow not installed` naming why and the step that fixes it.
+`skillfile install`, its filming dependencies with `npm ci`, and the Chromium
+its browser driver installs, which octo-lite's one patch to it films in on a
+box without Chrome. When the fetch fails it links everything else, then exits
+non-zero, its last line `Stageshow not installed` naming why and the step that
+fixes it.
 
 The round video recorder, `prototype-video`, installs the same way: `npm ci`
 at the clone root, never inside a skill folder, fetches the browser driver it
@@ -65,7 +73,8 @@ scripts/install-octo-lite --after-pull
 `--check` reads the box, changes nothing, and names every problem it finds,
 never stopping at the first: a link missing or wrong, a leftover link of an
 earlier install, a pinned skill not installed, missing hook entries, a version
-floor not met, or a stale project skill link. Each is one stderr line, the
+floor not met, a stale project skill link, or a [key](#onboarding) missing or
+refused. Each is one stderr line, the
 problem then `; fix: ` and the step that fixes it, and the check exits non-zero
 when it finds any. Every stderr line is such a problem: what is not, such as
 another owner's link left untouched, goes to stdout. Version floors cover each
@@ -74,9 +83,10 @@ one of claude or codex): stdout gets the version found when it meets its floor;
 a tool missing or too old is a problem whose fix is its upgrade source.
 
 `--after-pull` installs as a plain run does, asking nothing, then verifies as
-`--check` does, and exits non-zero when the verification fails, naming each
-problem with its fix. A host runs it after fast-forwarding this clone: every
-install publishes it as `after_pull` in the [onboarding file](#onboarding).
+`--check` does, all but keys, and exits non-zero when the verification fails,
+naming each problem with its fix. A host runs it after fast-forwarding this
+clone: every install publishes it as `after_pull` in the
+[onboarding file](#onboarding).
 When no host did, `herdr-spawn`, which `octo-lite-start` also runs, runs it
 before it starts the next agent, once per move of the clone: a failing step is
 printed and the spawn goes on.
@@ -87,9 +97,13 @@ hook settings: `~/.claude/settings.json` (`PostToolUse` and
 `PostToolUseFailure`) and `~/.codex/hooks.json` (`PreToolUse` and
 `PostToolUse`), matcher `Bash`, beside the other hooks there, which stay
 unchanged. After each shell command the agent is told how long it took, any
-box lock wait (`flock --verbose ~/.local/state/octo-lite/heavy.lock CMD`) told
-apart, and a warning when it reruns a slow command after an edit
-([Command time](spec/domains/command-time.spec.html)). The hook only informs:
+box lock wait (`octo-lite-lock CMD`) told apart, and a warning when it reruns a
+slow command after an edit
+([Command time](spec/domains/command-time.spec.html)). Claude's settings also
+get `StopFailure`, no matcher: a lane agent whose turn an API error ended, with
+no `herdr-await` on it, is told to the session's operator with the step that
+resumes it
+([stall report](spec/domains/herdr-transport.spec.html#transport-stall-report)). The hook only informs:
 it never blocks or changes a command. A file it cannot read as settings, or
 write, is left untouched and reported. `--check` fails naming the settings file
 that lacks the hook, and `--undo` removes only octo-lite's entries.
@@ -132,6 +146,19 @@ no shell, to learn octo-lite's setup problems: `install-octo-lite --check` from
 this clone with the same `--prefix` and `--project`. Every run but `--check`
 and `--undo` rewrites it beside `after_pull`, and those two leave the onboarding
 file as it is.
+`operating_model` is the box's operating model, the last one `herdr-spawn` was
+given; a spawn given none starts its agent with it, and every run keeps it as
+found.
+
+`--onboard` then asks for each key an octo-lite feature needs, today the X
+token researchers search X with, kept as `X_BEARER_TOKEN=<token>` in
+`~/.config/workbench/x.env`, mode 0600. It adopts a file already there and
+never overwrites it, takes the key from its variable (`X_BEARER_TOKEN`) when
+set, and else asks only at a terminal, so piped consent answers are never read
+as a key; skipping writes nothing. `--check` proves each key with the cheapest
+call that uses it, for X one recent search: a missing or refused key is a
+problem, X not answering a stdout line. `--undo` leaves each key's file: the
+box owner deletes it.
 
 `octo-lite-start`, installed on `PATH`, creates a Herdr space labelled with the
 lane name and starts the lane's orchestrator alone in it at the worktree,
@@ -143,6 +170,24 @@ directory: `${XDG_STATE_HOME:-~/.local/state}/octo-lite` in the default session,
 its `sessions/<name>` in a named one. Lane records, their hand-off logs, and
 `operator.toml` live there, so each session sees only its own lanes; the
 onboarding file stays box-wide.
+
+`octo-lite-lock [--cores N] CMD`, also on `PATH` as `box-heavy`, runs a heavy
+job, such as a full test suite, a QA capture, a build, an install, or a
+recording, under the box-wide [box lock](spec/domains/box-lock.spec.html): it
+waits in line for N of the box's CPUs (4 by default, every CPU on a smaller
+box), and for its share of the box's memory free, the part its CPUs are of the
+box's, while other heavy jobs hold CPUs, prints its wait on a line of its own,
+names the commit its folder is at as it starts, runs the job on those CPUs
+only, telling it their count in `BOX_HEAVY_CORES`, and ends as the job did.
+While it waits it names its place in line, the jobs ahead of it, and what it
+waits on. A short or light job, such as an install or a build of one package,
+asks `--cores 1` and never lines up: it runs at once beside the jobs holding
+the CPUs, one to a CPU. It holds the CPUs itself, so a server or browser the
+job leaves running holds none. A heavy job inside a heavy job runs at once on
+the outer job's CPUs. `--cap RESOURCE=N` also caps how many jobs naming that
+resource run at once, and `--merge` lines a job a merge waits on up ahead of
+every other waiting job. A ticket's own tests, a server, or a watcher never
+take it.
 
 With Herdr on the box, every install registers `herdr-wake` as Spec Chat's
 `wake` provider by writing
@@ -162,6 +207,9 @@ state and config above under `PATH/.local/state` and `PATH/.config`, ignoring
 `agents/*.md` are hand-written role contracts. Workers load them from
 `herdr-spawn --role ROLE -- claude|codex|pi`: Claude through `--agent ROLE`,
 Codex as developer instructions, pi as an appended system prompt. Spawn bare; the brief follows by `herdr-say`.
+`agents/parts/every-role.md` holds the rules every role follows, which
+`herdr-spawn` hands every agent beside any operating model; it is no agent of
+its own.
 `herdr-close TAB` tears a worker down, detached processes
 included; `herdr-close SPACE` tears down a lane space the lane owns alone, else
 the operator closes only the owner's tab. The meta-operator is a persistent Herdr pane started with `herdr-spawn
@@ -183,8 +231,7 @@ idea or rough Linear/GitHub issue
 ```
 
 Linear remains current for issue and ticket identity, scope, dependencies, and
-state. Specs own detailed behavior. Worker messages point to those sources
-instead of copying them.
+state. Specs own detailed behavior.
 
 ## Target Repositories
 

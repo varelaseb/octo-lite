@@ -25,18 +25,26 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
 - `README.md` explains the product and install shape.
 - `agents/*.md` are the sole canonical role contracts. They are hand-written,
   and pin no model so each CLI applies its own default.
+- `agents/parts/every-role.md` is the every-role part, the rules every role
+  follows, which `herdr-spawn` hands every agent
+  (`spec/domains/herdr-transport.spec.html#roles-every-role`). It sits outside
+  `agents/*.md`, which the installer links as agents.
 - `skills/implement-spec/` owns post-shaping delivery. Its Herdr workers run
   under the `implementer`, `integrator`, and `code-reviewer` contracts, which
   declare the skills available to them, so no prose list has to be kept in
   step by hand.
+- `skills/report/` owns each report's design, its executive summary and
+  research findings; any agent loads it, and the `researcher` contract answers
+  a research question with it.
 - `skills/` contains reusable octo-lite skills authored locally and their
   bundled templates.
 - `Skillfile`, `Skillfile.lock`, and `.skillfile/patches/` are the skillfile
   (eljulians/skillfile) manifest, lockfile, and pinned patches that manage
-  skills per ADR 0002: they pin tdd and Stageshow at exact SHAs and carry the
-  single tdd seam-gate patch across upstream updates. tdd is committed;
-  Stageshow never is: `scripts/install-octo-lite` fetches it at its pin with
-  `skillfile install`, then `npm ci` in its folder.
+  skills per ADR 0002: they pin tdd and Stageshow at exact SHAs and carry one
+  patch for each across upstream updates, tdd's seam gate and Stageshow's
+  Chromium fallback. tdd is committed; Stageshow never is:
+  `scripts/install-octo-lite` fetches it at its pin with `skillfile install`,
+  then `npm ci` and its driver's Chromium in its folder.
 - `agents/` contains the hand-written Claude role contracts plus the managed
   skillfile install target `agents/skills/`. Never hand-edit `agents/skills/`; it is
   materialized by skillfile from the `Skillfile`, and `scripts/install-octo-lite
@@ -47,7 +55,7 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
 ## Target Spec Format Capability
 
 - Spec format: spec-chat
-- Canonical spec paths: spec/domains/octo-lite.spec.html, spec/domains/herdr-transport.spec.html, spec/domains/install.spec.html, spec/domains/command-time.spec.html
+- Canonical spec paths: spec/domains/octo-lite.spec.html, spec/domains/herdr-transport.spec.html, spec/domains/install.spec.html, spec/domains/command-time.spec.html, spec/domains/box-lock.spec.html, spec/domains/disk.spec.html
 - Canonical ADR paths: spec/adr/0006-tdd-skill-vendoring.spec.html, spec/adr/0007-herdr-ticket-graph-delivery.spec.html
 - octo-lite's own canonical specifications and ADRs use native spec-chat
   `*.spec.html` documents under `spec/`.
@@ -77,8 +85,10 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
 - Check Markdown and TOML syntax after edits.
 - Run `python3 -m unittest tests.test_herdr` after changing the Herdr wrappers.
 - The suite drives the round video recorder in a browser: once per clone, run
-  `npm ci && npx playwright-core install chromium` at the clone root, as CI
-  does.
+  `npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install chromium`
+  at the clone root; the variable keeps every browser already on the box,
+  which another lane may use. `tests/test_stageshow_film.py` films only in a
+  clone the installer fetched Stageshow into, as CI's is.
 - Verify skill symlinks point at this source repo when installing locally.
 - Run `scripts/install-octo-lite --check` after installed-surface changes.
 

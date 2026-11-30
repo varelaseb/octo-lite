@@ -11,14 +11,18 @@
 # The runtime (model, effort, skills) comes from the agent definition and the
 # CLI's own defaults. This script pins none of it.
 #
-# --reload PANE LAST FIRST spawns into a running Claude agent's own pane instead
-# of a new tab (spec/domains/herdr-transport.spec.html#transport-reload).
+# --pane PANE starts the agent in that existing pane instead of a new tab, as a
+# parked agent resumes in the pane it was parked from
+# (spec/domains/herdr-transport.spec.html#transport-resume); --reload PANE LAST
+# FIRST spawns so into a running Claude agent's own pane (#transport-reload).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
+. "$here/herdr-claude-session" # freed PANE: once Herdr has freed an ended agent's pane
 
-argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" reload=""
-# The operating model is inherited: each spawn exports it into the tab it creates,
-# so every child spawned from there defaults to the same file.
+argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload=""
+# The operating model is inherited: each spawn exports a given one into the tab
+# it creates, so every child spawned from there defaults to the same file. Given
+# none, the box's applies, kept in the onboarding file below.
 model="${OCTO_LITE_OPERATING_MODEL:-}"
 
 usage() {
@@ -26,10 +30,13 @@ usage() {
 usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
     [--operating-model FILE] [--resume SESSION] -- claude|codex|pi
+  herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
   herdr-spawn --reload PANE LAST FIRST
 
-Spawn bare, then send the brief with herdr-say. Claude gets --name NAME and
---agent ROLE from --role. --resume SESSION continues a parked Claude session (Claude only).
+Spawn bare, then send the brief with herdr-say. Claude gets --name NAME, and
+--agent ROLE when given --role. --resume SESSION continues a parked Claude
+session (Claude only), with no role when its parked line names none.
+--pane PANE starts it in that pane, at its shell prompt, instead of a new tab.
 --reload, run by a Claude agent on its own pane as a turn's last step, returns
 at once; once the agent has gone quiet it sends LAST, then replaces the agent
 in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
@@ -48,19 +55,22 @@ while (($#)); do
     --role) role="${2:?}"; shift 2 ;;
     --operating-model) model="${2:?}"; shift 2 ;;
     --resume) resume="${2:?}"; shift 2 ;;
-    --reload) (($# == 4)) || { usage >&2; exit 64; }; reload="$2" last="$3" first="$4"; set -- claude; break ;;
+    --pane) pane="${2:?}"; shift 2 ;;
+    --reload) (($# == 4)) || { usage >&2; exit 64; }; reload="$2" pane="$2" last="$3" first="$4"; set -- claude; break ;;
     --direct) shift ;;                 # accepted and ignored; kept for callers
     --) shift; break ;;
     *) echo "herdr-spawn: unknown option $1" >&2; exit 64 ;;
   esac
 done
-[[ -n "$reload" || -n "$workspace" && -n "$name" && -n "$role" && $# -gt 0 ]] || { usage >&2; exit 64; }
+[[ -n "$reload" || ( -n "$workspace" || -n "$pane" ) && -n "$name" && ( -n "$role" || -n "$resume" ) && $# -gt 0 ]] ||
+  { usage >&2; exit 64; }
 [[ -d "$cwd" ]] || { echo "herdr-spawn: no such worktree: $cwd" >&2; exit 66; }
 cwd="$(cd "$cwd" && pwd -P)"
 if [[ -n "$model" ]]; then
   [[ -f "$model" ]] || { echo "herdr-spawn: no such operating model: $model" >&2; exit 66; }
   model="$(cd "$(dirname "$model")" && pwd -P)/$(basename "$model")"
 fi
+given="$model"
 
 runtime="$(basename "$1")"
 case "$runtime" in
@@ -79,7 +89,6 @@ esac
 # the old session ran under. Run by that agent on itself, it returns at once
 # and goes on in a session of its own, so it outlives the Claude it ends.
 if [[ -n "$reload" ]]; then
-  pane="$reload"
   if [[ -z "${HERDR_SPAWN_RELOADING:-}" ]]; then
     # Only Claude keeps a session to end and a goal to carry.
     session="$("$here/herdr-claude-session" "$pane")" ||
@@ -127,11 +136,10 @@ if [[ -n "$reload" ]]; then
   role="$(latest agent-setting | jq -r '.agentSetting // empty')"
   # A goal Claude ended, met or failed, is none.
   goal="$(latest goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition')"
-  # Herdr holds an ended agent's name a while, refusing it to a start, so the
-  # spawn goes on, bounded, once Herdr finds no agent in the pane. Until the
-  # start, a send to the pane fails at its sender, and a failure prints at the
-  # shell prompt the agent left.
-  for _ in $(seq 1 60); do herdr agent get "$pane" >/dev/null 2>&1 || break; sleep 1; done
+  # The spawn goes on once Herdr frees the pane. Until the start, a send to the
+  # pane fails at its sender, and a failure prints at the shell prompt the
+  # agent left.
+  freed "$pane"
 fi
 
 # The box comes current before the agent starts, its contract included: when
@@ -140,14 +148,32 @@ fi
 # the commit it ran at, so it runs once per move. Parallel spawns queue on the
 # onboarding file's lock, and those after the first find nothing to do. A
 # failing step is printed and the spawn goes on. No onboarding file, no step.
+# The same file keeps the box's operating model, the last one given
+# (herdr-transport.spec.html#roles-operating-model): a given one that differs is
+# written in place, top-level, under the lock; given none, the spawn takes it
+# while its file is there (a torn-down worktree's is gone), and never exports it,
+# so each descendant takes the box's current one at its own spawn.
 onboarding="${XDG_STATE_HOME:-$HOME/.local/state}/octo-lite/onboarding.toml"
 if [[ -f "$onboarding" ]]; then
   exec 9<"$onboarding"
   flock 9
-  mapfile -t record < <(python3 -c 'import sys, tomllib
-d = tomllib.load(open(sys.argv[1], "rb"))
-print(d.get("commit", ""), *d.get("after_pull", []), sep="\n")' "$onboarding")
-  step=("${record[@]:1}")
+  mapfile -t record < <(python3 -c 'import json, sys, tomllib
+path, given = sys.argv[1:]
+d = tomllib.load(open(path, "rb"))
+box = d.get("operating_model", "")
+if given and given != box:
+    lines = [l for l in open(path).readlines() if not l.startswith("operating_model = ")]
+    at = next((i for i, l in enumerate(lines) if l.startswith("[")), len(lines))
+    lines.insert(at, f"operating_model = {json.dumps(given)}\n")
+    open(path, "w").writelines(lines)
+print(d.get("commit", ""), box, *d.get("after_pull", []), sep="\n")' "$onboarding" "$model")
+  box="${record[1]:-}"
+  if [[ -z "$model" && -n "$box" ]]; then
+    if [[ -f "$box" ]]; then model="$box"
+    else echo "herdr-spawn: the box's operating model $box is gone; starting without one" >&2
+    fi
+  fi
+  step=("${record[@]:2}")
   if ((${#step[@]})) && [[ "$(git -C "$(dirname "${step[0]}")" rev-parse HEAD 2>/dev/null)" != "${record[0]}" ]]; then
     err="$("${step[@]}" 2>&1 >/dev/null </dev/null 9<&-)" ||
       printf '%s\nherdr-spawn: after-pull step failed; spawning anyway\n' "$err" >&2
@@ -169,8 +195,13 @@ contract="not-found"
 if [[ "$kind" == claude ]]; then
   contract="loaded-by-agent-flag"
   # --name puts the Herdr name in Claude's own session list, resumed too.
-  launch_argv=(--name "$name" --agent "$role")
-  [[ -z "$resume" ]] || launch_argv+=(--resume "$resume")
+  launch_argv=(--name "$name")
+  [[ -z "$role" ]] || launch_argv+=(--agent "$role")
+  # A resume renders the system prompt as it is now, so a changed contract,
+  # every-role part, or operating model reaches the resumed agent
+  # (octo-lite.spec.html#roles-contract-change). Claude's snapshot, on by
+  # default, would send the first launch's prompt again.
+  [[ -z "$resume" ]] || launch_argv+=(--resume "$resume" --system-prompt-snapshot off)
 elif [[ "$kind" == pi ]]; then
   launch_argv=()
   if [[ -f "$contract_file" ]]; then
@@ -191,35 +222,47 @@ else
   fi
 fi
 
-# An optional operating model, handed over at start so the agent needs no global
-# instruction file. Claude and pi append it to their system prompt, pi ahead of
-# the contract. Codex takes it ahead of the contract in the one
-# developer_instructions string.
+# octo-lite's every-role part (herdr-transport.spec.html#roles-every-role) and
+# an optional operating model, handed over at every start, resume, and reload,
+# so the agent needs no global instruction file. Claude and pi append them to
+# their system prompt, pi ahead of the contract. Claude keeps only the last
+# appended file, which the model takes, and Herdr refuses a newline in an agent
+# argument, so Claude gets the part as one line of text. Codex takes both ahead
+# of the contract in the one developer_instructions string.
+part="$(readlink -f "$here/../../../agents/parts/every-role.md")"
 if [[ "$kind" == claude ]]; then
   [[ -z "$model" ]] || launch_argv=(--append-system-prompt-file "$model" "${launch_argv[@]}")
+  launch_argv=(--append-system-prompt "$(tr -s '\n' ' ' <"$part")" "${launch_argv[@]}")
 elif [[ "$kind" == pi ]]; then
   [[ -z "$model" ]] || launch_argv=(--append-system-prompt "$model" "${launch_argv[@]}")
-elif [[ -n "$model" || -f "$contract_file" ]]; then
-  instructions="$({ [[ -z "$model" ]] || { cat "$model"; echo; }; [[ ! -f "$contract_file" ]] || cat "$contract_file"; } | jq -Rs .)"
+  launch_argv=(--append-system-prompt "$part" "${launch_argv[@]}")
+else
+  instructions="$({ cat "$part"; echo; [[ -z "$model" ]] || { cat "$model"; echo; }; [[ ! -f "$contract_file" ]] || cat "$contract_file"; } | jq -Rs .)"
   launch_argv=(-c "developer_instructions=$instructions" "${launch_argv[@]}")
 fi
 
 # A tab starts with the Herdr server's environment, not the caller's. HOME is
 # forwarded so the agent and every descendant keep the caller's git identity,
-# consent, and sessions; the model path likewise.
-# A reloaded pane has them already.
+# consent, and sessions; a given model path likewise. TMPDIR is the agent's own
+# scratch folder, named after its session and name, where every program it
+# runs puts its temporary files, and herdr-close removes it with the agent
+# (disk.spec.html#scratch-folder). Every folder made for it is the user's
+# alone, whatever the umask.
+# A pane spawned into has them already.
 tab=""
-if [[ -z "$reload" ]]; then
-  tab_env=(--env "HOME=$HOME")
-  [[ -z "$model" ]] || tab_env+=(--env "OCTO_LITE_OPERATING_MODEL=$model")
+if [[ -z "$pane" ]]; then
+  scratch="$("$here/../../../scripts/octo-lite-state" --scratch "$name")"
+  (umask 077 && mkdir -p -- "$scratch")
+  tab_env=(--env "HOME=$HOME" --env "TMPDIR=$scratch")
+  [[ -z "$given" ]] || tab_env+=(--env "OCTO_LITE_OPERATING_MODEL=$given")
   out="$(herdr tab create --workspace "$workspace" --label "$label" --cwd "$cwd" "${tab_env[@]}" --no-focus)"
   tab="$(jq -r '.result.tab.tab_id // empty' <<<"$out")"
   pane="$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")"
   [[ -n "$tab" && -n "$pane" ]] || { echo "herdr-spawn: tab create returned no tab or pane" >&2; exit 1; }
 fi
 
-# A failed spawn closes the tab it created; a reload created none, so its pane
-# stays, and its failures name no tab.
+# A failed spawn closes the tab it created; one into a pane created none, so the
+# pane stays, and its failures name no tab.
 close_orphan_tab() { [[ -z "$tab" ]] || herdr tab close "$tab" >/dev/null 2>&1 || true; }
 
 # A new root pane may not have reached its shell prompt yet; herdr reports that
@@ -293,9 +336,10 @@ send_key() {
 }
 
 cleared=0 tries="${HERDR_SPAWN_TRUST_RETRIES:-14}"
-# A reloaded pane's folder is trusted already, and its screen still shows the
-# old conversation, which no dialog may be read from.
-[[ -z "$reload" ]] || cleared=1 tries=0
+# A pane spawned into, a resume's or a reload's, is at a folder trusted
+# already, and its screen still shows the old conversation, which no dialog
+# may be read from.
+[[ -n "$tab" ]] || cleared=1 tries=0
 for _ in $(seq 1 "$tries"); do
   state=0; dialog_state || state=$?
   [[ "$state" == 1 ]] && { cleared=1; break; }
@@ -329,20 +373,24 @@ fi
 
 # The dialogs clearing does not mean the agent can accept a prompt yet: it may
 # still be booting, and a prompt fired into that window is never reacted to -
-# Herdr reports `agent_prompt_stalled` and the message is lost. Wait until the
-# agent reports its own status before calling the spawn done.
-provider_session_id=""; agent_status=""
+# Herdr reports `agent_prompt_stalled` and the message sits typed, unsent. Wait
+# until the agent reports its own status before calling the spawn done. Herdr
+# reports a Claude agent idle a few seconds after its process starts, drawn or
+# not, so a Claude agent is ready once its session record (herdr-claude-session)
+# holds the status Claude writes there once its prompt takes input.
+provider_session_id=""; ready=""
 for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-20}"); do
   info="$(herdr agent get "$name" 2>/dev/null || true)"
   provider_session_id="$(jq -r '.result.agent.agent_session.value // empty' <<<"$info" 2>/dev/null || true)"
   agent_status="$(jq -r '.result.agent.agent_status // empty' <<<"$info" 2>/dev/null || true)"
   # Readiness is the reported status, not the session id: Herdr resolves a
   # provider session on some hosts and not others, but a status means the agent
-  # is attached and can be prompted.
-  [[ -n "$agent_status" ]] && break
+  # is attached.
+  [[ -n "$agent_status" ]] && { [[ "$kind" != claude ]] ||
+    "$here/herdr-claude-session" "$pane" 2>/dev/null | jq -e .status >/dev/null; } && { ready=1; break; }
   sleep 1
 done
-if [[ -z "$agent_status" ]]; then
+if [[ -z "$ready" ]]; then
   echo "herdr-spawn: agent never reported a status; it is not ready for prompts" >&2
   close_orphan_tab; exit 69
 fi
