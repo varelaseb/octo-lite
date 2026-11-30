@@ -186,7 +186,7 @@ that is a Git linked worktree, off its repository's main branch (the one
 works in once the agent has ended. A main checkout, an install clone, and a
 worktree another agent or a server the parked one left running works in keep
 theirs, and every other file stays. The resumed agent links main's again or
-installs its own, as its role contract's Packages rule says
+installs its own, as the every-role part's packages rule says
 (`spec/domains/disk.spec.html#park-resume`).
 
 ## Reload an agent
