@@ -18,7 +18,8 @@ the box's memory is free than its share, the part its CPUs are of the box's,
 unless no other job holds a CPU, one-CPU jobs aside, for the first in line, or
 no other heavy job runs, for a one-CPU job; the box's load is never read
 (#lock-memory). A job run under the lock by a job already under it, told by
-BOX_HEAVY_CORES, runs at once on the outer job's CPUs (#lock-nested).
+BOX_HEAVY_CORES, runs at once on the outer job's CPUs (#lock-nested), as does
+one run by a job of the old way, holding heavy.lock whole (#lock-old).
 
 While it waits it names, each time they change, on a line of its own, its place
 in line and each job ahead of it, by command and folder, merge-path ones
@@ -150,6 +151,20 @@ def holders(box: Path, family: str) -> dict[int, dict]:
         job = jobs.setdefault(record["pid"], record)
         job["since"] = min(job["since"], record["since"])
     return jobs
+
+
+def old(box: Path) -> bool:
+    """Whether this command runs inside a job of the old way (#lock-old): it
+    descends from the process /proc/locks shows holding heavy.lock, whole and
+    so alone."""
+    try:
+        holder = locked().get((box / "heavy.lock").stat().st_ino)
+    except FileNotFoundError:  # no job has taken the box lock
+        return False
+    pid = os.getpid()
+    while pid > 1 and pid != holder:  # up through each parent
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    return pid == holder
 
 
 def alone(box: Path) -> bool:
@@ -324,10 +339,10 @@ def main(argv: list[str]) -> int:
         return 64
     start = time.monotonic()
     lined = head()
-    if TOLD in os.environ:  # under a heavy job already: on its CPUs, at once
+    box = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state", "octo-lite")
+    if TOLD in os.environ or old(box):  # under a heavy job already: on its CPUs, at once
         held = sorted(os.sched_getaffinity(0))[:int(want[0])]
     else:
-        box = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state", "octo-lite")
         box.mkdir(parents=True, exist_ok=True)
         state: dict = {"line": None, "wait": None}
         done = threading.Event()
@@ -360,7 +375,7 @@ def main(argv: list[str]) -> int:
     if code < 0:  # killed by a signal: be killed by it too
         try:
             signal.signal(-code, signal.SIG_DFL)
-        except OSError:
+        except OSError:  # SIGKILL, glibc's 32 and 33: no one may set theirs
             pass
         os.kill(os.getpid(), -code)
     return code

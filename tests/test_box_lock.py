@@ -153,10 +153,10 @@ class BoxLockCase(unittest.TestCase):
             time.sleep(0.02)
         return lines[:count]
 
-    def old(self, name: str) -> subprocess.Popen:
+    def old(self, name: str, job: str = JOB) -> subprocess.Popen:
         """Start heavy job name the old way, locking heavy.lock whole."""
         self.box.mkdir(parents=True, exist_ok=True)
-        return self.spawn(name, ["flock", str(self.box / "heavy.lock"), "sh", "-c", JOB,
+        return self.spawn(name, ["flock", str(self.box / "heavy.lock"), "sh", "-c", job,
                                  str(self.tmp / name)])
 
     def stop(self) -> None:
@@ -719,6 +719,19 @@ class OldWayTest(BoxLockCase):
         self.wait_ran("mine")
         self.assertGreater(self.waited("mine"), SETTLE / 2)
 
+    def test_a_heavy_job_inside_an_old_job_runs_at_once(self):
+        # #acceptance-lock-old-inside: under the lock, then as box-heavy, each
+        # on the CPUs it asks for of those the old job runs on
+        commands = (LOCK, ALIAS)
+        inner = " && ".join(shlex.join(self.boxed(command.name, job=RECORD, command=command))
+                            for command in commands)
+        self.assertEqual(self.old("old", inner).wait(30), 0)
+        cpus = min(4, len(os.sched_getaffinity(0)))
+        for command in commands:
+            with self.subTest(command=command.name):
+                self.assertEqual((self.cpus(command.name), self.read(command.name, "told")),
+                                 (cpus, str(cpus)))
+
 
 class InstallTest(CloneCase):
     def test_install_again_links_the_lock_under_both_names(self):
@@ -769,15 +782,19 @@ class SignalTest(BoxLockCase):
         self.assertEqual(proc.wait(10), -signal.SIGINT)
         self.assertNotIn("second-ran", (self.tmp / "job.out").read_text())
 
+    def killed_by(self, sig: int) -> None:
+        """A job killed by sig, whose disposition no one can set, kills the
+        command by it too (#lock-recipe: ends as the job ended)."""
+        run = subprocess.run([str(LOCK), "sh", "-c", f"kill -{int(sig)} $$"],
+                             capture_output=True, text=True, env=self.env, cwd=self.tmp)
+        self.assertEqual(run.returncode, -sig)
+        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}\Z")
+
     def test_a_job_killed_by_sigkill_kills_the_command_by_it_too(self):
-        # #lock-recipe: ends as the job ended, by a signal whose disposition
-        # no one can set too: SIGKILL, and 32, which glibc keeps for itself
-        for sig in (signal.SIGKILL, 32):
-            with self.subTest(sig=sig):
-                run = subprocess.run([str(LOCK), "sh", "-c", f"kill -{int(sig)} $$"],
-                                     capture_output=True, text=True, env=self.env, cwd=self.tmp)
-                self.assertEqual(run.returncode, -sig)
-                self.assertRegex(run.stderr, rf"\A{WAIT.pattern}\Z")
+        self.killed_by(signal.SIGKILL)
+
+    def test_a_job_killed_by_signal_32_kills_the_command_by_it_too(self):
+        self.killed_by(32)  # which glibc keeps for itself
 
     def test_a_background_job_still_ignores_ctrl_c(self):
         # #lock-recipe: a script's background job ignores Ctrl-C, as with no wrapper
