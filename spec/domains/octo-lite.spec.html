@@ -1012,10 +1012,6 @@ A standing acceptance the human gives the fleet operator before the spec head ex
 A standing acceptance of delivered work, one the human gives ahead of time for the repositories it names, is recorded by the fleet operator the same way, as the delivered-work receipt at the head of each merge ask a lane owner sends it in one of those repositories, and the merge is pinned to that head (<a href="#gates-merge-check">merge check</a>).
 Each standing acceptance holds only in the repositories it names, and the fleet operator reads it from the box's operating model (<a href="#roles-standing-rule">standing rule</a>).
 The fleet operator also runs <code>review-host.py reviewed --id &lt;resource id&gt;</code> for each accepted spec, which moves its review row's base to the accepted commit and records no acceptance.</p>
-<p data-anchor="gates-standing-merge-ask" id="gates-standing-merge-ask" data-spec-tbd>Does a standing acceptance of delivered work, given ahead of time for the repositories it names, let the fleet operator merge each merge ask there at its head, recorded as that PR's receipt quoting the standing words?
-<button type="button" data-spec-choice="Yes, record it at each merge ask's head">Yes, record it at each merge ask's head (recommended)</button>
-<button type="button" data-spec-choice="No, every merge waits on the human's go">No, every merge waits on the human's go</button>
-</p>
 <p data-anchor="acceptance-receipt" id="acceptance-receipt">Every acceptance, of a spec or of delivered work, is recorded once, as a receipt comment on the lane's PR, and everything that needs it reads that comment.
 The receipt quotes the human's words, gives the date, names what is accepted (the spec or the PR), the exact accepted commit, and who recorded it.
 A spec receipt starts <code>Spec acceptance receipt:</code> and names each accepted spec once, by its full repository path followed by <code>at</code> and the accepted commit.
