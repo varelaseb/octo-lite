@@ -397,6 +397,8 @@ It writes or edits a file with its own file tool, such as Claude's Write and Edi
 It removes nothing from its scratch folder, which goes when it is closed (<a href="./disk.spec.html#scratch-end">scratch end</a>): a run that needs a clean folder makes a fresh one with <code>mktemp -d</code> in place of emptying an old one.
 Any other file it removes is one it made, removed by its literal path, never by a glob, a variable, or a folder's whole contents (<a href="./disk.spec.html#acceptance-disk-own-only-rule">own only</a>).
 The <a href="./herdr-transport.spec.html#roles-every-role">every-role part</a> states this once, for every role, and every recipe a contract or skill gives follows it.</p>
+<p data-anchor="roles-search" id="roles-search">An octo-lite agent searches a repository's files with <code>git grep</code> and any other files with the system's own grep, run as <code>command grep</code>, since an agent CLI's shell may put another tool under the name <code>grep</code>: Claude Code's puts ugrep there, which skips files Git ignores, ignores <code>--include</code>, and refuses a bounded repeat such as <code>.{0,80}</code> as too complex.
+The <a href="./herdr-transport.spec.html#roles-every-role">every-role part</a> states this once, for every role.</p>
 <p data-anchor="roles-one-source" id="roles-one-source">Link to the source, edit the source: every fact, rule, or decision has one source, and anything else that needs it links that source at its anchor and never restates it, so nothing drifts from it.
 A change, or a fix for a wrong line, is made in the source, never as a correction beside a copy.
 It holds for every octo-lite agent on every box and repository, whatever operating model the box gives, so the <a href="./herdr-transport.spec.html#roles-every-role">every-role part</a> states it once, as its first rule, never a copy per contract.
@@ -426,10 +428,6 @@ The fleet operator never sends a standing rule to running lanes as messages, sin
 Only a lane whose current step the rule changes right now is told, that lane alone.
 A standing rule that holds on one box only, such as an acceptance the human gives ahead of time or a repository the human names for it, lives in that box's operating model, which every agent there loads, and the role contract states how to apply it, so no other box running octo-lite takes it.
 The meta-operator contract states this where it handles a rule the human states.</p>
-<p data-anchor="roles-standing-rule-box-ask" id="roles-standing-rule-box-ask" data-spec-tbd>Where does a standing rule that holds on one box only live, since a role contract loads on every box running octo-lite?
-<button type="button" data-spec-choice="In that box's operating model">In that box's operating model (recommended)</button>
-<button type="button" data-spec-choice="In the role contract">In the role contract</button>
-</p>
 <p data-anchor="roles-contract-change" id="roles-contract-change">An agent loads its role contract and the operating model only when it starts, so a message asking a running agent to re-read them leaves the instructions it loaded in place beside the new text; the fleet operator never sends one.
 A merged change to a role contract or the operating model reaches a running lane owner by <a href="./herdr-transport.spec.html#roles-park">parking</a> and <a href="./herdr-transport.spec.html#transport-resume">resuming</a> it, since a resume starts the owner with them as they are then, its conversation kept.
 An owner parked at a human gate or on another lane gets the change when its wake resumes it.
@@ -490,6 +488,7 @@ The meta-operator contract states this where it starts lanes.</p>
 <p data-anchor="roles-merged-branch" id="roles-merged-branch">Once a lane's owner reports it closed, the fleet operator deletes each of the lane's remote branches that the branch its PR merged into holds, first moving every open PR based on it onto that branch, since deleting a PR's base closes it; a branch the merge target does not hold stays.
 The meta-operator contract states this where it tears a lane down.</p>
 <p data-anchor="roles-tracker-archive" id="roles-tracker-archive">When the box's tracker nears its plan's issue limit, the fleet operator archives every Done and Canceled issue in it, whatever its age, so a lane's filing never fails on the limit; an archived issue stays readable, and none is deleted.
+It asks the human nothing about the plan and does not report the limit: archiving is the whole answer.
 The meta-operator contract states this where it files issues and starts lanes.</p>
 <p data-anchor="roles-watch" id="roles-watch">The fleet operator acts on annotateanything's Bitbucket plugin watch: a red report starts a fix lane.</p>
 <p data-anchor="roles-report" id="roles-report">A report is how an agent answers a human a question in writing: an <a href="#roles-report-summary">executive summary</a> and its <a href="#roles-report-findings">research findings</a>, two pages per question, made with the <code>report</code> skill, which states their design once and which any agent loads to write one, a researcher, a lane owner, or the fleet operator.
