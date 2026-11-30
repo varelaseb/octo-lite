@@ -123,12 +123,7 @@ Taking CPUs never reads the box's load: the heavy jobs' own load would otherwise
 When a job reaches its limit, its largest process is ended rather than swapped out, while its other processes, and every other job and agent on the box, run on.
 The command then says so on a line of its own on the job's output, naming the limit, and the job ends as its own command does, as a test runner reports the one test failed.
 A job run inside another runs under the outer job's limit (<a href="#lock-nested">nested</a>).
-A box that cannot hold a job to a limit, such as one with no user service manager, runs the job without one, and the command says so on a line of its own as the job starts, naming why.</p>
-<p data-anchor="lock-limit-free-tbd" id="lock-limit-free-tbd" data-spec-tbd>A job asking for every CPU of a small box, such as a full suite on a box of 4 CPUs, has the whole box's memory as its share, so its share alone holds it to nothing.
-Hold it also to the memory the box has free as it starts, so a runaway test inside a full suite cannot take the box either, at the cost that a suite started on a crowded box can end early at its limit?
-<button type="button" data-spec-choice="Also the memory free as it starts">Also the memory free as it starts (recommended)</button>
-<button type="button" data-spec-choice="Its share only">Its share only</button></p>
-<figure data-anchor="lock-sizing-figure">
+A box that cannot hold a job to a limit, such as one with no user service manager, runs the job without one, and the command says so on a line of its own as the job starts, naming why.</p><figure data-anchor="lock-sizing-figure">
 <h3 data-anchor="lock-sizing-heading">What runs at once on a big box and a small one</h3>
 <div class="table-scroll" data-anchor="lock-sizing-wrap">
 <table data-anchor="lock-sizing-table">
