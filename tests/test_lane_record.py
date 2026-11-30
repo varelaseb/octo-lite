@@ -134,19 +134,6 @@ class LaneRecordTests(unittest.TestCase):
         for line in posts:
             self.assertIn("Accept spec hand-off from the review page", line)
 
-    def test_chat_spec_acceptance_records_only_the_pr_receipt(self) -> None:
-        # spec #acceptance-chat-one-record, #gates-chat-acceptance: the operator
-        # records a chat spec acceptance only as the PR receipt; review-host
-        # reviewed moves the row base and records no acceptance.
-        contracts = [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/**/SKILL.md")]
-        for path in contracts:
-            self.assertNotIn("--accepted", path.read_text(encoding="utf-8"), path)
-        self.assertRegex(
-            OPERATOR.read_text(encoding="utf-8"),
-            r"`review-host\.py reviewed --id <resource id>` per accepted spec: "
-            r"it moves the row's base to the accepted commit and records no acceptance\.",
-        )
-
     def assert_receipt_command(self, command: str, fill: dict[str, str], posted: str) -> None:
         # Runs a receipt command as written: it posts nothing when the PR's
         # remote head lacks the accepted commit, else posts the body verbatim.

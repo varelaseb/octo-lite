@@ -68,24 +68,37 @@ Install or verify all links:
 scripts/install-octo-lite
 scripts/install-octo-lite --check
 scripts/install-octo-lite --after-pull
+scripts/install-octo-lite --move-aside PATH
 ```
 
 `--check` reads the box, changes nothing, and names every problem it finds,
 never stopping at the first: a link missing or wrong, a leftover link of an
-earlier install, a pinned skill not installed, missing hook entries, a version
-floor not met, a stale project skill link, or a [key](#onboarding) missing or
-refused. Each is one stderr line, the
+earlier install, a pinned skill not installed or linked from two clones,
+missing hook entries, a version floor not met, a stale project skill link, or a
+[key](#onboarding) missing or refused. Each is one stderr line, the
 problem then `; fix: ` and the step that fixes it, and the check exits non-zero
-when it finds any. Every stderr line is such a problem: what is not, such as
-another owner's link left untouched, goes to stdout. Version floors cover each
+when it finds any. Where one command fixes it, the step is that command alone,
+between backticks, quoted so a host can run it with no shell; any other step is
+words, each command in it between backticks. Every installer command a line
+names runs the `install-octo-lite` of the checkout the check ran from, with the
+roots and project of the [after-pull step](#onboarding); the published `check`
+runs from the main checkout. Every stderr line is such a problem:
+what is not, such as another owner's link left untouched, goes to stdout.
+Version floors cover each
 tool octo-lite uses at runtime (git, herdr, jq, gh, node, python3, and at least
 one of claude or codex): stdout gets the version found when it meets its floor;
 a tool missing or too old is a problem whose fix is its upgrade source.
 
+Install never overwrites someone else's file or link at a path it links: it
+skips it, and `--check` names it with the fix `--move-aside PATH`, which moves
+what is there, whole, into `octo-lite/aside/` in the state home, says where,
+then installs as a plain run does. Its owner removes it from there. It moves
+only a path octo-lite links, and names any other as a problem.
+
 `--after-pull` installs as a plain run does, asking nothing, then verifies as
 `--check` does, all but keys, and exits non-zero when the verification fails,
-naming each problem with its fix. A host runs it after fast-forwarding this
-clone: every install publishes it as `after_pull` in the
+naming each problem with its fix as the check does. A host runs it after
+fast-forwarding this clone: every install publishes it as `after_pull` in the
 [onboarding file](#onboarding).
 When no host did, `herdr-spawn`, which `octo-lite-start` also runs, runs it
 before it starts the next agent, once per move of the clone: a failing step is
@@ -119,7 +132,7 @@ project's live main clone, into the same skill directories, each under its
 directory name. An existing link at one of those names that resolves anywhere
 else is stale: install warns, naming the link and where it points, leaves it
 untouched, and continues; `--check` and `--after-pull` name it as a problem
-whose fix is to move it aside, then install again. Nothing repairs it.
+whose fix moves it aside with `--move-aside`. Nothing repairs it.
 
 ## Onboarding
 
@@ -137,18 +150,28 @@ kept answers as a `[consent]` table (see
 [consent](skills/octo-lite-github/SKILL.md#consent)). Kept answers are not asked
 again, and a plain install keeps them; delete the file to answer afresh.
 `after_pull` is the argument list a host runs, with no shell, after
-fast-forwarding this clone: `install-octo-lite --after-pull` from this clone
-with the `--prefix` and `--project` the last install ran with. Every run but
-`--check` and `--undo` rewrites it, so the step a host runs next is the pulled
+fast-forwarding this clone: `install-octo-lite --after-pull` in the clone's
+main checkout, whichever checkout the last install ran from, with the
+`--prefix`, `--state-home`, and `--project` that install resolved, each in full,
+so a lane worktree's teardown leaves it working and a host with another `HOME`
+or `XDG_STATE_HOME` runs it on the same box. Every run but `--check`, `--undo`,
+and `--operating-model` rewrites it, so the step a host runs next is the pulled
 clone's, and records beside it as `commit` the clone's commit it ran at;
-`herdr-spawn` runs the step when the clone's commit differs. `check` is the argument list a host runs, with
-no shell, to learn octo-lite's setup problems: `install-octo-lite --check` from
-this clone with the same `--prefix` and `--project`. Every run but `--check`
-and `--undo` rewrites it beside `after_pull`, and those two leave the onboarding
-file as it is.
-`operating_model` is the box's operating model, the last one `herdr-spawn` was
-given; a spawn given none starts its agent with it, and every run keeps it as
-found.
+`herdr-spawn` runs the step when the clone's commit differs. It also records as
+`checkouts` every checkout an install ran from that is still there, its own
+included, so a later run prunes a link into one once it is removed, such as a
+lane worktree. `check` is the
+argument list a host runs, with no shell, to learn octo-lite's setup problems:
+`install-octo-lite --check` with the same checkout, roots, and project.
+`set_operating_model` is the argument list a host runs, with no shell and a
+file's path appended, to make that file the box's operating model:
+`install-octo-lite --operating-model` with the same checkout and roots. Each
+run that rewrites `after_pull` rewrites both beside it; `--check` and `--undo`
+leave the onboarding file as it is.
+`operating_model` is the box's operating model, the last one
+`set_operating_model` set or `herdr-spawn` was given, which `herdr-spawn` keeps
+through `set_operating_model` too; a spawn given none starts its agent with it,
+and every other run keeps it as found.
 
 `--onboard` then asks for each key an octo-lite feature needs, today the X
 token researchers search X with, kept as `X_BEARER_TOKEN=<token>` in
