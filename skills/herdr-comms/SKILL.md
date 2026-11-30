@@ -58,13 +58,13 @@ silent miss is visible.
 Every start, resume, and reload, under any role or none, also hands the agent
 octo-lite's every-role part, `agents/parts/every-role.md` in the clone
 `herdr-spawn` runs from (`spec/domains/herdr-transport.spec.html#roles-every-role`),
-ahead of any operating model and by the same hand-over: Claude gets it as one
-line of `--append-system-prompt` text, Codex first in `developer_instructions`,
+ahead of any operating model and by the same hand-over: Claude first in its one
+temporary `--append-system-prompt-file`, Codex first in `developer_instructions`,
 pi as the first `--append-system-prompt FILE`.
 
 `--operating-model FILE` is optional. It hands that file to the agent at start,
-so no global instruction file is needed: Claude gets
-`--append-system-prompt-file FILE`, Codex gets it ahead of the contract in
+so no global instruction file is needed: Claude gets it after the part in that
+one file, Codex gets it ahead of the contract in
 `developer_instructions`, pi gets `--append-system-prompt FILE` ahead of the
 contract's. It defaults to `$OCTO_LITE_OPERATING_MODEL`, and the
 spawn exports a given path into the new tab, so every child inherits the model
