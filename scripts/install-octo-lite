@@ -295,13 +295,13 @@ fi
 # (#install-operating-model, #install-consent). checkouts lists every checkout
 # an install ran from, read first, then written back as those still there plus
 # this run's, so a removed one drops only in the run whose prune judged its
-# links ours (#install-collision); an older file's checkout reads as the list.
+# links ours (#install-collision).
 # Written before any step that can stop the run, so a failing run is recorded
 # too and herdr-spawn runs it once per move. The file is rewritten in place:
 # herdr-spawn holds its lock while it runs the step.
 mapfile -t checkouts < <(python3 -c 'import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
-print(*d.get("checkouts", [d.get("checkout", "")]), sep="\n")' "$onboarding" 2>/dev/null)
+print(*d.get("checkouts", []), sep="\n")' "$onboarding" 2>/dev/null)
 if [[ "$check" != true ]]; then
   consent="$(sed -n '/^\[consent\]$/,$p' "$onboarding" 2>/dev/null || true)"
   model="$(grep -m1 '^operating_model = ' "$onboarding" 2>/dev/null || true)"
