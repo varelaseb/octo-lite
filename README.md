@@ -158,8 +158,9 @@ or `XDG_STATE_HOME` runs it on the same box. Every run but `--check`, `--undo`,
 and `--operating-model` rewrites it, so the step a host runs next is the pulled
 clone's, and records beside it as `commit` the clone's commit it ran at;
 `herdr-spawn` runs the step when the clone's commit differs. It also records as
-`checkout` the checkout it linked from, so the next run prunes a link into that
-checkout once it is removed, such as a lane worktree. `check` is the
+`checkouts` every checkout an install ran from that is still there, its own
+included, so a later run prunes a link into one once it is removed, such as a
+lane worktree. `check` is the
 argument list a host runs, with no shell, to learn octo-lite's setup problems:
 `install-octo-lite --check` with the same checkout, roots, and project.
 `set_operating_model` is the argument list a host runs, with no shell and a

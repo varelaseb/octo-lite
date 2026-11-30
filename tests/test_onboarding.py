@@ -559,12 +559,15 @@ class AfterPullTest(unittest.TestCase):
 
     def test_after_pull_passes_once_the_lane_worktree_it_was_installed_from_is_gone(self):
         # spec/domains/install.spec.html#acceptance-after-pull-worktree: the
-        # worktree's install links the pulled helper from the worktree.
+        # worktree's install links the pulled helper from the worktree, at a
+        # commit of its own, so a spawn between runs the main checkout's step.
         worktree = self.prefix.parent / "lane"
-        self.git(self.clone, "worktree", "add", "-q", str(worktree))
+        self.git(self.clone, "worktree", "add", "-q", "-b", "lane", str(worktree))
+        self.git(worktree, "commit", "-q", "--allow-empty", "-m", "lane")
         subprocess.run([str(worktree / "scripts/install-octo-lite"), "--prefix", str(self.prefix)],
                        capture_output=True, env=self.env)
         self.assertEqual(self.linked.resolve(), (worktree / "scripts/new-helper").resolve())
+        self.started(self.spawn("w1"))
         self.git(self.clone, "worktree", "remove", "--force", str(worktree))
         r = self.after_pull()
         self.assertEqual((r.returncode, r.stderr), (0, ""))

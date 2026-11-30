@@ -301,13 +301,16 @@ fi
 # own script, so a pull changes it at once. set_operating_model is the argv a
 # host runs, no shell, with a file's path appended, to set operating_model, the
 # box's operating model, which every other run keeps as found
-# (#install-operating-model, #install-consent). checkout is the checkout this
-# run links from, read first as the last one's (#install-collision).
+# (#install-operating-model, #install-consent). checkouts lists every checkout
+# an install ran from, read first, then written back as those still there plus
+# this run's, so a removed one drops only in the run whose prune judged its
+# links ours (#install-collision); an older file's checkout reads as the list.
 # Written before any step that can stop the run, so a failing run is recorded
 # too and herdr-spawn runs it once per move. The file is rewritten in place:
 # herdr-spawn holds its lock while it runs the step.
-last="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("checkout", ""))' \
-  "$onboarding" 2>/dev/null)" || last=""
+mapfile -t checkouts < <(python3 -c 'import sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb"))
+print(*d.get("checkouts", [d.get("checkout", "")]), sep="\n")' "$onboarding" 2>/dev/null)
 if [[ "$check" != true ]]; then
   consent="$(sed -n '/^\[consent\]$/,$p' "$onboarding" 2>/dev/null || true)"
   model="$(grep -m1 '^operating_model = ' "$onboarding" 2>/dev/null || true)"
@@ -326,10 +329,12 @@ if [[ "$check" != true ]]; then
   commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
   main="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || true
   main="${main:-$root}/scripts/install-octo-lite"
-  printf 'status = %s\ndoc = %s\nafter_pull = %s\ncheck = %s\nset_operating_model = %s\ncommit = %s\ncheckout = %s\n%s%s' \
+  kept=("$root")
+  for c in "${checkouts[@]}"; do [[ ! -d "$c" || "$c" == "$root" ]] || kept+=("$c"); done
+  printf 'status = %s\ndoc = %s\nafter_pull = %s\ncheck = %s\nset_operating_model = %s\ncommit = %s\ncheckouts = %s\n%s%s' \
     "$(toml_str "$status")" "$(toml_str "https://github.com/varelaseb/octo-lite/blob/main/README.md#onboarding")" \
     "$(toml_list "$main" --after-pull "${scope[@]:1}")" "$(toml_list "$main" --check "${scope[@]:1}")" \
-    "$(toml_list "$main" "${installer[@]:1}" --operating-model)" "$(toml_str "$commit")" "$(toml_str "$root")" \
+    "$(toml_list "$main" "${installer[@]:1}" --operating-model)" "$(toml_str "$commit")" "$(toml_list "${kept[@]}")" \
     "$model" "$consent" >"$onboarding"
   echo "onboarding $status: $onboarding"
   [[ "$onboard" != true ]] || each_key onboard_key
@@ -356,11 +361,12 @@ normalize_origin() {
 }
 
 # True when path (existing or not) lies in a clone of this repo: this one,
-# another with the same git remote origin, or the checkout the last install
-# linked from, even once removed. A missing path is judged by its nearest
-# existing ancestor directory.
+# another with the same git remote origin, or a checkout an install ran from,
+# even once removed. A missing path is judged by its nearest existing ancestor
+# directory.
 is_ours() {
-  [[ -n "$last" && "$1" == "$last"/* ]] && return 0
+  local c
+  for c in "${checkouts[@]}"; do [[ -n "$c" && "$1" == "$c"/* ]] && return 0; done
   local dir="$1"
   while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
   local other_root
@@ -476,8 +482,8 @@ for legacy in "${legacy_links[@]}"; do
   fi
 done
 
-# A dangling link whose target was inside a clone of this repository, or the
-# checkout the last install linked from, is ours: install prunes it, so linking
+# A dangling link whose target was inside a clone of this repository, or a
+# checkout an install ran from, is ours: install prunes it, so linking
 # links its path again, and --check names it. Any other dangling link is
 # reported, not a problem, so on standard output, and left untouched
 # (install.spec.html#install-collision, #install-check). The prune walks every
