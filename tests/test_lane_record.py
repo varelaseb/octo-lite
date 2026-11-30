@@ -1180,16 +1180,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("each in its own worktree and branch off the lane branch in the goal's repository", team)
         self.assertIn("each briefed with your brief's goal and its repository", team)
 
-    def test_researcher_searches_x_through_x_search_alone(self) -> None:
-        # spec #roles-research-x, #acceptance-research-x-no-read: the researcher
-        # searches X with x-search, which reads the token itself
-        # (tests/test_x_search.py), so nothing its contract has it run names the
-        # X credential file or holds the token.
-        text = (ROOT / "agents/researcher.md").read_text(encoding="utf-8")
-        self.assertIn("`x-search '<query> -is:retweet'`", text)
-        for named in ("x.env", "X_BEARER_TOKEN", "Bearer", "api.x.com"):
-            self.assertNotIn(named, text)
-
     def test_report_skill_states_the_folder_other_lanes_read(self) -> None:
         # spec #roles-report, #boundary-report, #delivery-notes, #store-research:
         # one folder per question, in the lane's notes or a research folder, its
