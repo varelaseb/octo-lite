@@ -474,7 +474,7 @@ When that time moves later than the one it last sent, the owner sends a report w
 The fleet operator's line telling the human of a lane's progress carries that lane's latest ETA.
 The orchestrator contract states this in its output, and the meta-operator contract where it writes to the human.</p>
 <p data-anchor="roles-load" id="roles-load">Every heavy job of a lane, such as a full test suite, a QA capture, a build, or a recording, runs under the <a href="./box-lock.spec.html">box lock</a>, whatever the box's load: it takes the lock as it starts and lets it go when it ends, reporting its wait.
-A short or light one, such as an install or a build of one package, asks for <a href="./box-lock.spec.html#lock-light">one CPU</a>, so it runs at once beside the full suites and captures holding the box.
+A short one, ending in minutes, such as one test file, a browser check, a recording, an install, or a build of one package, says it is <a href="./box-lock.spec.html#lock-light">short</a>, so it runs at once beside the full suites and captures holding the box.
 A head before the lane's <a href="#delivery-path">candidate</a> gets only the tests for what it touched, and those tests are no heavy job and never take the box lock; the lane runs the full suite only on a candidate head, beside its review, and the merge ask names the run on its own head.
 A server or watcher, such as a prototype server, a review service, or a dev server, runs outside the box lock, since it would hold its CPUs until it stopped and stall the heavy jobs behind it on the box.
 The <code>implement-spec</code> skill states this where it runs heavy jobs, and every worker brief carries the box lock's recipe, naming the jobs that take it and that the ticket's own tests run outside it.</p>
