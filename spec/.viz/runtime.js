@@ -1,5 +1,5 @@
 // spec-chat runtime v0.1 — hydrates semantic islands and mounts the annotation layer.
-// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept video-moment wake-reason
+// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept typed-kept-mounted video-moment wake-reason
 // Transports: FSA (file://, primary) | HTTP review-serve (http(s)://, secondary).
 // Same spools, same event schema either way. See DESIGN.md.
 // Classic script, NOT a module: browsers CORS-block module scripts on file:// pages,
@@ -231,8 +231,21 @@ const threadLanes = threads => [...new Set([...threads].map(th => laneOf(th.ev.b
 // address; every other page its own spool at its own.
 const apiPath = path => COMMENT_UI ? new URL('api/' + path, SCRIPT_SERVICE).href : '/api/' + path;
 
+// An outbox event's post, either HTTP transport's. A save that has not answered in 10 seconds is waiting, not stored.
+// review-state #offline-leave: kept alive, so the save started as the page is left outlives the page; a frame the host
+// names keeps its outbox only in the page's memory (served-pages #served-storage). A browser keeps alive at most 64 KiB
+// of bodies at once, and the outbox posts one at a time: a longer one, such as a comment with its box picture, posts as
+// any other request, and waits in the stored outbox if the page goes first. Never sendBeacon, which adds credentials
+// (served-pages #acceptance-origin-safe).
+function postSave(url, body) {
+  const text = JSON.stringify(body);
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 10000);
+  const keepalive = new TextEncoder().encode(text).length <= 65536;
+  return fetch(url, { method: 'POST', body: text, keepalive, signal: abort.signal }).finally(() => clearTimeout(timer));
+}
+
 function httpTransport() {
-  const POST_TIMEOUT_MS = 10000; // a save that has not answered by then is waiting, not stored
   return {
     mode: 'http', label: EMBED_REVIEW_DIR ? 'review-serve (embedded)' : 'review-serve',
     ready: Promise.resolve(true),
@@ -246,14 +259,9 @@ function httpTransport() {
     // 'stored' (also a resend of the same bytes), 'refused' (400, 403, 409: validation no resend fixes);
     // throws on anything else, a hung save included, so the outbox keeps the event and sends it again (#offline-outbox).
     async postEvent(entry) {
-      const abort = new AbortController();
-      const timer = setTimeout(() => abort.abort(), POST_TIMEOUT_MS);
-      let r;
-      try {
-        // Accept spec's post names the Jev read its page shows, as /api/jev takes it, for the service's trace alone.
-        const read = entry.jev ? '&' + new URLSearchParams({ base: entry.jev.base, view: entry.jev.view }) : '';
-        r = await fetch(apiPath('events?dir=' + encodeURIComponent(entry.dir || REVIEW_DIR) + '&actor=human&name=' + encodeURIComponent(entry.name) + read), { method: 'POST', body: JSON.stringify(entry.body), signal: abort.signal });
-      } finally { clearTimeout(timer); }
+      // Accept spec's post names the Jev read its page shows, as /api/jev takes it, for the service's trace alone.
+      const read = entry.jev ? '&' + new URLSearchParams({ base: entry.jev.base, view: entry.jev.view }) : '';
+      const r = await postSave(apiPath('events?dir=' + encodeURIComponent(entry.dir || REVIEW_DIR) + '&actor=human&name=' + encodeURIComponent(entry.name) + read), entry.body);
       if (r.ok) return 'stored';
       if (r.status === 400 || r.status === 403 || r.status === 409) return 'refused';
       throw new Error('review service answered ' + r.status);
@@ -487,14 +495,16 @@ async function requestEvidence() {
 async function requestMockups() {
   if (!state.mockupAsk || state.mockupAsking) return;
   state.mockupAsking = true;
+  const dir = ui.dir;
   try {
     const path = (COMMENT_UI ? ui.page.path : MOCKUP_SPEC ? new URL(mockupSpecAddress()).pathname : OWN_ADDRESS.pathname).replace(/^\//, '');
     const response = await fetch(apiPath('mockups?' + new URLSearchParams({ path })));
+    const result = response.ok ? await response.json() : null;
+    if (dir !== ui.dir) return; // the shell relayed another page meanwhile: the answer is not its set
     if (response.status === 400 || response.status === 404) {
       state.mockupAsk = false;
       return showMockups([]);
     }
-    const result = response.ok ? await response.json() : null;
     if (result && Array.isArray(result.mockups)) showMockups(result.mockups.filter(mockupEntry));
   } catch (_) { /* offline: the set last told stands */
   } finally {
@@ -528,7 +538,7 @@ function mockupHref(page, part, step) {
 }
 
 // #accept-set: Accept spec names each mockup of the set, by its path from the spec's folder, and the version the service
-// last told this page, the SHA-256 of the mockup text it serves.
+// last told this page, the SHA-256 of the mockup page it serves before the script policy it carries.
 function acceptedMockups(mockups) {
   return mockups && mockups.length ? { mockups: mockups.map(m => ({ path: decodeURIComponent(m.page), version: m.version })) } : {};
 }
@@ -3258,7 +3268,7 @@ a.hx-jev-pop-text{text-decoration:underline;text-underline-offset:2px}
 .hx-layer-box{z-index:800;box-sizing:border-box;display:flex;flex-direction:column;width:380px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:hidden;background:var(--ui-page);color:var(--ui-ink);border:1px solid var(--ui-border);border-radius:var(--ui-radius);box-shadow:0 8px 28px var(--ui-shadow);font:var(--ui-text-sm) var(--ui-font)}
 .hx-layer-head{display:flex;align-items:center;gap:var(--ui-space-2);padding:var(--ui-space-2) var(--ui-space-2) var(--ui-space-2) var(--ui-space-3);border-bottom:1px solid var(--ui-border)}
 .hx-layer-title{flex:1 1 auto;min-width:0;font-weight:var(--ui-weight-semibold);overflow-wrap:anywhere}
-.hx-layer-kind{flex:0 1 auto;min-width:0;font-size:var(--ui-text-xs);color:var(--ui-muted);overflow-wrap:anywhere}
+.hx-layer-kind{flex:0 0 auto;max-width:40%;overflow-wrap:break-word;font-size:var(--ui-text-xs);color:var(--ui-muted)}
 .hx-layer-close{flex:0 0 auto;width:var(--ui-space-6);height:var(--ui-space-6);margin:0;padding:0;display:grid;place-items:center;border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);background:var(--ui-surface);color:var(--ui-muted);cursor:pointer;font:var(--ui-text-lg)/1 var(--ui-font)}
 .hx-layer-close:hover{background:var(--ui-page);color:var(--ui-ink)}
 .hx-layer-box .hx-stream{flex:1 1 auto}
@@ -5446,17 +5456,21 @@ function keepPlace() {
   let storage = null;
   try { storage = window.localStorage; } catch (_) { /* sandboxed frame */ }
   let moved = false;
+  let restored = false;
   const intent = () => { moved = true; };
   const intents = ['wheel', 'touchstart', 'keydown', 'pointerdown'];
   for (const t of intents) window.addEventListener(t, intent, { capture: true, passive: true });
+  let timer = 0;
+  // Its pagehide listener goes in at once, ahead of any the page adds as it mounts (saveTyped), and keeps the place only
+  // once it is restored: a page left before that leaves the record as it was.
+  const save = () => { clearTimeout(timer); timer = 0; if (restored) writePlace(storage, currentPlace()); };
+  if (storage) window.addEventListener('pagehide', save);
   return () => {
     for (const t of intents) window.removeEventListener(t, intent, true);
     goToPlace(moved ? null : addressPlace() || (storage && readPlace(storage)));
     if (!storage) return;
-    let timer = 0;
-    const save = () => { clearTimeout(timer); timer = 0; writePlace(storage, currentPlace()); };
+    restored = true;
     window.addEventListener('scroll', () => { if (!timer) timer = setTimeout(save, 250); }, { passive: true });
-    window.addEventListener('pagehide', save);
   };
 }
 
@@ -5466,21 +5480,25 @@ function keepPlace() {
   if (LAYER_SERVICE) return bootLayer();
   mountStyle();
   const restorePlace = keepPlace();
+  // review-state #offline-leave: its boxes take text as they mount, islands or none, so from then the page saves what
+  // they hold as drafts as the page is left (saveTyped), as its reviewer, after the kept place's listener
+  state.reviewer = pageReviewer();
   const httpPage = !EMBED_REVIEW_DIR && ['http:', 'https:'].includes(OWN_ADDRESS.protocol);
-  if (httpPage) state.versionAsked = shownVersion(); // a held page publishes the version it shows (#shell-msg-publish)
+  // a held page publishes the version it shows (#shell-msg-publish), and a message carries it once known (#model-fields)
+  if (httpPage) state.versionAsked = shownVersion().then(version => state.version = version);
   // Accept spec waits until the set is told; a mockup page is no spec, so nothing waits on it: it asks its spec's set for
   // Previous and Next alone (mockups #review-chrome, #next-screen)
   if (httpPage) Object.assign(state, MOCKUP_SPEC ? { mockupAsk: true } : { mockups: null, mockupAsk: true });
   // Deferred script: the DOM is the served spec until mountUI; compare it, never refetch it.
   if (httpPage) state.range.loaded = anchorSignatures(document);
   mountUI();
+  window.addEventListener('pagehide', saveTyped);
   if (MOCKUP_SPEC) mountMockup();
   if (httpPage) applyIssueFocus();
   if (httpPage) { listenHost(SHELL_PAGE); if (!MOCKUP_SPEC) requestEvidence(); }
   await hydrateIslands();
   adoptForeignCharts();
   restorePlace();
-  window.addEventListener('pagehide', saveTyped); // review-state #offline-leave, after the kept place's (saveTyped)
   renderHighlight();
   window.addEventListener('hashchange', arriveAtAddress);
   // spec scripts can create/recreate charts at any time; rescan when canvases appear
@@ -5497,8 +5515,7 @@ function keepPlace() {
     return;
   }
   state.transport = OWN_ADDRESS.protocol === 'file:' ? fsaTransport() : httpTransport();
-  state.reviewer = pageReviewer();
-  if (httpPage) state.version = await state.versionAsked;
+  if (httpPage) await state.versionAsked;
 
   if (state.transport.mode === 'fsa') {
     const btn = document.getElementById('hx-connect');
@@ -5772,9 +5789,9 @@ function shownMockupText() {
 }
 
 // What a mockup shows, to compare two of its texts: its head's elements but meta, which the service adds as it serves,
-// and its body.
+// and scripts, of which the page runs only the service's own (review-state #trust-own-script), and its body.
 function mockupSignature(doc) {
-  return [...doc.head.children].filter(el => el.tagName !== 'META').map(el => el.outerHTML).join('') + doc.body.outerHTML;
+  return [...doc.head.children].filter(el => !el.matches('meta, script')).map(el => el.outerHTML).join('') + doc.body.outerHTML;
 }
 
 // #before-base, #before-table: the top line by how the mockup compares with the base its page compares. Absent there, it
@@ -7588,10 +7605,12 @@ function pickSpot(spot) { toShell(Object.assign({ type: 'spec-chat-pick' }, spot
 // Reply and reopen box, saved as drafts, each into the outbox in browser storage at once, so nothing waits on the network
 // and a page opened later sends it first (#offline-outbox, #offline-reopen); an Edit box left as it opened saves nothing.
 // The one save as the page is left, by any way out (pagehide: a link, Previous or Next, an arrow key, Back, closing the
-// tab), and as it is held (shell #shell-roles-held, #shell-roles-late). The boxes are emptied first, so a page
-// shown again from the browser's cache shows the drafts and no box holding their text. Each boot listens once its page
-// is mounted, a spec or mockup page after its kept place's own listener: a pagehide listener added before that one has
-// Chromium's own scroll on a reload overtake the kept place (reading-place #acceptance-place-restore).
+// tab), as it is held (shell #shell-roles-held, #shell-roles-late), and on the comment UI page as its conversation turns
+// to another page, into the spool of the one it was typed for (showPage). The boxes are emptied first, so a page
+// shown again from the browser's cache shows the drafts and no box holding their text. Each boot listens as its boxes
+// mount, a spec or mockup page before its islands hydrate and after its kept place's own listener (keepPlace): a
+// pagehide listener added before that one has Chromium's own scroll on a reload overtake the kept place (reading-place
+// #acceptance-place-restore).
 function saveTyped() {
   const c = state.composer;
   const th = state.focusThread && state.threads.get(state.focusThread);
@@ -7981,7 +8000,9 @@ function takePublish(data) {
   showPage(page, !same);
 }
 
+// Another page: what was typed for the page shown is saved as its draft first (saveTyped).
 function showPage(page, fresh) {
+  if (fresh) saveTyped();
   ui.frame = page.frame;
   ui.page = page;
   ui.sent = ''; // a page that published again drew nothing yet
@@ -8091,9 +8112,11 @@ function takeMarksAnswer(data) {
 }
 
 // #shell-fields-marks: each thread's spot, number, state, open, waiting, or resolved, and review status, and each
-// question's chosen answer. Sent when it changes.
+// question's chosen answer. Sent when it changes, and only while its frame holds that page: a frame gone to another page,
+// whose publish is relayed and whose draft is saved as the conversation turns (showPage), is told nothing of the page left.
 function sendMarks() {
   if (!ui.page || !state.eventsRendered) return; // until its threads are read, it tells the page nothing
+  if (ui.frames.get(ui.frame) !== ui.page) return;
   const threads = [...state.threads.values()].map((th, index) => Object.assign({ id: th.id, number: index + 1,
     state: th.status === 'resolved' ? 'resolved' : waitsOnReviewer(th) ? 'waiting' : 'open', status: th.status }, markSpot(th)));
   const answers = (uiHost() ? [] : pageQuestions()).filter(q => q.chosen).map(q => ({ anchor: q.anchor, answer: q.chosen.choice }));
@@ -8259,7 +8282,6 @@ function layerSubjects(items) {
 }
 
 function layerTransport() {
-  const POST_TIMEOUT_MS = 10000;
   return {
     mode: 'layer', label: 'comment layer',
     // 'stored', or 'refused' (400, 403, 404, 409: no row has the scope now, or validation no resend fixes); throws
@@ -8267,12 +8289,7 @@ function layerTransport() {
     async postEvent(entry) {
       const url = new URL('api/events', SCRIPT_SERVICE);
       url.search = new URLSearchParams({ scope: entry.scope, subject: entry.subject, actor: 'human', name: entry.name });
-      const abort = new AbortController();
-      const timer = setTimeout(() => abort.abort(), POST_TIMEOUT_MS);
-      let r;
-      try {
-        r = await fetch(url.href, { method: 'POST', body: JSON.stringify(entry.body), signal: abort.signal });
-      } finally { clearTimeout(timer); }
+      const r = await postSave(url.href, entry.body);
       if (r.ok) return 'stored';
       if ([400, 403, 404, 409].includes(r.status)) return 'refused';
       throw new Error('review service answered ' + r.status);
