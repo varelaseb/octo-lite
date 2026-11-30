@@ -187,14 +187,15 @@ box's, while other heavy jobs hold CPUs, prints its wait on a line of its own,
 names the commit its folder is at as it starts, runs the job on those CPUs
 only, telling it their count in `BOX_HEAVY_CORES`, and ends as the job did.
 While it waits it names its place in line, the jobs ahead of it, and what it
-waits on. A short or light job, such as an install or a build of one package,
-asks `--cores 1` and never lines up: it runs at once beside the jobs holding
-the CPUs, one to a CPU. It holds the CPUs itself, so a server or browser the
-job leaves running holds none. A heavy job inside a heavy job runs at once on
-the outer job's CPUs. `--cap RESOURCE=N` also caps how many jobs naming that
-resource run at once, and `--merge` lines a job a merge waits on up ahead of
-every other waiting job. A ticket's own tests, a server, or a watcher never
-take it.
+waits on. A short job, such as one test file, a browser check, a recording, an
+install, or a build of one package, asks `--short` and never lines up: it runs
+at once beside the jobs holding the CPUs, at most one for each CPU of the box
+([short jobs](spec/domains/box-lock.spec.html#lock-light)). It holds the CPUs
+itself, so a server or browser the job leaves running holds none. A heavy job
+inside a heavy job runs at once on the outer job's CPUs. `--cap RESOURCE=N`
+also caps how many jobs naming that resource run at once, and `--merge` lines a
+job a merge waits on up ahead of every other waiting job. A ticket's own tests,
+a server, or a watcher never take it.
 
 With Herdr on the box, every install registers `herdr-wake` as Spec Chat's
 `wake` provider by writing

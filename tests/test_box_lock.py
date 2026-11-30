@@ -1,5 +1,5 @@
 """octo-lite's box lock admits a box's heavy jobs by the CPUs each asks for,
-in line, merge-path jobs first, one-CPU jobs beside them, while each one's
+in line, merge-path jobs first, short jobs beside them, while each one's
 share of memory is free, tells a waiting job its place, the jobs ahead of it,
 and what it waits on, tells a job the commit it starts on, pins each job to its
 CPUs and tells it their count, runs a nested job at once on its outer job's
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "scripts" / "octo-lite-lock"
 ALIAS = ROOT / "scripts" / "box-heavy"
 WAIT = re.compile(r"flock: getting lock took ([0-9.]+) seconds\n")
-USAGE = "usage: octo-lite-lock [--cores N] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
+USAGE = "usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
 # The line naming where a waiting job stands, before its wait line.
 STANDING = re.compile(r"octo-lite-lock: .*\n")
 # That line naming the one other job holding CPUs, its held time in group 2.
@@ -549,7 +549,7 @@ class CapTest(BoxLockCase):
     def test_a_repeated_ask_is_refused_and_the_job_never_runs(self):
         # #lock-recipe, #lock-cap: a dropped cap lets more jobs at a resource than it fits
         for ask in (["--cap", "qa-db=1", "--cap", "other=2"], ["--cores", "1", "--cores", "2"],
-                    ["--merge", "--merge"]):
+                    ["--merge", "--merge"], ["--short", "--short"]):
             with self.subTest(ask=ask):
                 done = subprocess.run(self.boxed("job", *ask, job='touch "$0.ran"'), env=self.env,
                                       capture_output=True, text=True, timeout=30)
@@ -617,6 +617,60 @@ class LightTest(BoxLockCase):
         self.end("full")
         self.wait_ran("big")
         self.assertEqual([self.jobs[name].poll() for name in ("light0", "light1")], [None, None])
+
+    def test_a_short_job_runs_at_once_on_the_cpus_it_asks_beside_a_full_box_and_its_line(self):
+        # #acceptance-lock-short: a box of 16 CPUs held by four jobs of 4, a
+        # merge-path job waiting; a short job naming no number asks for 4
+        self.needs(4)
+        full = [f"full{i}" for i in range(4)]
+        for name in full:
+            self.start(name)
+        self.wait_ran(*full)
+        self.start("merge", "--merge")
+        self.wait_on("merge", "heavy-line.lock")
+        self.start("mine", "--short")
+        self.wait_ran("mine")
+        self.assertEqual((self.cpus("mine"), self.read("mine", "told")), (4, "4"))
+        self.assertEqual(self.ran("merge"), [])
+
+    def test_a_short_job_waits_while_the_box_runs_a_short_job_for_each_cpu(self):
+        # #acceptance-lock-short-full: a box of 4 CPUs running four short jobs
+        # of 2, started in turn, each on the CPUs the fewest others run on (#lock-light)
+        self.needs(4)
+        shorts = [f"short{i}" for i in range(4)]
+        for name in shorts:
+            self.start(name, "--short", "--cores", "2", cpus=4)
+            self.wait_ran(name)
+        self.assertEqual([self.read(name, "on") for name in shorts], ["0-1", "2-3", "0-1", "2-3"])
+        self.start("mine", "--short", "--cores", "2", cpus=4)
+        self.told("mine")  # waiting on the short jobs running
+        self.assertEqual(self.ran("mine"), [])
+        self.end("short2")
+        self.wait_ran("mine")
+
+    def test_a_job_in_line_runs_while_short_jobs_still_run(self):
+        # #acceptance-lock-short-turn: a box of 4 CPUs held by a job of 4, a job
+        # of 4 first in line, then two short jobs of 2, the second starting
+        # before the first ends
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("big", "--cores", "4", cpus=4)
+        self.wait_on("big", "heavy-line.lock")
+        for name in ("short0", "short1"):
+            self.start(name, "--short", "--cores", "2", cpus=4)
+            self.wait_ran(name)
+        self.end("full")
+        self.wait_ran("big")
+        self.assertEqual([self.jobs[name].poll() for name in ("short0", "short1")], [None, None])
+
+    def test_a_short_job_runs_with_one_cpus_share_of_memory_free(self):
+        # #acceptance-lock-short-memory: a box of 4 CPUs and 64 GB held by a job
+        # of 4, 17 GB free; a short job of 4's share is one CPU's, 16 GB
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.set_free(17)
+        self.start("mine", "--short", "--cores", "4", cpus=4)
+        self.wait_ran("mine")
 
 
 class PlaceTest(BoxLockCase):
