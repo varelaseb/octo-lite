@@ -171,9 +171,10 @@ Every heavy job (full suite, QA capture, build, recording), yours or a
 worker's, runs under the box lock whatever the box's load
 (`spec/domains/box-lock.spec.html`): `octo-lite-lock [--cores N] CMD`, which
 waits for N CPUs (4 by default), prints its wait, names the commit it starts
-on, runs the job on them, and ends as the job did. A short or light job, such
-as an install or a build of one package, asks `--cores 1`, so it runs at once
-beside the full suites and captures holding the box (spec `#roles-load`).
+on, runs the job on them, and ends as the job did. A short job, such as one
+test file, a browser check, a recording, an install, or a build of one
+package, asks `--short`, so it runs at once beside the full suites and
+captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
 Where the target `AGENTS.md` names, beside the job's command, a resource, its
 number, and the CPUs the job asks for, run
 `octo-lite-lock --cores C --cap RESOURCE=N CMD`.

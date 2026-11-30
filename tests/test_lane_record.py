@@ -303,11 +303,12 @@ class LaneRecordTests(unittest.TestCase):
         # #acceptance-box-lock-head-moves), #roles-load: the recipe asks
         # merge-path for a candidate head's heavy jobs only, read at start,
         # named by the lock, never restarted while waiting, stopped once a fix
-        # batch lands after it started; a short or light job asks one CPU.
+        # batch lands after it started; a short job asks short (#lock-light).
         skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
         validation = skill[skill.index("## Validation"):skill.index("## Review and finish")]
-        for phrase in ("A short or light job, such as an install or a build of one package, asks `--cores 1`, "
-                       "so it runs at once beside the full suites and captures holding the box (spec `#roles-load`)",
+        for phrase in ("A short job, such as one test file, a browser check, a recording, an install, or a build "
+                       "of one package, asks `--short`, so it runs at once beside the full suites and captures "
+                       "holding the box (spec `#roles-load`; box-lock `#lock-light`)",
                        "A heavy job on a candidate head, its full suite or a capture its merge ask needs, "
                        "adds `--merge`, so it runs ahead of every waiting job that is not; every other heavy "
                        "job takes the lock without it (spec `#roles-load-merge`)",

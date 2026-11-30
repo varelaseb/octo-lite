@@ -2,24 +2,27 @@
 """octo-lite's box lock (spec/domains/box-lock.spec.html), also box-heavy
 (#lock-alias).
 
-octo-lite-lock [--cores N] [--cap RESOURCE=N] [--merge] CMD [ARG...] runs CMD
-as a heavy job on N of the box's CPUs, 4 when it names no number and every CPU
-on a box of fewer, the box's CPUs counted each run (#lock-cores). CMD runs on
-those CPUs only and is told their count in BOX_HEAVY_CORES (#lock-share). Jobs
-asking for more than one CPU that wait line up, merge-path jobs (--merge) ahead
-of every other, each kind in the order it asked: the first in line takes CPUs
-as they come free and keeps them until it holds all it asks for (#lock-in-turn),
-save that a first in line not merge-path gives back what it holds while a
-merge-path job waits, keeping its place (#lock-merge). A job asking for one CPU
-never lines up: it takes a CPU's one-CPU place, on a CPU no job holds first,
-else beside the job holding it, waiting only while every CPU's is held
-(#lock-light). The first in line, and a one-CPU job, also waits while less of
-the box's memory is free than its share, the part its CPUs are of the box's,
-unless no other job holds a CPU, one-CPU jobs aside, for the first in line, or
-no other heavy job runs, for a one-CPU job; the box's load is never read
-(#lock-memory). A job run under the lock by a job already under it, told by
-BOX_HEAVY_CORES, runs at once on the outer job's CPUs (#lock-nested), as does
-one run by a job of the old way, holding heavy.lock whole (#lock-old).
+octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]
+runs CMD as a heavy job on N of the box's CPUs, 4 when it names no number and
+every CPU on a box of fewer, the box's CPUs counted each run (#lock-cores). CMD
+runs on those CPUs only and is told their count in BOX_HEAVY_CORES
+(#lock-share). Jobs asking for more than one CPU, short ones aside, that wait
+line up, merge-path jobs (--merge) ahead of every other, each kind in the order
+it asked: the first in line takes CPUs as they come free and keeps them until
+it holds all it asks for (#lock-in-turn), save that a first in line not
+merge-path gives back what it holds while a merge-path job waits, keeping its
+place (#lock-merge). A short job (--short), as is every job asking for one CPU,
+never lines up: it takes one of the box's places for short jobs, one for each
+CPU, waiting only while every one is held, and runs on the N CPUs the fewest
+other jobs run on, those no other job holds first, else beside the jobs holding
+them (#lock-light). The first in line, and a short job, also waits while less
+of the box's memory is free than its share: the first in line's the part its
+CPUs are of the box's, a short job's one CPU's part, unless no other job holds
+a CPU, short jobs aside, for the first in line, or no other heavy job runs, for
+a short job; the box's load is never read (#lock-memory). A job run under the
+lock by a job already under it, told by BOX_HEAVY_CORES, runs at once on the
+outer job's CPUs (#lock-nested), as does one run by a job of the old way,
+holding heavy.lock whole (#lock-old).
 
 While it waits it names, each time they change, on a line of its own, its place
 in line and each job ahead of it, by command and folder, merge-path ones
@@ -34,20 +37,22 @@ save SIGPIPE and SIGXFSZ, which Python's subprocess resets to their defaults;
 only once it runs does this command ignore SIGINT, so a Ctrl-C is CMD's to end
 on and this command still holds its CPUs until CMD ends.
 
-Each CPU, each CPU's one-CPU place, each job in line, the line, and each of a
+Each CPU, each place for short jobs, each job in line, the line, and each of a
 named resource's N jobs (#lock-cap) is a lock file beside heavy.lock in
 octo-lite's box state directory, taken whole and held by this command alone
 until it exits, never by CMD (#lock-close): heavy-cpu-N.lock, heavy-one-N.lock,
 heavy-in-line-N.lock, heavy-line.lock, and heavy-cap-RESOURCE-N.lock. A CPU's
-file, a one-CPU place's, and an in-line file hold the record of the job that
-took it, live while /proc/locks shows that job holding it. heavy-line.lock is
-the first in line's, the one job taking CPUs, as in every older octo-lite, so a
-job that lined up before an update never takes CPUs beside one after it
-(#lock-update); jobs not merge-path line up for it on heavy-wait.lock, and each
-merge-path job holds heavy-merge.lock shared while it waits. A one-CPU job
-takes no file of the line nor any CPU's, so older jobs run beside it as before.
-Each job also holds heavy.lock shared, so a job that locks it whole, as flock
-does by default, waits for an empty box and holds all of it (#lock-old).
+file, a short job's place, and an in-line file hold the record of the job that
+took it, a short job's with the CPUs it runs on, live while /proc/locks shows
+that job holding it. heavy-line.lock is the first in line's, the one job taking
+CPUs, as in every older octo-lite, so a job that lined up before an update
+never takes CPUs beside one after it (#lock-update); jobs not merge-path line
+up for it on heavy-wait.lock, and each merge-path job holds heavy-merge.lock
+shared while it waits. A short job takes one place, as a one-CPU job of an
+older octo-lite does, so either counts the other, and no file of the line nor
+any CPU's, so older jobs run beside it as before. Each job also holds
+heavy.lock shared, so a job that locks it whole, as flock does by default,
+waits for an empty box and holds all of it (#lock-old).
 """
 
 import fcntl
@@ -60,15 +65,16 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 CORES = 4  # CPUs a job naming no number gets, what a full suite needs (#lock-cores)
 MEMINFO = Path("/proc/meminfo")
 POLL = 1  # seconds between tries while what a job waits for is held
 TOLD = "BOX_HEAVY_CORES"
-USAGE = "usage: octo-lite-lock [--cores N] [--cap RESOURCE=N] [--merge] CMD [ARG...]"
-CPU = "heavy-cpu-*.lock"  # the CPUs jobs asking for more than one hold
-ONE = "heavy-one-*.lock"  # the CPUs' one-CPU places (#lock-light)
+USAGE = "usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]"
+CPU = "heavy-cpu-*.lock"  # the CPUs jobs in line take and hold
+ONE = "heavy-one-*.lock"  # the places for short jobs, one for each CPU (#lock-light)
 IN_LINE = "heavy-in-line-*.lock"  # the jobs in line (#lock-holder)
 
 
@@ -103,10 +109,13 @@ def note(fd: int, record: dict) -> None:
     os.pwrite(fd, json.dumps(record).encode(), 0)
 
 
-def take(paths: list[Path]) -> None:
-    """Lock the first free file of paths, trying each about once a second while
-    all are held."""
-    while not any(lock(path) is not None for path in paths):
+def take(paths: list[Path]) -> int:
+    """The descriptor of the first free file of paths, locked, trying each
+    about once a second while all are held."""
+    while True:
+        for path in paths:
+            if (fd := lock(path)) is not None:
+                return fd
         time.sleep(POLL)
 
 
@@ -168,7 +177,7 @@ def old(box: Path) -> bool:
 
 
 def alone(box: Path) -> bool:
-    """Whether no other job holds a CPU, the jobs on one-CPU places aside."""
+    """Whether no other job holds a CPU, short jobs aside."""
     pids = locked()
     return all(pids.get(path.stat().st_ino, os.getpid()) == os.getpid() for path in box.glob(CPU))
 
@@ -226,26 +235,23 @@ def hold(box: Path, want: int, merge: bool, job: dict, state: dict) -> list[int]
     return sorted(held)
 
 
-def beside(box: Path, job: dict, state: dict) -> list[int]:
-    """A one-CPU job's CPU: lock the one-CPU place of a CPU no job holds, else
-    of any CPU, trying about once a second while every one is held, write job
-    into it, then wait until the box has the job's share of memory free or runs
-    no other heavy job, and hold heavy.lock shared. It takes no file of the
-    line nor any CPU's, so it holds no job in line from its turn."""
+def beside(box: Path, want: int, job: dict, state: dict) -> list[int]:
+    """A short job's CPUs: lock one of the box's places for short jobs, one for
+    each CPU, trying about once a second while every one is held; take the want
+    CPUs, at most every one, the fewest other jobs run on, and write them with
+    job into the place; then wait until the box has the job's share of memory
+    free or runs no other heavy job, and hold heavy.lock shared. It takes no
+    file of the line nor any CPU's, so it holds no job in line from its turn."""
     count = cpus()
     share = memory()[0] // count
     heavy = os.open(box / "heavy.lock", os.O_RDONLY | os.O_CREAT, 0o666)
-    fd = None
-    while fd is None:
-        pids = locked()
-        busy = {int(path.stem.rsplit("-", 1)[1]) for path in box.glob(CPU) if path.stat().st_ino in pids}
-        for cpu in sorted(range(count), key=busy.__contains__):  # free CPUs first
-            if (fd := lock(box / f"heavy-one-{cpu}.lock")) is not None:
-                break
-        else:
-            state["wait"] = ("cpus", ONE)
-            time.sleep(POLL)
-    note(fd, {**job, "since": time.time()})
+    state["wait"] = ("cpus", ONE)
+    fd = take([box / f"heavy-one-{place}.lock" for place in range(count)])
+    pids = locked()
+    on = Counter(int(path.stem.rsplit("-", 1)[1]) for path in box.glob(CPU) if path.stat().st_ino in pids)
+    on.update(cpu for record in records(box, ONE) for cpu in record.get("cpus", ()))
+    held = sorted(sorted(range(count), key=on.__getitem__)[:want])  # free CPUs first
+    note(fd, {**job, "since": time.time(), "cpus": held})
     while memory()[1] < share:
         try:  # whole only while no other heavy job holds it
             fcntl.flock(heavy, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -254,7 +260,7 @@ def beside(box: Path, job: dict, state: dict) -> list[int]:
             state["wait"] = ("memory", share)
             time.sleep(POLL)
     fcntl.flock(heavy, fcntl.LOCK_SH)
-    return [cpu]
+    return held
 
 
 def standing(box: Path, state: dict) -> tuple[tuple, list[str]]:
@@ -325,8 +331,8 @@ def head() -> str | None:
 def main(argv: list[str]) -> int:
     asks = {}
     # a repeated ask stays in argv, refused as an unknown flag
-    while argv[:1] in (["--cores"], ["--cap"], ["--merge"]) and argv[0] not in asks:
-        if argv[0] == "--merge":
+    while argv[:1] in (["--cores"], ["--cap"], ["--merge"], ["--short"]) and argv[0] not in asks:
+        if argv[0] in ("--merge", "--short"):
             asks[argv[0]], argv = "", argv[1:]
         elif len(argv) > 1:
             asks[argv[0]], argv = argv[1], argv[2:]
@@ -355,8 +361,8 @@ def main(argv: list[str]) -> int:
             state["wait"] = None
         # the folder as /proc names it, "<path> (deleted)" once it is gone
         job = {"pid": os.getpid(), "command": argv, "folder": os.readlink("/proc/self/cwd")}
-        if want[0] == "1":
-            held = beside(box, job, state)
+        if "--short" in asks or want[0] == "1":
+            held = beside(box, int(want[0]), job, state)
         else:
             held = hold(box, int(want[0]), "--merge" in asks, job, state)
         done.set()
