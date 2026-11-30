@@ -59,12 +59,8 @@ Every start, resume, and reload, under any role or none, also hands the agent
 octo-lite's every-role part, `agents/parts/every-role.md` in the clone
 `herdr-spawn` runs from (`spec/domains/herdr-transport.spec.html#roles-every-role`),
 ahead of any operating model and by the same hand-over: Claude first in its one
-`--append-system-prompt-file`, Codex first in `developer_instructions`, pi as
-the first `--append-system-prompt FILE`. Claude keeps only its last appended
-file, and a new pane's terminal cuts the launch line Herdr types into it at
-4096 bytes until its shell is reading, so its one file is a temporary one
-holding the part then any model, which Claude reads once at its start and the
-spawn removes as it ends.
+temporary `--append-system-prompt-file`, Codex first in `developer_instructions`,
+pi as the first `--append-system-prompt FILE`.
 
 `--operating-model FILE` is optional. It hands that file to the agent at start,
 so no global instruction file is needed: Claude gets it after the part in that
