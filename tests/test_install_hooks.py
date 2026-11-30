@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_install_keys import give_keys
+from tests.test_install_keys import give_keys, install_command
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-octo-lite"
@@ -124,7 +124,7 @@ class InstallHooksTests(unittest.TestCase):
         self.claude.write_text(json.dumps(CLAUDE_SETTINGS, indent=2))
         result = self.install("--check", ok=False)
         self.assertEqual([f"missing command-time hook (PostToolUse, PostToolUseFailure, StopFailure):"
-                          f" {self.claude}; fix: run {INSTALLER} --prefix {self.prefix}"], problems(result))
+                          f" {self.claude}; fix: {install_command(INSTALLER, self.prefix)}"], problems(result))
 
     def test_an_install_from_before_the_stall_report_gains_it_on_install_again(self) -> None:
         # acceptance-install-again, acceptance-check-lines: a box whose Claude
@@ -134,7 +134,7 @@ class InstallHooksTests(unittest.TestCase):
         del data["hooks"]["StopFailure"]
         self.claude.write_text(json.dumps(data, indent=2))
         self.assertEqual([f"missing command-time hook (StopFailure): {self.claude};"
-                          f" fix: run {INSTALLER} --prefix {self.prefix}"],
+                          f" fix: {install_command(INSTALLER, self.prefix)}"],
                          problems(self.install("--check", ok=False)))
         self.install()
         self.assertEqual([{"hooks": [{"type": "command", "command": self.hook}]}],

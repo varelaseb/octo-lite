@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_install_keys import give_keys
+from tests.test_install_keys import give_keys, install_command
 
 ROOT = Path(__file__).resolve().parents[1]
 OFFLINE = ROOT / "tests" / "offline-bin"
@@ -71,7 +71,7 @@ class RecorderInstallTest(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(upstream), str(self.clone)], check=True, env=self.env)
         self.recorder = self.clone / RECORDER
         self.installer = str(self.clone / "scripts/install-octo-lite")
-        self.fix = f"run {self.installer} --prefix {self.prefix}"
+        self.fix = install_command(self.installer, self.prefix)
 
     def npm(self, fail):
         stub = self.bindir / "npm"
@@ -114,7 +114,7 @@ class RecorderInstallTest(unittest.TestCase):
                 shutil.rmtree(self.clone / "node_modules", ignore_errors=True)
                 self.npm(fail=fail)
                 self.assertEqual(self.install(), [f"prototype-video not installed: {reason};"
-                                                  f" fix: resolve its error above, then {self.fix}"])
+                                                  f" fix: resolve its error above, then run {self.fix}"])
                 self.assertTrue((self.prefix / ".claude/agents/role.md").is_symlink())
                 self.assertEqual(self.install("--check"), checked)
 

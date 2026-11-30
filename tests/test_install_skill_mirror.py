@@ -1,19 +1,23 @@
-"""ADR 0002 skill-management: scripts/install-octo-lite must place the
-skillfile-managed agents/skills tree into .claude/skills and .codex/skills, and
---check must verify that mirror invariant: every managed skill present in
-agents/skills resolves identically from .claude/skills and .codex/skills.
-Seams named by ADR 0002 decision-install-targets + decision-install-check."""
+"""scripts/install-octo-lite links each pin of agents/skills into
+.claude/skills and .codex/skills, and --check verifies each resolves to one
+folder from both, naming one linked from two clones with the one command that
+moves both aside; that command, the fix for any path someone else occupies,
+keeps what it moves whole. Spec: spec/domains/install.spec.html
+#install-peers and #install-collision; criteria #acceptance-check-mirror and
+#acceptance-move-aside."""
 
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_install_keys import give_keys
-from tests.test_install_stageshow import CloneCase
+from tests.test_install_keys import give_keys, install_command
+from tests.test_install_stageshow import CloneCase, run
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-octo-lite"
@@ -89,25 +93,6 @@ class InstallSkillMirrorTests(unittest.TestCase):
         )
         self.assertEqual([], problems(check), check.stdout + check.stderr)
 
-    def test_check_fails_when_managed_mirror_is_broken(self) -> None:
-        """Both links resolve, into two clones of this repo: each is adoptable,
-        so only the mirror check names it."""
-        self.assertEqual([], problems(self._install()))
-        origin = subprocess.run(["git", "-C", str(ROOT), "remote", "get-url", "origin"],
-                                capture_output=True, text=True, check=True).stdout.strip()
-        clone = Path(self._tmp.name) / "other-clone"
-        subprocess.run(["git", "init", "-q", str(clone)], check=True)
-        subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", origin], check=True)
-        (clone / "agents" / "skills" / MANAGED_SKILLS[0]).mkdir(parents=True)
-        claude = self.prefix / ".claude" / "skills" / MANAGED_SKILLS[0]
-        codex = self.prefix / ".codex" / "skills" / MANAGED_SKILLS[0]
-        claude.unlink()
-        claude.symlink_to(clone / "agents" / "skills" / MANAGED_SKILLS[0])
-        check = self._install("--check")
-        self.assertEqual([f"managed skill mirror broken: {MANAGED_SKILLS[0]}; fix: remove {claude}"
-                          f" and {codex}, then run {INSTALLER} --prefix {self.prefix}"],
-                         problems(check))
-
     def test_check_names_a_missing_or_dangling_managed_link_once(self) -> None:
         """Installing fixes a missing or dangling managed link, so the check
         names it once, with no hand step."""
@@ -131,8 +116,9 @@ class InstallSkillMirrorTests(unittest.TestCase):
         claude.unlink()
         claude.mkdir()
         check = self._install("--check")
-        self.assertEqual([f"bad link: {claude} (occupied by directory); fix: move it aside,"
-                          f" then run {INSTALLER} --prefix {self.prefix}"], problems(check))
+        self.assertEqual([f"bad link: {claude} (occupied by directory);"
+                          f" fix: {install_command(INSTALLER, self.prefix, '--move-aside', claude)}"],
+                         problems(check))
 
     def test_real_file_collision_skips_without_overwrite(self) -> None:
         target = self.prefix / ".claude" / "skills" / "commit"
@@ -157,9 +143,79 @@ class InstallSkillMirrorTests(unittest.TestCase):
             )
 
 
+class MoveAsideTest(CloneCase):
+    """A path the installer links that the check names, fixed by the one
+    command its line names, run as written with no shell."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.run_installer().returncode, 0)
+        self.aside = self.prefix / ".local/state/octo-lite/aside"
+
+    def check_fix(self, problem):
+        """The one problem the check names, PROBLEM, and its fix part, the
+        one command between backticks, as a host splits it."""
+        r = self.run_installer("--check")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+        line = re.fullmatch(r"(.*); fix: `([^`]*)`", r.stderr.rstrip("\n"))
+        self.assertIsNotNone(line, r.stderr)
+        self.assertEqual(line[1], problem)
+        return shlex.split(line[2])
+
+    def run_fix(self, argv):
+        r = run(argv, self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_installer("--check")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        return r
+
+    def test_moving_someone_elses_file_aside_keeps_it_whole(self):
+        # spec/domains/install.spec.html#acceptance-move-aside, and project
+        # rule spec/domains/disk.spec.html#acceptance-disk-own-only-rule
+        theirs = self.prefix / ".claude/agents/role.md"
+        theirs.unlink()
+        (theirs / "notes").mkdir(parents=True)
+        (theirs / "notes/mine.md").write_text("mine\n")
+        argv = self.check_fix(f"bad link: {theirs} (occupied by directory)")
+        self.assertEqual(argv, shlex.split(install_command(self.installer, self.prefix, "--move-aside", theirs)[1:-1]))
+        self.run_fix(argv)
+        [kept] = self.aside.glob("*/.claude/agents/role.md")
+        self.assertEqual((kept / "notes/mine.md").read_text(), "mine\n")
+        self.assertEqual(os.path.realpath(theirs), str(self.clone / "agents/role.md"))
+
+    def test_check_names_a_pin_linked_from_two_clones_with_the_command_that_fixes_it(self):
+        # spec/domains/install.spec.html#acceptance-check-mirror: both links
+        # resolve, into two clones of this repository, so each alone is adopted.
+        other = self.clone.parent / "other-clone"
+        subprocess.run(["git", "clone", "-q", str(self.clone.parent / "upstream"), str(other)],
+                       check=True, env=self.env)
+        (other / "agents/skills/stageshow").mkdir(parents=True)
+        claude, codex = (self.prefix / d / "skills/stageshow" for d in (".claude", ".codex"))
+        claude.unlink()
+        claude.symlink_to(other / "agents/skills/stageshow")
+        argv = self.check_fix(f"pinned skill linked from two clones: stageshow"
+                              f" ({other}/agents/skills/stageshow, {self.stageshow})")
+        self.assertEqual(argv[-4:], ["--move-aside", str(claude), "--move-aside", str(codex)])
+        self.run_fix(argv)
+        for link in (claude, codex):
+            self.assertEqual(os.path.realpath(link), str(self.stageshow))
+
+    def test_a_path_the_installer_does_not_link_is_named_and_left(self):
+        # spec/domains/install.spec.html#install-collision
+        mine = self.prefix / ".claude/skills/mine"
+        mine.mkdir()
+        r = self.run_installer("--move-aside", str(mine))
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.splitlines(), [f"not a path octo-lite links, nothing moved: {mine};"
+                                                 " fix: move aside only a path the check names"])
+        self.assertTrue(mine.is_dir())
+        self.assertFalse(self.aside.exists())
+
+
 class VendoredSkillLocationTest(unittest.TestCase):
     """The vendored tdd skill is materialized into agents/skills, not skills/
-    (ADR 0002)."""
+    (spec/domains/install.spec.html#install-peers)."""
 
     def test_vendored_tdd_lives_only_in_agents_skills(self) -> None:
         self.assertFalse(
