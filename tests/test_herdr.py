@@ -102,10 +102,18 @@ freed() {
 # (FAKE_CLAUDES lists its pid, for the test to end), and its session record, of
 # the session it resumes, which gets its status once its prompt takes input.
 # FAKE_CLAUDE_BOOT holds that off until that many reads of the agent, though
-# Herdr reports it idle; FAKE_CLAUDES.booting holds the reads left.
+# Herdr reports it idle; FAKE_CLAUDES.booting holds the reads left. It reads
+# its appended system prompt file once, at its start, into
+# FAKE_START_ARGV.prompt.
 claude_in() {
   local pane="$1" sid="s-new" pid rec; shift
-  while (($#)); do [[ "$1" == --resume ]] && sid="$2"; shift; done
+  while (($#)); do
+    case "$1" in
+      --resume) sid="$2" ;;
+      --append-system-prompt-file) cat "$2" >"$FAKE_START_ARGV.prompt" ;;
+    esac
+    shift
+  done
   HERDR_PANE_ID="$pane" "$FAKE_SLEEP" 600 </dev/null >/dev/null 2>&1 & pid=$!
   echo "$pid" >>"$FAKE_CLAUDES"
   mkdir -p "$HOME/.claude/sessions"; rec="$HOME/.claude/sessions/$pid.json"
@@ -530,15 +538,18 @@ class HerdrWrapperTest(unittest.TestCase):
         return (Path(self.env["FAKE_START_ARGV"]).read_text().split("\0"))[:-1]
 
     def claude_args(self):
-        # What Claude starts with past octo-lite's every-role part, which every
-        # start, resume, and reload hands it first, as one line of the part's
-        # text, since Herdr refuses a newline in an agent argument.
+        # What Claude starts with past its one appended system prompt file,
+        # which every start, resume, and reload hands it first, and the spawn
+        # removes once Claude has read it.
         argv = self.start_argv()
         args = argv[argv.index("--") + 1:]
-        self.assertEqual(args[0], "--append-system-prompt", args)
-        self.assertNotIn("\n", args[1])
-        self.assertEqual(args[1].split(), PART.read_text().split())
+        self.assertEqual(args[0], "--append-system-prompt-file", args)
+        self.assertFalse(Path(args[1]).exists(), "the spawn left its system prompt file")
         return args[2:]
+
+    def claude_prompt(self):
+        # What Claude read from that file at its start.
+        return Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text()
 
     def test_codex_contract_is_developer_instructions_not_a_prompt(self):
         # Regression: a contract sent as the first prompt was worked as a task.
@@ -583,6 +594,7 @@ class HerdrWrapperTest(unittest.TestCase):
             argv = self.start_argv()
             if runtime == "claude":
                 self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
+                self.assertEqual(self.claude_prompt(), PART.read_text())
             elif runtime == "codex":
                 value = [a for a in argv if a.startswith("developer_instructions=")]
                 self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value], [PART.read_text() + "\n"])
@@ -595,9 +607,32 @@ class HerdrWrapperTest(unittest.TestCase):
         model.write_text("# Model\n")
         r = self.spawn(extra=["--operating-model", str(model)])
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
+        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+
+    def test_claude_starts_whatever_the_every_role_parts_size(self):
+        # roles-every-role: a new pane's terminal cuts the launch line Herdr
+        # types into it at 4096 bytes until its shell is reading, so a part
+        # over that, from a clone holding one, reaches Claude beside the model
+        # on a line that fits.
+        clone = Path(self.tmp.name) / "clone"
+        shutil.copytree(SPAWN.parent, clone / SPAWN.parent.relative_to(ROOT))
+        shutil.copytree(STATE.parent, clone / STATE.parent.relative_to(ROOT))
+        part = "Every role follows this rule.\n" * 200
+        (clone / PART.relative_to(ROOT)).parent.mkdir(parents=True)
+        (clone / PART.relative_to(ROOT)).write_text(part)
+        self.assertGreater(len(part.encode()), 4096)
+        model = self.cwd / "AGENTS.md"
+        model.write_text("# Model\n")
+        self.dialog.write_text("none\n")
+        r = subprocess.run([str(clone / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", "a1", "--label", "L",
+                            "--cwd", str(self.cwd), "--role", "r", "--operating-model", str(model), "--", "claude"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
         argv = self.start_argv()
-        i = argv.index("--append-system-prompt-file")
-        self.assertEqual(argv[i + 1], str(model.resolve()))
+        self.assertLess(len(" ".join(["claude", *argv[argv.index("--") + 1:]]).encode()), 4096)
+        self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
+        self.assertEqual(self.claude_prompt(), part + "\n# Model\n")
 
     def test_the_operating_model_is_inherited_by_every_child(self):
         # The tab gets the model path in its env, and a spawn from inside that
@@ -612,9 +647,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.log.unlink()
         r = self.spawn(OCTO_LITE_OPERATING_MODEL=str(model.resolve()))
         self.assertEqual(r.returncode, 0, r.stderr)
-        argv = self.start_argv()
-        self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1],
-                         str(model.resolve()))
+        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
         self.assertIn(exported, self.log.read_text())
 
     def box_with_onboarding(self):
@@ -637,8 +670,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.log.unlink()
         r = self.spawn()
         self.assertEqual(r.returncode, 0, r.stderr)
-        argv = self.start_argv()
-        self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], str(model.resolve()))
+        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
         # Not exported: each descendant reads the box at its own spawn.
         self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
         self.assertEqual(tomllib.loads(onboarding.read_text())["consent"], {"push": True})
@@ -657,7 +689,8 @@ class HerdrWrapperTest(unittest.TestCase):
             r = spawn()
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(str(model.resolve()), r.stderr)
-            self.assertNotIn("--append-system-prompt-file", self.start_argv())
+            if spawn == self.spawn:
+                self.assertEqual(self.claude_prompt(), PART.read_text())
             self.assertNotIn("# Model", "".join(self.start_argv()))
             self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 66,
@@ -671,12 +704,11 @@ class HerdrWrapperTest(unittest.TestCase):
         old.write_text("# Old\n")
         new.write_text("# New\n")
         self.assertEqual(self.spawn().returncode, 0)
-        self.assertNotIn("--append-system-prompt-file", self.start_argv(), "a box never given one")
+        self.assertEqual(self.claude_prompt(), PART.read_text(), "a box never given one")
         for given, model in ((old, old), (new, new), (None, new)):
             r = self.spawn(OCTO_LITE_OPERATING_MODEL=str(given)) if given else self.spawn()
             self.assertEqual(r.returncode, 0, r.stderr)
-            argv = self.start_argv()
-            self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], str(model.resolve()))
+            self.assertEqual(self.claude_prompt(), PART.read_text() + "\n" + model.read_text())
 
     def test_a_box_without_an_onboarding_file_keeps_no_model(self):
         self.dialog.write_text("none\n")
@@ -684,7 +716,7 @@ class HerdrWrapperTest(unittest.TestCase):
         model.write_text("# Model\n")
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 0)
         self.assertEqual(self.spawn().returncode, 0)
-        self.assertNotIn("--append-system-prompt-file", self.start_argv())
+        self.assertEqual(self.claude_prompt(), PART.read_text())
         self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite").exists())
 
     def test_pi_appends_the_operating_model_then_its_contract(self):
@@ -772,7 +804,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.dialog.write_text("none\n")
         r = self.spawn()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("--append-system-prompt-file", self.start_argv())
+        self.assertEqual(self.claude_prompt(), PART.read_text())
         self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
 
     def test_the_callers_home_is_forwarded_to_the_tab(self):
@@ -2124,13 +2156,13 @@ class HerdrWrapperTest(unittest.TestCase):
             send = Path(f"/proc/{p.pid}/task/{p.pid}/children").read_text().split()
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
-        self.assertEqual(list(tmpdir.iterdir()), [])
         gate.touch()
         for _ in range(300):
             if not any(Path(f"/proc/{pid}/stat").exists() and Path(f"/proc/{pid}/stat").read_text()
                        .split(")")[-1].split()[0] != "Z" for pid in send):
                 break
             time.sleep(0.1)
+        self.assertEqual(list(tmpdir.iterdir()), [], "a file left by the killed send or its resume")
         self.assertIn("agent prompt w1:p1 hand-off ready", self.calls())
         self.assertEqual(self.sends_to("w1:p1"), 9)
         prompts = [l for l in self.calls().splitlines() if l.startswith(told)]
