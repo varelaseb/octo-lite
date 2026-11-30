@@ -572,6 +572,18 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(self.linked.resolve(), (self.clone / "scripts/new-helper").resolve())
 
+    def test_after_pull_keeps_another_owners_dangling_link_at_a_path_it_does_not_link(self):
+        # spec/domains/install.spec.html#install-collision: a peer's link into
+        # its clone, since removed, though this clone has a file of that name.
+        (self.clone / "AGENTS.md").write_text("# octo-lite\n")
+        target = self.prefix.parent / "peer/AGENTS.md"
+        link = self.prefix / ".codex/AGENTS.md"
+        link.symlink_to(target)
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(os.readlink(link), str(target))
+        self.assertIn(f"dangling link (not ours): {link}", r.stdout)
+
     def test_after_pull_run_with_another_home_and_state_home_comes_onto_the_installed_box(self):
         # spec/domains/install.spec.html#acceptance-after-pull-other-home
         state = self.prefix / "xdg-state"
@@ -671,6 +683,16 @@ class AfterPullTest(unittest.TestCase):
         state = tomllib.loads(self.onboarding.read_text())
         self.assertEqual((state["operating_model"], state["consent"]),
                          (str(model.resolve()), {"push": True, "pull_request": False, "issues": True}))
+
+    def test_a_spawn_keeps_its_model_on_a_box_installed_before_set_operating_model(self):
+        # spec/domains/install.spec.html#install-operating-model: the step the
+        # moved clone runs publishes the writer the older install did not.
+        text = self.onboarding.read_text()
+        self.onboarding.write_text(re.sub(r"(?m)^set_operating_model = .*\n", "", text))
+        model = self.prefix / "AGENTS.md"
+        model.write_text("# Model\n")
+        self.started(self.spawn("w1", "--operating-model", str(model)))
+        self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_model"], str(model.resolve()))
 
     def test_a_failing_step_is_printed_by_the_first_spawn_only(self):
         # spec/domains/install.spec.html#acceptance-after-pull-spawn-fail
