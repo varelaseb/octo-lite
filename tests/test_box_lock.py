@@ -23,6 +23,7 @@ import time
 import unittest
 from pathlib import Path
 
+from tests.test_install_keys import install_command
 from tests.test_install_stageshow import CloneCase
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -851,6 +852,8 @@ class InstallTest(CloneCase):
 
     def test_the_check_names_a_box_heavy_of_the_boxs_own_with_its_fix(self):
         # #acceptance-lock-alias-occupied: install leaves it, the check names it
+        # with the one command that moves it aside and installs again
+        # (install.spec.html#install-collision, #acceptance-check-lines)
         own = self.prefix / ".local/bin/box-heavy"
         own.parent.mkdir(parents=True)
         own.write_text("#!/bin/sh\n")
@@ -861,7 +864,8 @@ class InstallTest(CloneCase):
         check = self.run_installer("--check")
         self.assertNotEqual(check.returncode, 0)
         self.assertEqual(check.stderr.splitlines(),
-                         [f"bad link: {own} (occupied by file); fix: move it aside, then {self.fix}"])
+                         [f"bad link: {own} (occupied by file); fix: "
+                          + install_command(self.installer, self.prefix, "--move-aside", own)])
 
 
 class SignalTest(BoxLockCase):

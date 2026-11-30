@@ -24,7 +24,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_install_keys import give_keys
+from tests.test_install_keys import give_keys, install_command
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-octo-lite"
@@ -150,7 +150,7 @@ class CloneCase(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(upstream), str(self.clone)], check=True, env=self.env)
         self.recorder = self.clone / recorder.relative_to(upstream)
         self.installer = str(self.clone / "scripts/install-octo-lite")
-        self.fix = f"run {self.installer} --prefix {self.prefix}"
+        self.fix = install_command(self.installer, self.prefix)
         self.stageshow = self.clone / "agents/skills/stageshow"
 
     def upstream_at(self, sha, browser="upstream\n", text="upstream\n"):
@@ -249,7 +249,7 @@ class StageshowBrowserTest(CloneCase):
 
     def patch_line(self):
         return ("Stageshow not installed: octo-lite's patch no longer applies to its pin; fix: pull a fixed"
-                f" octo-lite, run skillfile resolve --abort in {self.clone}, then {self.fix}")
+                f" octo-lite, run `skillfile resolve --abort` in {self.clone}, then run {self.fix}")
 
     def assert_after_pull_deploys_the_pulled_patch(self, older):
         """Installs under a patch adding the line OLDER, or none for "", then
@@ -372,7 +372,7 @@ class FetchFailsTest(CloneCase):
         r = self.run_installer()
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(r.stderr.splitlines()[-1], "Stageshow not installed: skillfile install failed;"
-                         f" fix: resolve its error above, then {self.fix}")
+                         f" fix: resolve its error above, then run {self.fix}")
         self.assert_linked_the_rest()
 
     def test_leaves_an_earlier_stageshow_as_it_found_it(self):
@@ -398,8 +398,8 @@ class NoSkillfileTest(CloneCase):
         (self.bindir / "skillfile").unlink()
         self.env["PATH"] = ":".join(d for d in self.env["PATH"].split(":")
                                     if not os.path.exists(os.path.join(d, "skillfile")))
-        self.skillfile_fix = ("curl -fsSL https://github.com/eljulians/skillfile/releases/latest/download/"
-                              f"install.sh | sh, then {self.fix}")
+        self.skillfile_fix = ("install skillfile with `curl -fsSL https://github.com/eljulians/skillfile/"
+                              f"releases/latest/download/install.sh | sh`, then run {self.fix}")
 
     def test_names_the_command_that_installs_skillfile_and_links_the_rest(self):
         r = self.run_installer()

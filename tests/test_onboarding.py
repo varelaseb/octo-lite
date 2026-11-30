@@ -3,6 +3,8 @@ consent asked and kept, onboarding.toml published in octo-lite's own state,
 and the start command installed on PATH."""
 
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -10,8 +12,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from tests.test_herdr import FAKE_HERDR, fake_herdr_env
-from tests.test_install_keys import give_keys
+from tests.test_herdr import FAKE_HERDR, PART, fake_herdr_env
+from tests.test_install_keys import give_keys, install_command, main_installer
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts/install-octo-lite"
@@ -73,20 +75,23 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual((state["status"], state["consent"]), ("done", kept))
         self.assertFalse((self.prefix / ".config/octo-lite").exists())
 
-    def test_after_pull_runs_this_clone_with_the_last_prefix_and_project(self):
+    def test_after_pull_runs_the_main_checkout_with_the_last_roots_and_project(self):
+        # spec/domains/install.spec.html#install-after-pull, #install-setup-check,
+        # #install-operating-model
         checkout = self.prefix.parent / "project"
         checkout.mkdir()
         (checkout / "AGENTS.md").write_text("# project\n")
-        scope = ["--prefix", str(self.prefix.resolve())]
+        main = main_installer(INSTALLER)
+        roots = ["--prefix", str(self.prefix.resolve()), "--state-home", str(self.onboarding.parents[1].resolve())]
         project = ["--project", str(checkout.resolve())]
         state = self.install("--onboard", *project, answers="y\ny\ny\n")
-        self.assertEqual(state["after_pull"], [str(INSTALLER.resolve()), "--after-pull", *scope, *project])
-        self.assertEqual(state["check"], [str(INSTALLER.resolve()), "--check", *scope, *project])
+        self.assertEqual(state["after_pull"], [main, "--after-pull", *roots, *project])
+        self.assertEqual(state["check"], [main, "--check", *roots, *project])
+        self.assertEqual(state["set_operating_model"], [main, *roots, "--operating-model"])
         # every run rewrites them, below a kept [consent] table
         state = self.install()
         self.assertEqual((state["after_pull"], state["check"], state["status"]),
-                         ([str(INSTALLER.resolve()), "--after-pull", *scope],
-                          [str(INSTALLER.resolve()), "--check", *scope], "done"))
+                         ([main, "--after-pull", *roots], [main, "--check", *roots], "done"))
 
     def test_check_writes_no_state(self):
         self.install()
@@ -260,7 +265,7 @@ class OnboardingTest(unittest.TestCase):
                 r = subprocess.run([str(INSTALLER), "--prefix", str(self.prefix), "--check"],
                                    capture_output=True, text=True, env=self.env)
                 self.assertEqual(problems(r), [f"dangling legacy link: {link};"
-                                               f" fix: run {INSTALLER} --prefix {self.prefix}"])
+                                               f" fix: {install_command(INSTALLER, self.prefix)}"])
                 self.run_installer()
                 self.assertEqual(link.resolve(), ROOT / "skills/commit")
 
@@ -275,7 +280,7 @@ class OnboardingTest(unittest.TestCase):
                 r = subprocess.run([str(INSTALLER), "--prefix", str(self.prefix), "--check"],
                                    capture_output=True, text=True, env=self.env)
                 self.assertEqual(problems(r), [f"dangling legacy link: {link};"
-                                               f" fix: run {INSTALLER} --prefix {self.prefix}"])
+                                               f" fix: {install_command(INSTALLER, self.prefix)}"])
                 self.run_installer()
                 self.assertFalse(link.is_symlink())
 
@@ -330,19 +335,27 @@ class OnboardingTest(unittest.TestCase):
         """Project rule spec/domains/install.spec.html#acceptance-check-lines:
         a box holding a problem of each feature the check verifies, and another
         owner's dangling link, gets one error line per problem, each with its
-        fix; the link it leaves untouched is reported on standard output. A
-        change to a checked feature adds its problem here."""
+        fix, that fix one command alone between backticks, needing no shell,
+        wherever one command fixes it; the link it leaves untouched is reported
+        on standard output. A change to a checked feature adds its problem
+        here, to ONE_COMMAND when one command fixes it."""
         # A clone holding only what the problems below need: neither Stageshow
-        # nor the recorder's dependencies are installed in it, on any box.
+        # nor the recorder's dependencies are installed in it, on any box. Its
+        # pin is linked from another clone of it too.
         root = (self.prefix.parent / "octo-lite").resolve()
-        for path, text in (("agents/implementer.md", "role\n"),
+        twin = (self.prefix.parent / "other-octo-lite").resolve()
+        for path, text in (("agents/implementer.md", "role\n"), ("agents/skills/tdd/SKILL.md", "tdd\n"),
                            ("skills/commit/SKILL.md", "---\nname: commit\n---\n")):
             (root / path).parent.mkdir(parents=True)
             (root / path).write_text(text)
         (root / "scripts").mkdir()
         self.installer = shutil.copy2(INSTALLER, root / "scripts/install-octo-lite")
         shutil.copy2(ROOT / "scripts/x-search", root / "scripts/x-search")  # the X token's check
-        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (twin / "agents/skills/tdd").mkdir(parents=True)
+        for clone in (root, twin):
+            subprocess.run(["git", "init", "-q", str(clone)], check=True)
+            subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", "https://example.com/o/octo-lite"],
+                           check=True)
         checkout, other = (self.prefix.parent / name for name in ("project", "old-clone"))
         for clone in (checkout, other):
             (clone / "skills/ui-rules").mkdir(parents=True)
@@ -363,42 +376,33 @@ class OnboardingTest(unittest.TestCase):
         (p / ".claude/skills/ui-rules").symlink_to(other / "skills/ui-rules")
         (p / ".config/workbench/x.env").unlink()
         (checkout / "AGENTS.md").write_text("- Repo skills: skills/ui-rules, skills/gone\n")
+        (p / ".claude/skills/tdd").unlink()
+        (p / ".claude/skills/tdd").symlink_to(twin / "agents/skills/tdd")
         foreign = p / ".claude/skills/someone-elses"
         foreign.symlink_to(p.parent / "gone")
         r = self.check("--project", str(checkout))
         self.assertEqual(r.returncode, 1, r.stderr)
-        lines = r.stderr.splitlines()
-        for line in lines:
-            self.assertRegex(line, r"^(?:(?!; fix: ).)+; fix: (?:(?!; fix: ).)+$")
-        self.assertCountEqual([line.split(":")[0].split(" (")[0] for line in lines], [
-            "missing link", "bad link", "leftover legacy link", "dangling legacy link",
-            "missing source", "stale link", "hook settings not readable as settings, left untouched",
-            "missing command-time hook", "herdr missing", "missing X token",
-            "prototype-video not installed", "Stageshow not installed"], r.stderr)
+        named = [re.fullmatch(r"((?:(?!; fix: ).)+?)(?::| \()(?:(?!; fix: ).)*; fix: ((?:(?!; fix: ).)+)",
+                              line).groups()
+                 for line in r.stderr.splitlines()]
+        one_command = ["missing link", "bad link", "leftover legacy link", "dangling legacy link",
+                       "stale link", "pinned skill linked from two clones", "missing command-time hook",
+                       "prototype-video not installed", "Stageshow not installed"]
+        self.assertCountEqual([problem for problem, _ in named], [
+            *one_command, "missing source", "hook settings not readable as settings, left untouched",
+            "herdr missing", "missing X token"], r.stderr)
+        for problem, step in named:
+            if problem not in one_command:
+                continue
+            with self.subTest(problem=problem):
+                command = re.fullmatch(r"`([^`]+)`", step)[1]
+                argv = shlex.split(command)
+                # Quoted as shlex quotes it, so no operator, redirection,
+                # variable, or ~ is left for a shell to expand.
+                self.assertEqual(shlex.join(argv), command)
+                self.assertEqual(argv[:5], [os.path.realpath(self.installer), "--prefix", str(p.resolve()),
+                                            "--state-home", f"{p.resolve()}/.local/state"])
         self.assertIn(f"dangling link (not ours): {foreign}", r.stdout)
-
-    def test_a_project_checkout_gone_or_without_agents_md_is_one_problem_and_the_check_goes_on(self):
-        # spec/domains/install.spec.html#acceptance-check-lines
-        checkout = self.prefix.parent / "project"
-        checkout.mkdir()
-        (checkout / "AGENTS.md").write_text("# project\n")
-        self.run_installer("--project", str(checkout))
-        foreign = self.prefix / ".claude/skills/someone-elses"
-        foreign.symlink_to(self.prefix.parent / "gone")
-        published = tomllib.loads(self.onboarding.read_text())["check"]
-        fix = f"run {INSTALLER} --prefix {self.prefix.resolve()} --project <the project's live main checkout>"
-        for gone in (checkout / "AGENTS.md", checkout):
-            with self.subTest(gone=gone.name):
-                gone.unlink() if gone.is_file() else gone.rmdir()
-                r = subprocess.run(published, capture_output=True, text=True, env=self.env)
-                self.assertEqual(r.returncode, 1, r.stderr)
-                self.assertEqual(problems(r), [
-                    f"project AGENTS.md not readable: {checkout.resolve()}/AGENTS.md; fix: {fix}"])
-                for line in r.stderr.splitlines():
-                    self.assertIn("; fix: ", line)
-                self.assertIn("octo-lite links checked", r.stdout)
-                self.assertIn(f"dangling link (not ours): {foreign}", r.stdout)
-                self.assertIn("version floors:", r.stdout)
 
     def test_check_at_a_missing_prefix_creates_nothing(self):
         # spec/domains/install.spec.html#install-check: reads the box, changes nothing
@@ -428,27 +432,33 @@ class AfterPullTest(unittest.TestCase):
         base = Path(tmp.name)
         self.prefix = base / "prefix"
         self.onboarding = self.prefix / ".local/state/octo-lite/onboarding.toml"
-        # Stageshow is installed: skillfile finds its pin fetched and deployed,
-        # and its filming dependencies are current. So is the recorder: its
-        # driver is current. npm finds each one's browser installed. Herdr is
-        # faked, its Claude started as tests/test_herdr.py starts it; jq is the
-        # box's own, which herdr-spawn and the fake parse with.
+        # skillfile fetches Stageshow's pin into the checkout it runs in, npm ci
+        # installs the dependencies of the folder it runs in, and npm finds each
+        # one's browser installed. Herdr is faked, its Claude started as
+        # tests/test_herdr.py starts it; jq is the box's own, which herdr-spawn
+        # and the fake parse with.
         self.bin = base / "bin"
         self.bin.mkdir()
         browser = base / "browser"
         browser.mkdir()
         (browser / "INSTALLATION_COMPLETE").touch()
-        npm = f"#!/bin/sh\necho '  Install location:    {browser}'\n"
-        for name, body in (("skillfile", "#!/bin/sh\n"), ("npm", npm), ("herdr", FAKE_HERDR)):
+        skillfile = "#!/bin/sh\nmkdir -p agents/skills/stageshow .skillfile/cache/skills/stageshow\n"
+        npm = ('#!/bin/sh\n[ "$1" != ci ] || { mkdir -p node_modules && echo {} >node_modules/.package-lock.json; }\n'
+               f"echo '  Install location:    {browser}'\n")
+        for name, body in (("skillfile", skillfile), ("npm", npm), ("herdr", FAKE_HERDR)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         (self.bin / "jq").symlink_to(shutil.which("jq"))
         self.env = {**os.environ, **fake_herdr_env(self, base),
                     "PATH": f"{self.bin}:{FLOORS}:{os.environ['PATH']}", "HOME": str(self.prefix),
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        # State and spawned scratch folders go in the test home, never the box's.
+                    "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+                    # The box's git settings, such as commit signing, stay out.
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        # State and spawned scratch folders go in the test home, never the box's,
+        # and a spawn takes no operating model but the test's.
         self.env.pop("XDG_STATE_HOME", None)
+        self.env.pop("OCTO_LITE_OPERATING_MODEL", None)
         self.upstream = base / "upstream"
         (self.upstream / "scripts").mkdir(parents=True)
         (self.upstream / "agents").mkdir()
@@ -461,10 +471,6 @@ class AfterPullTest(unittest.TestCase):
         self.clone = base / "clone"
         self.git(base, "clone", "-q", str(self.upstream), str(self.clone))
         give_keys(self.prefix)
-        for deps in (self.clone / "agents/skills/stageshow/node_modules", self.clone / "node_modules"):
-            deps.mkdir(parents=True)
-            (deps / ".package-lock.json").write_text("{}")
-        (self.clone / ".skillfile/cache/skills/stageshow").mkdir(parents=True)
         self.run_ok([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix)])
         # upstream ships a new helper; the host fast-forwards the clone
         helper = self.upstream / "scripts/new-helper"
@@ -490,8 +496,8 @@ class AfterPullTest(unittest.TestCase):
         return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, env=self.env)
 
-    def check(self):
-        argv = tomllib.loads(self.onboarding.read_text())["check"]
+    def check(self, onboarding=None):
+        argv = tomllib.loads((onboarding or self.onboarding).read_text())["check"]
         return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, env=self.env)
 
@@ -502,22 +508,153 @@ class AfterPullTest(unittest.TestCase):
         (project / "skills/house/SKILL.md").write_text("---\nname: house\n---\n")
         (project / "AGENTS.md").write_text("Repo skills: skills/house\n")
         installer = str(self.clone / "scripts/install-octo-lite")
-        scope = ["--prefix", str(self.prefix), "--project", str(project)]
-        self.run_ok([installer, *scope])
-        self.assertEqual(tomllib.loads(self.onboarding.read_text())["check"], [installer, "--check", *scope])
+        self.run_ok([installer, "--prefix", str(self.prefix), "--project", str(project)])
+        self.assertEqual(tomllib.loads(self.onboarding.read_text())["check"], [
+            installer, "--check", "--prefix", str(self.prefix), "--state-home", str(self.onboarding.parents[1]),
+            "--project", str(project)])
         r = self.check()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertIn("octo-lite links checked", r.stdout)
+
+    def test_published_check_passes_in_a_home_whose_path_holds_a_quote_and_a_backslash(self):
+        # spec/domains/install.spec.html#acceptance-onboarding-any-path
+        home = self.prefix.parent / 'ho"me\\x'
+        give_keys(home)
+        self.run_ok([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(home)])
+        onboarding = home / ".local/state/octo-lite/onboarding.toml"
+        r = self.check(onboarding)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        wake = tomllib.loads((home / ".local/state/spec-chat/hosting/default/providers/wake.toml").read_text())
+        self.assertEqual(wake["check"][0], str(home / ".local/bin/herdr-wake"))
+
+    def test_a_project_checkout_gone_or_without_agents_md_is_one_problem_and_the_check_goes_on(self):
+        # spec/domains/install.spec.html#acceptance-check-lines
+        checkout = self.prefix.parent / "project"
+        checkout.mkdir()
+        (checkout / "AGENTS.md").write_text("# project\n")
+        self.run_ok([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix),
+                     "--project", str(checkout)])
+        foreign = self.prefix / ".claude/skills/someone-elses"
+        foreign.symlink_to(self.prefix.parent / "gone")
+        reinstall = install_command(self.clone / "scripts/install-octo-lite", self.prefix)[1:-1]
+        fix = f"run `{reinstall} --project <the project's live main checkout>`"
+        for gone in (checkout / "AGENTS.md", checkout):
+            with self.subTest(gone=gone.name):
+                gone.unlink() if gone.is_file() else gone.rmdir()
+                r = self.check()
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertEqual(r.stderr.splitlines(), [
+                    f"project AGENTS.md not readable: {checkout.resolve()}/AGENTS.md; fix: {fix}"])
+                self.assertIn("octo-lite links checked", r.stdout)
+                self.assertIn(f"dangling link (not ours): {foreign}", r.stdout)
+                self.assertIn("version floors:", r.stdout)
 
     def test_published_check_names_what_the_after_pull_step_fixes_until_it_runs(self):
         # spec/domains/install.spec.html#install-setup-check: the pulled clone's
         # own script checks, before the step and after it.
         r = self.check()
-        fix = f"run {self.clone / 'scripts/install-octo-lite'} --prefix {self.prefix}"
+        fix = install_command(self.clone / "scripts/install-octo-lite", self.prefix)
         self.assertEqual((r.returncode, r.stderr), (1, f"missing link: {self.linked}; fix: {fix}\n"))
         self.assertEqual(self.after_pull().returncode, 0)
         r = self.check()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_after_pull_passes_once_the_lane_worktree_it_was_installed_from_is_gone(self):
+        # spec/domains/install.spec.html#acceptance-after-pull-worktree: the
+        # worktree's install links the pulled helper from the worktree, at a
+        # commit of its own, so a spawn between runs the main checkout's step.
+        worktree = self.prefix.parent / "lane"
+        self.git(self.clone, "worktree", "add", "-q", "-b", "lane", str(worktree))
+        self.git(worktree, "commit", "-q", "--allow-empty", "-m", "lane")
+        subprocess.run([str(worktree / "scripts/install-octo-lite"), "--prefix", str(self.prefix)],
+                       capture_output=True, env=self.env)
+        self.assertEqual(self.linked.resolve(), (worktree / "scripts/new-helper").resolve())
+        self.started(self.spawn("w1"))
+        self.git(self.clone, "worktree", "remove", "--force", str(worktree))
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.linked.resolve(), (self.clone / "scripts/new-helper").resolve())
+
+    def test_after_pull_keeps_another_owners_dangling_link_at_a_path_it_does_not_link(self):
+        # spec/domains/install.spec.html#install-collision: a peer's link into
+        # its clone, since removed, though this clone has a file of that name.
+        (self.clone / "AGENTS.md").write_text("# octo-lite\n")
+        target = self.prefix.parent / "peer/AGENTS.md"
+        link = self.prefix / ".codex/AGENTS.md"
+        link.symlink_to(target)
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(os.readlink(link), str(target))
+        self.assertIn(f"dangling link (not ours): {link}", r.stdout)
+
+    def test_after_pull_keeps_another_owners_dangling_link_at_a_path_it_links(self):
+        # spec/domains/install.spec.html#install-collision: a user's role and a
+        # peer's helper, each into a folder since removed.
+        role = self.prefix / ".claude/agents/role.md"
+        role.unlink()
+        planted = {role: self.prefix.parent / "dotfiles/agents/role.md",
+                   self.linked: self.prefix.parent / "peer/scripts/new-helper"}
+        for link, target in planted.items():
+            link.symlink_to(target)
+        r = self.after_pull()
+        self.assertEqual(r.returncode, 1)
+        installer = self.clone / "scripts/install-octo-lite"
+        self.assertEqual(r.stderr.splitlines(), [
+            f"bad link: {link} (occupied by symlink -> {target}); fix: "
+            + install_command(installer, self.prefix, "--move-aside", link) for link, target in planted.items()])
+        for link, target in planted.items():
+            self.assertEqual(os.readlink(link), str(target))
+            self.assertIn(f"dangling link (not ours): {link} -> {target}", r.stdout)
+
+    def test_a_lane_worktrees_check_names_the_install_that_clears_its_lines(self):
+        # spec/domains/install.spec.html#install-check: the check reads
+        # Stageshow and the recorder in the worktree it ran from.
+        worktree = self.prefix.parent / "lane"
+        self.git(self.clone, "worktree", "add", "-q", str(worktree))
+        check = [str(worktree / "scripts/install-octo-lite"), "--check", "--prefix", str(self.prefix)]
+        r = subprocess.run(check, capture_output=True, text=True, env=self.env)
+        fix = install_command(worktree / "scripts/install-octo-lite", self.prefix)
+        self.assertEqual(r.stderr.splitlines()[-2:], [
+            f"prototype-video not installed: browser driver not installed; fix: {fix}",
+            f"Stageshow not installed: filming dependencies not installed; fix: {fix}"])
+        self.run_ok(shlex.split(fix[1:-1]))
+        r = subprocess.run(check, capture_output=True, text=True, env=self.env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_after_pull_run_with_another_home_and_state_home_comes_onto_the_installed_box(self):
+        # spec/domains/install.spec.html#acceptance-after-pull-other-home
+        state = self.prefix / "xdg-state"
+        self.env["XDG_STATE_HOME"] = str(state)
+        self.run_ok([str(self.clone / "scripts/install-octo-lite")])
+        onboarding = state / "octo-lite/onboarding.toml"
+        helper = self.upstream / "scripts/later-helper"
+        helper.write_text("#!/bin/sh\n")
+        helper.chmod(0o755)
+        self.commit("later helper")
+        self.git(self.clone, "pull", "-q", "--ff-only")
+        other = self.prefix.parent / "other-home"
+        argv = tomllib.loads(onboarding.read_text())["after_pull"]
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env={**self.env, "HOME": str(other), "XDG_STATE_HOME": str(other / "state")})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.prefix / ".local/bin/later-helper").resolve(),
+                         (self.clone / "scripts/later-helper").resolve())
+        head = subprocess.run(["git", "-C", str(self.clone), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(tomllib.loads(onboarding.read_text())["commit"], head)
+        self.assertFalse(other.exists())
+
+    def test_set_operating_model_is_the_model_a_spawn_given_none_starts_with(self):
+        # spec/domains/install.spec.html#acceptance-set-operating-model
+        model = (self.prefix / "AGENTS.md").resolve()
+        model.write_text("# Model\n")
+        before = tomllib.loads(self.onboarding.read_text())
+        r = subprocess.run([*before["set_operating_model"], str(model)], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tomllib.loads(self.onboarding.read_text()), {**before, "operating_model": str(model)})
+        self.started(self.spawn("w1"))
+        self.assertEqual(Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text(), PART.read_text() + "\n# Model\n")
 
     def spawn(self, name, *extra):
         return subprocess.Popen(
@@ -549,12 +686,16 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertNotIn("X token", r.stdout)
 
-    def test_after_pull_fails_naming_the_failed_check_with_its_fix(self):
+    def test_after_pull_fails_naming_the_failed_check_with_the_command_that_fixes_it(self):
+        # spec/domains/install.spec.html#acceptance-after-pull-fail
         self.plant_leftover()
         r = self.after_pull()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn(f"bad link: {self.linked} (occupied by symlink -> {self.prefix / 'elsewhere'});"
-                      " fix: move it aside, then run ", r.stderr)
+        fix = install_command(self.clone / "scripts/install-octo-lite", self.prefix, "--move-aside", self.linked)
+        self.assertEqual(r.stderr.splitlines(), [
+            f"bad link: {self.linked} (occupied by symlink -> {self.prefix / 'elsewhere'}); fix: {fix}"])
+        self.run_ok(shlex.split(fix[1:-1]))
+        self.assertEqual(self.after_pull().returncode, 0)
 
     def test_spawn_runs_the_after_pull_step_and_starts(self):
         # spec/domains/install.spec.html#acceptance-after-pull-spawn
@@ -578,6 +719,16 @@ class AfterPullTest(unittest.TestCase):
         state = tomllib.loads(self.onboarding.read_text())
         self.assertEqual((state["operating_model"], state["consent"]),
                          (str(model.resolve()), {"push": True, "pull_request": False, "issues": True}))
+
+    def test_a_spawn_keeps_its_model_on_a_box_installed_before_set_operating_model(self):
+        # spec/domains/install.spec.html#install-operating-model: the step the
+        # moved clone runs publishes the writer the older install did not.
+        text = self.onboarding.read_text()
+        self.onboarding.write_text(re.sub(r"(?m)^set_operating_model = .*\n", "", text))
+        model = self.prefix / "AGENTS.md"
+        model.write_text("# Model\n")
+        self.started(self.spawn("w1", "--operating-model", str(model)))
+        self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_model"], str(model.resolve()))
 
     def test_a_failing_step_is_printed_by_the_first_spawn_only(self):
         # spec/domains/install.spec.html#acceptance-after-pull-spawn-fail

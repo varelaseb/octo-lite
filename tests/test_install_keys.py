@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pty
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -43,6 +44,25 @@ def problems(run):
             and not line.startswith(("Stageshow not installed", "prototype-video not installed"))]
 
 
+def main_installer(installer) -> str:
+    """The installer of INSTALLER's main checkout, which every command the
+    installer publishes runs (spec/domains/install.spec.html
+    #install-after-pull)."""
+    worktrees = subprocess.run(["git", "-C", str(Path(installer).parent), "worktree", "list", "--porcelain"],
+                               capture_output=True, text=True, check=True).stdout
+    return worktrees.splitlines()[0].removeprefix("worktree ") + "/scripts/install-octo-lite"
+
+
+def install_command(installer, prefix, *extra) -> str:
+    """The one command a check line names to install again
+    (spec/domains/install.spec.html#install-check): INSTALLER, the checking
+    checkout's, with PREFIX and the state home it owns, then EXTRA, as a POSIX
+    shell splits it, between backticks."""
+    prefix = os.path.realpath(prefix)
+    return "`" + shlex.join([os.path.realpath(installer), "--prefix", prefix,
+                             "--state-home", f"{prefix}/.local/state", *map(str, extra)]) + "`"
+
+
 class KeysTest(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -51,7 +71,6 @@ class KeysTest(unittest.TestCase):
         self.env = {**os.environ, "PATH": OFFLINE}
         for _, _, variable, _, _ in KEYS:
             self.env.pop(variable, None)
-        self.fix = f"run {INSTALLER} --prefix {self.prefix}"
         self.x_env = self.prefix / ".config/workbench/x.env"
 
     def run_installer(self, *extra: str, piped: str = "") -> subprocess.CompletedProcess:
@@ -119,7 +138,8 @@ class KeysTest(unittest.TestCase):
         fix = f"put the one line X_BEARER_TOKEN=<X token> in {self.x_env}, mode 0600"
         r = self.run_installer("--check")
         self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertEqual(problems(r), [f"missing X token: {self.x_env}; fix: {fix}, or {self.fix} --onboard"])
+        onboard = install_command(INSTALLER, self.prefix, "--onboard")
+        self.assertEqual(problems(r), [f"missing X token: {self.x_env}; fix: {fix}, or run {onboard}"])
         # a file without the line: --onboard adopts it and changes nothing, so
         # the fix is the line alone
         self.x_env.parent.mkdir(parents=True)

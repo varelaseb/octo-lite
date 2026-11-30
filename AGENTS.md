@@ -40,17 +40,18 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
   bundled templates.
 - `Skillfile`, `Skillfile.lock`, and `.skillfile/patches/` are the skillfile
   (eljulians/skillfile) manifest, lockfile, and pinned patches that manage
-  skills per ADR 0002: they pin tdd and Stageshow at exact SHAs and carry one
-  patch for each across upstream updates, tdd's seam gate and Stageshow's
-  Chromium fallback. tdd is committed; Stageshow never is:
+  skills (`spec/adr/0006-tdd-skill-vendoring.spec.html`): they pin tdd and
+  Stageshow at exact SHAs and carry one patch for each across upstream
+  updates, tdd's seam gate and Stageshow's Chromium fallback. tdd is
+  committed; Stageshow never is:
   `scripts/install-octo-lite` fetches it at its pin with `skillfile install`,
   then `npm ci` and its driver's Chromium in its folder.
 - `agents/` contains the hand-written Claude role contracts plus the managed
   skillfile install target `agents/skills/`. Never hand-edit `agents/skills/`; it is
   materialized by skillfile from the `Skillfile`, and `scripts/install-octo-lite
-  --check` verifies every managed skill there resolves identically from
-  `.claude/skills` and `.codex/skills`. OpenAI roles use a direct `codex exec`
-  relay with no generated Codex custom-agent file.
+  --check` verifies its mirror invariant
+  (`spec/domains/install.spec.html#install-peers`). OpenAI roles use a direct
+  `codex exec` relay with no generated Codex custom-agent file.
 
 ## Target Spec Format Capability
 
