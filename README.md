@@ -80,8 +80,9 @@ problem then `; fix: ` and the step that fixes it, and the check exits non-zero
 when it finds any. Where one command fixes it, the step is that command alone,
 between backticks, quoted so a host can run it with no shell; any other step is
 words, each command in it between backticks. Every installer command a line
-names runs the main checkout's `install-octo-lite` with the roots and project
-of the [after-pull step](#onboarding). Every stderr line is such a problem:
+names runs the `install-octo-lite` of the checkout the check ran from, with the
+roots and project of the [after-pull step](#onboarding); the published `check`
+runs from the main checkout. Every stderr line is such a problem:
 what is not, such as another owner's link left untouched, goes to stdout.
 Version floors cover each
 tool octo-lite uses at runtime (git, herdr, jq, gh, node, python3, and at least
@@ -156,7 +157,9 @@ so a lane worktree's teardown leaves it working and a host with another `HOME`
 or `XDG_STATE_HOME` runs it on the same box. Every run but `--check`, `--undo`,
 and `--operating-model` rewrites it, so the step a host runs next is the pulled
 clone's, and records beside it as `commit` the clone's commit it ran at;
-`herdr-spawn` runs the step when the clone's commit differs. `check` is the
+`herdr-spawn` runs the step when the clone's commit differs. It also records as
+`checkout` the checkout it linked from, so the next run prunes a link into that
+checkout once it is removed, such as a lane worktree. `check` is the
 argument list a host runs, with no shell, to learn octo-lite's setup problems:
 `install-octo-lite --check` with the same checkout, roots, and project.
 `set_operating_model` is the argument list a host runs, with no shell and a

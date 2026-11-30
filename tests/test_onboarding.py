@@ -399,7 +399,7 @@ class OnboardingTest(unittest.TestCase):
                 # Quoted as shlex quotes it, so no operator, redirection,
                 # variable, or ~ is left for a shell to expand.
                 self.assertEqual(shlex.join(argv), command)
-                self.assertEqual(argv[:5], [main_installer(self.installer), "--prefix", str(p.resolve()),
+                self.assertEqual(argv[:5], [os.path.realpath(self.installer), "--prefix", str(p.resolve()),
                                             "--state-home", f"{p.resolve()}/.local/state"])
         self.assertIn(f"dangling link (not ours): {foreign}", r.stdout)
 
@@ -431,18 +431,20 @@ class AfterPullTest(unittest.TestCase):
         base = Path(tmp.name)
         self.prefix = base / "prefix"
         self.onboarding = self.prefix / ".local/state/octo-lite/onboarding.toml"
-        # Stageshow is installed: skillfile finds its pin fetched and deployed,
-        # and its filming dependencies are current. So is the recorder: its
-        # driver is current. npm finds each one's browser installed. Herdr is
-        # faked, its Claude started as tests/test_herdr.py starts it; jq is the
-        # box's own, which herdr-spawn and the fake parse with.
+        # skillfile fetches Stageshow's pin into the checkout it runs in, npm ci
+        # installs the dependencies of the folder it runs in, and npm finds each
+        # one's browser installed. Herdr is faked, its Claude started as
+        # tests/test_herdr.py starts it; jq is the box's own, which herdr-spawn
+        # and the fake parse with.
         self.bin = base / "bin"
         self.bin.mkdir()
         browser = base / "browser"
         browser.mkdir()
         (browser / "INSTALLATION_COMPLETE").touch()
-        npm = f"#!/bin/sh\necho '  Install location:    {browser}'\n"
-        for name, body in (("skillfile", "#!/bin/sh\n"), ("npm", npm), ("herdr", FAKE_HERDR)):
+        skillfile = "#!/bin/sh\nmkdir -p agents/skills/stageshow .skillfile/cache/skills/stageshow\n"
+        npm = ('#!/bin/sh\n[ "$1" != ci ] || { mkdir -p node_modules && echo {} >node_modules/.package-lock.json; }\n'
+               f"echo '  Install location:    {browser}'\n")
+        for name, body in (("skillfile", skillfile), ("npm", npm), ("herdr", FAKE_HERDR)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         (self.bin / "jq").symlink_to(shutil.which("jq"))
@@ -467,10 +469,6 @@ class AfterPullTest(unittest.TestCase):
         self.clone = base / "clone"
         self.git(base, "clone", "-q", str(self.upstream), str(self.clone))
         give_keys(self.prefix)
-        for deps in (self.clone / "agents/skills/stageshow/node_modules", self.clone / "node_modules"):
-            deps.mkdir(parents=True)
-            (deps / ".package-lock.json").write_text("{}")
-        (self.clone / ".skillfile/cache/skills/stageshow").mkdir(parents=True)
         self.run_ok([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix)])
         # upstream ships a new helper; the host fast-forwards the clone
         helper = self.upstream / "scripts/new-helper"
@@ -583,6 +581,40 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(os.readlink(link), str(target))
         self.assertIn(f"dangling link (not ours): {link}", r.stdout)
+
+    def test_after_pull_keeps_another_owners_dangling_link_at_a_path_it_links(self):
+        # spec/domains/install.spec.html#install-collision: a user's role and a
+        # peer's helper, each into a folder since removed.
+        role = self.prefix / ".claude/agents/role.md"
+        role.unlink()
+        planted = {role: self.prefix.parent / "dotfiles/agents/role.md",
+                   self.linked: self.prefix.parent / "peer/scripts/new-helper"}
+        for link, target in planted.items():
+            link.symlink_to(target)
+        r = self.after_pull()
+        self.assertEqual(r.returncode, 1)
+        installer = self.clone / "scripts/install-octo-lite"
+        self.assertEqual(r.stderr.splitlines(), [
+            f"bad link: {link} (occupied by symlink -> {target}); fix: "
+            + install_command(installer, self.prefix, "--move-aside", link) for link, target in planted.items()])
+        for link, target in planted.items():
+            self.assertEqual(os.readlink(link), str(target))
+            self.assertIn(f"dangling link (not ours): {link} -> {target}", r.stdout)
+
+    def test_a_lane_worktrees_check_names_the_install_that_clears_its_lines(self):
+        # spec/domains/install.spec.html#install-check: the check reads
+        # Stageshow and the recorder in the worktree it ran from.
+        worktree = self.prefix.parent / "lane"
+        self.git(self.clone, "worktree", "add", "-q", str(worktree))
+        check = [str(worktree / "scripts/install-octo-lite"), "--check", "--prefix", str(self.prefix)]
+        r = subprocess.run(check, capture_output=True, text=True, env=self.env)
+        fix = install_command(worktree / "scripts/install-octo-lite", self.prefix)
+        self.assertEqual(r.stderr.splitlines()[-2:], [
+            f"prototype-video not installed: browser driver not installed; fix: {fix}",
+            f"Stageshow not installed: filming dependencies not installed; fix: {fix}"])
+        self.run_ok(shlex.split(fix[1:-1]))
+        r = subprocess.run(check, capture_output=True, text=True, env=self.env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_after_pull_run_with_another_home_and_state_home_comes_onto_the_installed_box(self):
         # spec/domains/install.spec.html#acceptance-after-pull-other-home

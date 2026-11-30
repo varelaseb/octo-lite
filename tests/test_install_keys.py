@@ -45,7 +45,7 @@ def problems(run):
 
 def main_installer(installer) -> str:
     """The installer of INSTALLER's main checkout, which every command the
-    installer publishes or names runs (spec/domains/install.spec.html
+    installer publishes runs (spec/domains/install.spec.html
     #install-after-pull)."""
     worktrees = subprocess.run(["git", "-C", str(Path(installer).parent), "worktree", "list", "--porcelain"],
                                capture_output=True, text=True, check=True).stdout
@@ -54,11 +54,11 @@ def main_installer(installer) -> str:
 
 def install_command(installer, prefix, *extra) -> str:
     """The one command a check line names to install again
-    (spec/domains/install.spec.html#install-check): the main checkout's
-    installer, with PREFIX and the state home it owns, then EXTRA, as a POSIX
+    (spec/domains/install.spec.html#install-check): INSTALLER, the checking
+    checkout's, with PREFIX and the state home it owns, then EXTRA, as a POSIX
     shell splits it, between backticks."""
     prefix = os.path.realpath(prefix)
-    return "`" + shlex.join([main_installer(installer), "--prefix", prefix,
+    return "`" + shlex.join([os.path.realpath(installer), "--prefix", prefix,
                              "--state-home", f"{prefix}/.local/state", *map(str, extra)]) + "`"
 
 

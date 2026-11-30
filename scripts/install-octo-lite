@@ -69,13 +69,11 @@ if [[ -n "$operating_model" ]]; then
   exit 0
 fi
 
-# Every command the installer publishes or names as a fix runs the main
-# checkout's script, whichever checkout ran this one (git names the main one
-# first), with both roots and the project in full: a lane worktree's teardown
-# leaves it, and a host with another HOME or XDG_STATE_HOME runs it on this box
-# (install.spec.html#install-after-pull, #install-check).
-main="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || true
-installer=("${main:-$root}/scripts/install-octo-lite" --prefix "$prefix" --state-home "$state_home")
+# Every command the installer names as a fix runs this checkout's script, the
+# one whose files this run read, with both roots and the project in full, so a
+# host with another HOME or XDG_STATE_HOME runs it on this box
+# (install.spec.html#install-check).
+installer=("$root/scripts/install-octo-lite" --prefix "$prefix" --state-home "$state_home")
 scope=("${installer[@]}")
 [[ -z "$project" ]] || scope+=(--project "$project")
 
@@ -294,17 +292,22 @@ fi
 # publishes for any reader. Kept answers are not asked again; delete the file
 # to be asked afresh. after_pull is the argv a host runs, no shell, after
 # fast-forwarding this clone; every run but --check, --undo, and
-# --operating-model rewrites it from this run's scope, and commit records this
-# clone's commit it ran at, so herdr-spawn can tell the clone moved since
-# (install.spec.html#install-after-pull). check is the argv a host runs, no
-# shell, to learn the setup problems of the box this run set up
-# (#install-setup-check); the clone's own script, so a pull changes it at once.
-# set_operating_model is the argv a host runs, no shell, with a file's path
-# appended, to set operating_model, the box's operating model, which every
-# other run keeps as found (#install-operating-model, #install-consent).
+# --operating-model rewrites it from this run's scope, in the main checkout
+# (git names it first), whichever checkout ran this one, so a lane worktree's
+# teardown leaves it. commit records this clone's commit it ran at, so
+# herdr-spawn can tell the clone moved since (install.spec.html
+# #install-after-pull). check is the argv a host runs, no shell, to learn the
+# setup problems of the box this run set up (#install-setup-check); the clone's
+# own script, so a pull changes it at once. set_operating_model is the argv a
+# host runs, no shell, with a file's path appended, to set operating_model, the
+# box's operating model, which every other run keeps as found
+# (#install-operating-model, #install-consent). checkout is the checkout this
+# run links from, read first as the last one's (#install-collision).
 # Written before any step that can stop the run, so a failing run is recorded
 # too and herdr-spawn runs it once per move. The file is rewritten in place:
 # herdr-spawn holds its lock while it runs the step.
+last="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("checkout", ""))' \
+  "$onboarding" 2>/dev/null)" || last=""
 if [[ "$check" != true ]]; then
   consent="$(sed -n '/^\[consent\]$/,$p' "$onboarding" 2>/dev/null || true)"
   model="$(grep -m1 '^operating_model = ' "$onboarding" 2>/dev/null || true)"
@@ -321,10 +324,13 @@ if [[ "$check" != true ]]; then
   [[ -n "$consent" ]] && status=done && consent=$'\n'"$consent"$'\n'
   mkdir -p "$(dirname "$onboarding")"
   commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
-  printf 'status = %s\ndoc = %s\nafter_pull = %s\ncheck = %s\nset_operating_model = %s\ncommit = %s\n%s%s' \
+  main="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || true
+  main="${main:-$root}/scripts/install-octo-lite"
+  printf 'status = %s\ndoc = %s\nafter_pull = %s\ncheck = %s\nset_operating_model = %s\ncommit = %s\ncheckout = %s\n%s%s' \
     "$(toml_str "$status")" "$(toml_str "https://github.com/varelaseb/octo-lite/blob/main/README.md#onboarding")" \
-    "$(toml_list "${scope[0]}" --after-pull "${scope[@]:1}")" "$(toml_list "${scope[0]}" --check "${scope[@]:1}")" \
-    "$(toml_list "${installer[@]}" --operating-model)" "$(toml_str "$commit")" "$model" "$consent" >"$onboarding"
+    "$(toml_list "$main" --after-pull "${scope[@]:1}")" "$(toml_list "$main" --check "${scope[@]:1}")" \
+    "$(toml_list "$main" "${installer[@]:1}" --operating-model)" "$(toml_str "$commit")" "$(toml_str "$root")" \
+    "$model" "$consent" >"$onboarding"
   echo "onboarding $status: $onboarding"
   [[ "$onboard" != true ]] || each_key onboard_key
 fi
@@ -349,10 +355,12 @@ normalize_origin() {
   printf '%s' "$url"
 }
 
-# True when path (existing or not) lies in a clone of this repo: this one, or
-# another with the same git remote origin. A missing path is judged by its
-# nearest existing ancestor directory.
+# True when path (existing or not) lies in a clone of this repo: this one,
+# another with the same git remote origin, or the checkout the last install
+# linked from, even once removed. A missing path is judged by its nearest
+# existing ancestor directory.
 is_ours() {
+  [[ -n "$last" && "$1" == "$last"/* ]] && return 0
   local dir="$1"
   while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
   local other_root
@@ -414,11 +422,6 @@ link_one() {
     echo "adopted: $target -> $(readlink "$target")"
   elif [[ -L "$target" && ! -e "$target" ]] && is_ours "$(readlink -m "$target")"; then
     return 0 # the prune's: --check named it, install removed it before linking
-  elif [[ -L "$target" && ! -e "$target" && "$(readlink -m "$target")" == */"${source#"$root"/}" ]]; then
-    # An earlier install's, from a checkout of this clone since removed, such
-    # as a lane worktree: it named this source's path in that checkout
-    # (install.spec.html#acceptance-after-pull-worktree).
-    act "dangling link of an earlier install: $target" relink "$source" "$target"
   elif [[ -e "$target" || -L "$target" ]]; then
     if [[ "$verify" == true ]]; then
       problem "bad link: $target (occupied by $(occupant "$target"))" "$(one_command "${scope[@]}" --move-aside "$target")"
@@ -430,7 +433,6 @@ link_one() {
   fi
 }
 make_link() { mkdir -p "$(dirname "$2")" && ln -s "$1" "$2"; }
-relink() { rm "$2" && ln -s "$1" "$2" && echo "relinked: $2"; }
 
 # Known legacy octo-lite symlinks from earlier role/adapter names. One still
 # resolving into this repo is a leftover of ours; a dangling one is the prune's
@@ -474,11 +476,12 @@ for legacy in "${legacy_links[@]}"; do
   fi
 done
 
-# A dangling link whose target was inside a clone of this repository is ours:
-# install prunes it, so linking finds none, and --check names it. Any other
-# dangling link is reported, not a problem, so on standard output, and left
-# untouched (install.spec.html#install-check). The prune walks every directory
-# the installer links into or a legacy link lies in.
+# A dangling link whose target was inside a clone of this repository, or the
+# checkout the last install linked from, is ours: install prunes it, so linking
+# links its path again, and --check names it. Any other dangling link is
+# reported, not a problem, so on standard output, and left untouched
+# (install.spec.html#install-collision, #install-check). The prune walks every
+# directory the installer links into or a legacy link lies in.
 prune() { rm -rf "$1"; echo "pruned: $1"; }
 for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" \
          "$prefix/.claude/agents" "$prefix/.codex/agents" "$prefix/.local/bin" \
