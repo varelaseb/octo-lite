@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.test_install_keys import give_keys
+from tests.test_install_keys import give_keys, install_command
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-octo-lite"
@@ -84,8 +84,8 @@ class InstallRepoSkillsTests(unittest.TestCase):
     def test_a_declared_skill_gone_from_its_project_is_one_problem_and_the_run_finishes(self) -> None:
         (self.checkout / "AGENTS.md").write_text("- Repo skills: skills/gone, tools/lint/house-style\n")
         named = [f"missing source: {self.checkout}/skills/gone; fix: correct its path on the"
-                 f" Repo skills line of {self.checkout}/AGENTS.md, then run {INSTALLER}"
-                 f" --prefix {self.prefix} --project {self.checkout}"]
+                 f" Repo skills line of {self.checkout}/AGENTS.md, then run"
+                 f" {install_command(INSTALLER, self.prefix, '--project', self.checkout)}"]
         install = self._install("--project", str(self.checkout))
         self.assertEqual(named, problems(install))
         self.assertIn("octo-lite links installed", install.stdout)
@@ -128,9 +128,9 @@ class InstallRepoSkillsTests(unittest.TestCase):
                 stale.symlink_to(self.other_clone / "skills" / "ui-rules")
                 result = self._install(mode, "--project", str(self.checkout))
                 self.assertEqual(1, result.returncode, result.stderr)
+                fix = install_command(INSTALLER, self.prefix, "--project", self.checkout, "--move-aside", stale)
                 self.assertEqual([f"stale link: {stale} -> {self.other_clone}/skills/ui-rules"
-                                  f" (not from {self.checkout}); fix: move it aside, then run"
-                                  f" {INSTALLER} --prefix {self.prefix} --project {self.checkout}"],
+                                  f" (not from {self.checkout}); fix: {fix}"],
                                  problems(result))
                 self.assertEqual(str(self.other_clone / "skills" / "ui-rules"), os.readlink(stale))
                 stale.unlink()

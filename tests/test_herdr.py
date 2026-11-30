@@ -618,10 +618,14 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn(exported, self.log.read_text())
 
     def box_with_onboarding(self):
+        # set_operating_model, the one writer of the box's model
+        # (install.spec.html#install-operating-model), is this clone's.
         state = Path(self.env["XDG_STATE_HOME"]) / "octo-lite"
         state.mkdir(parents=True)
         onboarding = state / "onboarding.toml"
-        onboarding.write_text('status = "done"\ncommit = ""\n\n[consent]\npush = true\n')
+        setter = [str(ROOT / "scripts/install-octo-lite"), "--state-home", self.env["XDG_STATE_HOME"], "--operating-model"]
+        onboarding.write_text(f'status = "done"\nset_operating_model = {json.dumps(setter)}\ncommit = ""\n\n'
+                              '[consent]\npush = true\n')
         return onboarding
 
     def test_a_spawn_given_no_model_starts_with_the_boxs(self):
