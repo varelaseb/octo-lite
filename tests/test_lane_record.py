@@ -933,6 +933,28 @@ class LaneRecordTests(unittest.TestCase):
         for path, text in {**callers, "herdr-comms": recipe}.items():
             self.assertNotIn("--notice", text, path)
 
+    def test_spawner_sends_the_brief_before_the_goal(self) -> None:
+        # spec/domains/herdr-transport.spec.html#transport-spawn-bare,
+        # #acceptance-brief-before-goal: herdr-comms states the order once, the
+        # brief by herdr-say, then the /goal by herdr-await, so the agent reads
+        # its brief before it acts on its goal and the wait starts with the goal;
+        # every role sending an agent a brief and a /goal links it, none sends the
+        # goal first. A reload already sends its first message, then the goal
+        # (test_herdr, test_reload_replaces_a_quiet_claude_in_its_own_pane_under_its_name_role_and_goal).
+        recipe = (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8")
+        spawn = " ".join(recipe.split("\n## Spawn an agent\n", 1)[1].split("\n## ", 1)[0].split())
+        for token in ("the brief with `herdr-say`, then `/goal GOAL` with `herdr-await` when you wait on the agent",
+                      "it never acts on its goal before it has read its brief, and your wait starts with the goal",
+                      "An agent given no `/goal`, as a Codex or pi agent with none, gets its brief with `herdr-await`"):
+            self.assertIn(token, spawn)
+        for doc in ("agents/meta-operator.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md"):
+            text = " ".join((ROOT / doc).read_text(encoding="utf-8").split())
+            self.assertIn("herdr-comms/SKILL.md#spawn-an-agent)", text, doc)
+            self.assertNotRegex(text, r"`/goal`[^.]{0,40}\b(then|first)\b", doc)
+        usage = " ".join((ROOT / "skills/herdr-comms/assets/herdr-spawn").read_text(encoding="utf-8").split())
+        self.assertIn("Spawn bare, then send the brief, then any /goal, in the order herdr-comms SKILL.md, Spawn an agent, states.",
+                      usage)
+
     def test_steward_owns_a_self_improvement_lane_and_directs_no_research(self) -> None:
         # spec #self-improvement-steward, -team, -messages (steward and operator
         # rows), -spend, -cap, -stop, -finish, #acceptance-self-improvement-(owner,

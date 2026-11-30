@@ -33,9 +33,15 @@ on one issue at once are numbered in it (`scientist1-ann-64`,
 `scientist2-ann-64`), the role being the name's with the number dropped. A
 pane never moves between spaces: Herdr rewrites its ids.
 
-Spawn bare, then send the brief with `herdr-say`, or with `herdr-await` to wait
-on the agent (below). Nothing follows the runtime:
-with an inline prompt, `herdr agent start` times out waiting for readiness.
+Spawn bare, then send the brief, then its `/goal`
+(`spec/domains/herdr-transport.spec.html#transport-spawn-bare`): the brief with
+`herdr-say`, then `/goal GOAL` with `herdr-await` when you wait on the agent
+(below), else `herdr-say`. Claude takes the goal in while it works on the
+brief, so it never acts on its goal before it has read its brief, and your wait
+starts with the goal. An agent given no `/goal`, as a Codex or pi agent with
+none, gets its brief with `herdr-await` when you wait on it, else `herdr-say`.
+Nothing follows the runtime: with an inline prompt, `herdr agent start` times
+out waiting for readiness.
 
 One tab, one pane, one agent, at an explicit worktree. Prints:
 
