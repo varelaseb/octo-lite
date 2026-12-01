@@ -399,6 +399,10 @@ class LimitTest(BoxLockCase):
     def held(self, name: str) -> str:
         """name's output, once its lock ended, on a box that holds jobs to a limit."""
         self.jobs[name].wait(30)
+        return self.holds(name)
+
+    def holds(self, name: str) -> str:
+        """name's output so far, on a box that holds jobs to a limit."""
         out = self.read(name, "out") + "\n"
         if unheld := UNHELD.search(out):
             self.skipTest(f"the box cannot hold a job to a limit: {unheld[1]}")
@@ -434,30 +438,57 @@ class LimitTest(BoxLockCase):
         self.assertEqual((run.returncode, run.stdout), (0, "ran\n"), run.stderr)
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{UNHELD.pattern}\Z")
 
-    def test_a_job_ends_when_the_unit_running_its_lock_stops(self):
-        # #lock-limit: the job's scope stops with the user unit its lock runs
-        # in, as herdr.service's, so it never runs on once its CPUs are free
+    def ends_with_its_lock(self, end: list[str]) -> None:
+        """Job mine, under a lock run by a user service as herdr.service runs
+        it, ends once systemctl end ends that lock, so it never runs on once
+        its CPUs are free (#lock-close); a lock the service starts again runs
+        it no more."""
         unit = f"octo-lite-lock-test-{os.getpid()}-{time.monotonic_ns()}.service"
-        out = self.tmp / "mine.out"
         started = subprocess.run(
             ["systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no", f"--unit={unit}",
-             "-p", "KillMode=control-group", "-p", f"StandardOutput=file:{out}", f"--working-directory={self.tmp}",
-             "-E", f"XDG_STATE_HOME={self.env['XDG_STATE_HOME']}",
-             *self.boxed("mine", job=f'echo $$ >"$0.pid"; {JOB}')], capture_output=True, text=True)
+             "-p", "KillMode=control-group", "-p", f"StandardOutput=file:{self.tmp / 'mine.out'}",
+             f"--working-directory={self.tmp}", "-E", f"XDG_STATE_HOME={self.env['XDG_STATE_HOME']}",
+             *self.boxed("mine", job=f'[ -e "$0.pid" ] && exit; echo $$ >"$0.pid"; {JOB}')],
+            capture_output=True, text=True)
         if started.returncode:
             self.skipTest(f"no user service manager to run the lock in: {started.stderr.strip()}")
         self.addCleanup(self.end, "mine")
         self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", unit], capture_output=True)
         self.wait_ran("mine")
-        if unheld := UNHELD.search(out.read_text()):
-            self.skipTest(f"the box cannot hold a job to a limit: {unheld[1]}")
-        pid = int(self.read("mine", "pid"))
+        self.holds("mine")
+        self.assert_ends(int(self.read("mine", "pid")),
+                         lambda: subprocess.run(["systemctl", "--user", *end, unit], check=True))
+
+    def assert_ends(self, pid: int, end) -> None:
+        """Job pid ends once end() ends its lock."""
         self.servers.append(pid)  # one running on is ended, and waited for, as the test ends
-        subprocess.run(["systemctl", "--user", "stop", unit], check=True)
+        end()
         deadline = time.monotonic() + 10
         while alive(pid):
             self.assertLess(time.monotonic(), deadline, "the job runs on past its lock")
             time.sleep(0.02)
+
+    def test_a_job_ends_when_the_unit_running_its_lock_stops(self):
+        self.ends_with_its_lock(["stop"])
+
+    def test_a_job_ends_when_the_unit_running_its_lock_restarts(self):
+        self.ends_with_its_lock(["restart"])
+
+    def test_a_job_ends_when_its_lock_is_killed(self):
+        self.ends_with_its_lock(["kill", "--kill-whom=main", "--signal=KILL"])
+
+    def test_a_job_ends_when_its_locks_process_group_hangs_up_or_is_ended(self):
+        # #lock-close: an ssh hangup, or kill -- -<pid> of the group the lock
+        # runs in, reaches the job's other processes too; the job outlives
+        # it, as a server it starts may
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(sig.name):
+                name = f"mine-{sig.name}"
+                lock = self.spawn(name, self.boxed(name, job=f'trap "" HUP TERM; echo $$ >"$0.pid"; {JOB}'),
+                                  cwd=self.tmp, start_new_session=True)
+                self.wait_ran(name)
+                self.holds(name)
+                self.assert_ends(int(self.read(name, "pid")), lambda: os.killpg(lock.pid, sig))
 
 
 class MergeTest(BoxLockCase):
