@@ -83,6 +83,22 @@ SERVER = '(until [ -e "$0.end" ]; do sleep 0.02; done) & echo $! >"$0.server"; t
 # A heavy job that cleans up on Ctrl-C, taking a while, then exits 5.
 TRAP = ('trap \'sleep 1; touch "$0.cleaned"; exit 5\' INT; touch "$0.ran"; '
         'until [ -e "$0.end" ]; do sleep 0.02; done')
+# A heavy job ending as a test runner does (annotateanything tests/suite.py):
+# it adopts what its own processes leave, and once the test ends it, ends
+# every child it holds, SIGKILL as a child outliving SIGTERM gets, then exits 3.
+ENDS_ITS_OWN = """
+import ctypes, os, signal, sys, time
+from pathlib import Path
+ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+Path(sys.argv[1] + ".pid").write_text(str(os.getpid()))
+Path(sys.argv[1] + ".ran").touch()
+while not Path(sys.argv[1] + ".end").exists():
+    time.sleep(0.02)
+for child in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split():
+    os.kill(int(child), signal.SIGKILL)
+    os.waitpid(int(child), 0)
+sys.exit(3)
+"""
 
 
 def ctrl_c_default() -> None:
@@ -429,6 +445,26 @@ class LimitTest(BoxLockCase):
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
         self.assertEqual(REACHED.findall(out), ["0.2 GB"])
+
+    def test_a_job_ending_every_child_it_holds_still_ends_as_its_command_did(self):
+        # #lock-limit, #lock-recipe: 0.2 GB free, the job growing past it,
+        # then ending as a test runner does; its lock, slower than the
+        # service manager, reads the job's end only once that manager had
+        # time to remove a scope left empty
+        self.set_free(0.2)
+        lock = self.start("mine", job=f'{GROW}; echo "grew $?"; exec python3 -c {shlex.quote(ENDS_ITS_OWN)} "$0"')
+        self.addCleanup(lock.send_signal, signal.SIGCONT)
+        self.wait_ran("mine")
+        lock.send_signal(signal.SIGSTOP)
+        self.end("mine")
+        job = int(self.read("mine", "pid"))
+        while alive(job):
+            time.sleep(0.02)
+        time.sleep(SETTLE)
+        lock.send_signal(signal.SIGCONT)
+        out = self.held("mine")
+        self.assertEqual(lock.returncode, 3, out)  # as its command ended
+        self.assertRegex(out, rf"\ngrew 137\n{REACHED.pattern}\Z")
 
     def test_a_box_that_cannot_hold_a_limit_runs_the_job_and_says_why(self):
         # #acceptance-lock-limit-none: no user service manager to reach

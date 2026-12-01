@@ -88,9 +88,11 @@ SCOPE = '"/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)"'
 # command has read them and writes a line, as a scope goes with its last
 # process (#lock-limit); this command ending with no line, whatever ends it, a
 # stop, a crash, or a hangup the holder outlives, ends every process of the
-# scope, so the job never runs on past its CPUs (#lock-close).
-HOLDER = (f"(trap '' HUP TERM; read -r done </proc/{{pid}}/fd/{{fd}} || echo 1 >{SCOPE}/cgroup.kill) 2>/dev/null"
-          ' & exec "$@"')
+# scope, so the job never runs on past its CPUs (#lock-close). The holder's
+# parent ends before CMD starts, so it is never CMD's child nor descendant: a
+# job ending every process it holds, as a test runner does, never ends it.
+HOLDER = (f"((trap '' HUP TERM; read -r done </proc/{{pid}}/fd/{{fd}} || echo 1 >{SCOPE}/cgroup.kill) 2>/dev/null &)"
+          '; exec "$@"')
 # Fails, saying so, in a scope no memory controller holds.
 CONTROLLED = (f'test -e {SCOPE}/memory.max '
               '|| { echo "the box has no memory controller for its user service manager" >&2; exit 1; }')
