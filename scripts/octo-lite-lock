@@ -429,7 +429,7 @@ def main(argv: list[str]) -> int:
         limit = None
     run = argv
     if limit is not None:
-        pipe, done = os.pipe()  # HOLDER's
+        pipe, said = os.pipe()  # HOLDER's
         run = scoped(limit, ["sh", "-c", HOLDER.format(pid=os.getpid(), fd=pipe), "sh", *argv])
     # returns once CMD runs, its dispositions its own
     job = subprocess.Popen(run, env={**os.environ, TOLD: str(len(held))})
@@ -438,7 +438,7 @@ def main(argv: list[str]) -> int:
         if reached(job.pid):
             print(f"octo-lite-lock: the job reached its memory limit, {gb(limit)}; its largest process was ended",
                   file=sys.stderr, flush=True)
-        os.write(done, b"\n")  # what the job leaves running runs on
+        os.write(said, b"\n")  # what the job leaves running runs on
     code = job.wait()
     if code < 0:  # killed by a signal: be killed by it too
         try:
