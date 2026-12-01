@@ -94,7 +94,8 @@ named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
 before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief via `herdr-say`); Codex only when the operator
+(`-- claude`, CLI default model; brief, then `/goal`, in the
+[spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
 explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and only one integrator writes the integration branch.
 
@@ -123,8 +124,9 @@ tickets.
 
 Use `herdr-say` for commands. It returns only once Herdr has observed the
 target change state, so delivery needs no separate acknowledgement. Send each
-message that sets a worker to work (brief, resume, repair) with
-`herdr-await <name> <message>` instead, by name, on Claude run in the
+message that sets a worker to work (brief, resume, repair), or the `/goal`
+that follows a brief in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent),
+with `herdr-await <name> <message>` instead, by name, on Claude run in the
 background, never `herdr agent wait` yourself, and when that wait ends follow
 the [wait recipe](../herdr-comms/SKILL.md#wait-on-an-agent)
 (`spec/domains/herdr-transport.spec.html#roles-goal`, `#transport-await`).
@@ -171,9 +173,10 @@ Every heavy job (full suite, QA capture, build, recording), yours or a
 worker's, runs under the box lock whatever the box's load
 (`spec/domains/box-lock.spec.html`): `octo-lite-lock [--cores N] CMD`, which
 waits for N CPUs (4 by default), prints its wait, names the commit it starts
-on, runs the job on them, and ends as the job did. A short or light job, such
-as an install or a build of one package, asks `--cores 1`, so it runs at once
-beside the full suites and captures holding the box (spec `#roles-load`).
+on, runs the job on them, and ends as the job did. A short job, such as one
+test file, a browser check, a recording, an install, or a build of one
+package, asks `--short`, so it runs at once beside the full suites and
+captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
 Where the target `AGENTS.md` names, beside the job's command, a resource, its
 number, and the CPUs the job asks for, run
 `octo-lite-lock --cores C --cap RESOURCE=N CMD`.

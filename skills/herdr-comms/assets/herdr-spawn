@@ -33,7 +33,8 @@ usage:
   herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
   herdr-spawn --reload PANE LAST FIRST
 
-Spawn bare, then send the brief with herdr-say. Claude gets --name NAME, and
+Spawn bare, then send the brief, then any /goal, in the order herdr-comms
+SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
 --agent ROLE when given --role. --resume SESSION continues a parked Claude
 session (Claude only), with no role when its parked line names none.
 --pane PANE starts it in that pane, at its shell prompt, instead of a new tab.
