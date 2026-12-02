@@ -43,29 +43,31 @@ onboarding="$state_home/octo-lite/onboarding.toml"
 toml_str() { local s="${1//\\/\\\\}"; printf '"%s"' "${s//\"/\\\"}"; }
 toml_list() { local a out=""; for a; do out+=", $(toml_str "$a")"; done; printf '[%s]' "${out:2}"; }
 
-# The box's operating model (install.spec.html#install-operating-model): this
-# one writer records the file's full path as operating_model, in place of the
-# line there or above the first table, and changes nothing else. In place and
-# under the lock herdr-spawn holds while it reads the file or runs the
-# after-pull step, so neither loses the other's write.
+# A repository's operating model (install.spec.html#install-operating-model):
+# this one writer records the file's full path as the entry of the repository
+# whose clone holds it, or holds --project, the checkout herdr-spawn keeps a
+# given model for, in the [operating_models] table, and changes nothing else.
+# In place and under the lock herdr-spawn holds while it reads the file or runs
+# the after-pull step, so neither loses the other's write.
 if [[ -n "$operating_model" ]]; then
   [[ -f "$operating_model" ]] || { echo "install-octo-lite: no such operating model: $operating_model" >&2; exit 66; }
-  line="operating_model = $(toml_str "$(readlink -m "$(dirname "$operating_model")")/$(basename "$operating_model")")"
+  file="$(readlink -m "$(dirname "$operating_model")")/$(basename "$operating_model")"
+  repo="$("$root/scripts/octo-lite-state" --repo "${project:-$(dirname "$file")}")"
+  [[ -n "$repo" ]] || { echo "install-octo-lite: ${project:-$file} is in no repository; nothing recorded" >&2; exit 65; }
+  key="$(toml_str "$repo") = "
   mkdir -p "$(dirname "$onboarding")"
   exec 9<>"$onboarding"
   flock 9
-  text="" put=false
+  text="" table=false put=false
   while IFS= read -r l || [[ -n "$l" ]]; do
-    if [[ "$l" == "operating_model = "* || ( "$put" == false && "$l" == \[* ) ]]; then
-      [[ "$put" == true ]] || text+="$line"$'\n'
-      put=true
-      [[ "$l" == \[* ]] || continue
-    fi
+    [[ "$l" != \[* ]] || table=false
+    [[ "$table" == true && "$l" == "$key"* ]] && continue
     text+="$l"$'\n'
+    [[ "$l" == "[operating_models]" ]] && text+="$key$(toml_str "$file")"$'\n' table=true put=true
   done <"$onboarding"
-  [[ "$put" == true ]] || text+="$line"$'\n'
+  [[ "$put" == true ]] || text+="${text:+$'\n'}[operating_models]"$'\n'"$key$(toml_str "$file")"$'\n'
   printf '%s' "$text" >"$onboarding"
-  echo "operating model set: $onboarding"
+  echo "operating model of $repo set: $onboarding"
   exit 0
 fi
 
@@ -290,9 +292,10 @@ fi
 # #install-after-pull). check is the argv a host runs, no shell, to learn the
 # setup problems of the box this run set up (#install-setup-check); the clone's
 # own script, so a pull changes it at once. set_operating_model is the argv a
-# host runs, no shell, with a file's path appended, to set operating_model, the
-# box's operating model, which every other run keeps as found
-# (#install-operating-model, #install-consent). checkouts lists every checkout
+# host runs, no shell, with a file's path appended, to set the operating model
+# of the file's repository (#install-operating-model). Every other run keeps
+# operating_model, the box's default, and every table, [operating_models] and
+# [consent], as found (#install-consent). checkouts lists every checkout
 # an install ran from, read first, then written back as those still there plus
 # this run's, so a removed one drops only in the run whose prune judged its
 # links ours (#install-collision).
@@ -303,19 +306,22 @@ mapfile -t checkouts < <(python3 -c 'import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
 print(*d.get("checkouts", []), sep="\n")' "$onboarding" 2>/dev/null)
 if [[ "$check" != true ]]; then
-  consent="$(sed -n '/^\[consent\]$/,$p' "$onboarding" 2>/dev/null || true)"
+  tables="$(sed -n '/^\[/,$p' "$onboarding" 2>/dev/null || true)"
   model="$(grep -m1 '^operating_model = ' "$onboarding" 2>/dev/null || true)"
   [[ -z "$model" ]] || model+=$'\n'
-  if [[ "$onboard" == true && -z "$consent" ]]; then
-    consent="[consent]"
-    for pair in "push:push branches" "pull_request:open pull requests" "issues:file issues"; do
-      read -r -p "May octo-lite agents ${pair#*:}? [y/N] " answer || answer=""
-      [[ "$answer" == [yY]* ]] && value=true || value=false
-      consent+=$'\n'"${pair%%:*} = $value"
-    done
+  status=done
+  if ! grep -qx '\[consent\]' <<<"$tables"; then
+    status=pending
+    if [[ "$onboard" == true ]]; then
+      tables+="${tables:+$'\n\n'}[consent]" status=done
+      for pair in "push:push branches" "pull_request:open pull requests" "issues:file issues"; do
+        read -r -p "May octo-lite agents ${pair#*:}? [y/N] " answer || answer=""
+        [[ "$answer" == [yY]* ]] && value=true || value=false
+        tables+=$'\n'"${pair%%:*} = $value"
+      done
+    fi
   fi
-  status=pending
-  [[ -n "$consent" ]] && status=done && consent=$'\n'"$consent"$'\n'
+  [[ -z "$tables" ]] || tables=$'\n'"$tables"$'\n'
   mkdir -p "$(dirname "$onboarding")"
   commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
   main="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || true
@@ -326,35 +332,16 @@ if [[ "$check" != true ]]; then
     "$(toml_str "$status")" "$(toml_str "https://github.com/varelaseb/octo-lite/blob/main/README.md#onboarding")" \
     "$(toml_list "$main" --after-pull "${scope[@]:1}")" "$(toml_list "$main" --check "${scope[@]:1}")" \
     "$(toml_list "$main" "${installer[@]:1}" --operating-model)" "$(toml_str "$commit")" "$(toml_list "${kept[@]}")" \
-    "$model" "$consent" >"$onboarding"
+    "$model" "$tables" >"$onboarding"
   echo "onboarding $status: $onboarding"
   [[ "$onboard" != true ]] || each_key onboard_key
 fi
 
-# Canonical owner/repo from a git remote URL so SSH and HTTPS match:
-#   git@github.com:o/r.git  ->  o/r
-#   https://github.com/o/r.git  ->  o/r
-normalize_origin() {
-  local url="$1"
-  # SSH: git@host:owner/repo(.git)
-  if [[ "$url" =~ ^git@[^:]+:(.+)(\.git)?$ ]]; then
-    local path="${BASH_REMATCH[1]}"
-    printf '%s' "${path%.git}"
-    return
-  fi
-  # HTTPS: https://host/owner/repo(.git)
-  if [[ "$url" =~ ^https?://[^/]+/(.+)$ ]]; then
-    local path="${BASH_REMATCH[1]}"
-    printf '%s' "${path%.git}"
-    return
-  fi
-  printf '%s' "$url"
-}
-
 # True when path (existing or not) lies in a clone of this repo: this one,
-# another with the same git remote origin, or a checkout an install ran from,
-# even once removed. A missing path is judged by its nearest existing ancestor
-# directory.
+# another of the same repository, by the one key octo-lite-state derives, or a
+# checkout an install ran from, even once removed. A missing path is judged by
+# its nearest existing ancestor directory.
+ours_key="$("$root/scripts/octo-lite-state" --repo "$root")"
 is_ours() {
   local c
   for c in "${checkouts[@]}"; do [[ -n "$c" && "$1" == "$c"/* ]] && return 0; done
@@ -363,12 +350,7 @@ is_ours() {
   local other_root
   other_root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
   [[ "$other_root" == "$root" ]] && return 0
-  local our_origin other_origin our_key other_key
-  our_origin="$(git -C "$root" remote get-url origin 2>/dev/null)" || return 1
-  other_origin="$(git -C "$other_root" remote get-url origin 2>/dev/null)" || return 1
-  our_key="$(normalize_origin "$our_origin")"
-  other_key="$(normalize_origin "$other_origin")"
-  [[ -n "$our_key" && "$our_key" == "$other_key" ]]
+  [[ -n "$ours_key" && "$ours_key" == "$("$root/scripts/octo-lite-state" --repo "$other_root")" ]]
 }
 
 # True when an existing resolved path lives in a different clone of this repo.

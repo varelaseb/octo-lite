@@ -19,11 +19,7 @@ set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 . "$here/herdr-claude-session" # freed PANE: once Herdr has freed an ended agent's pane
 
-argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload=""
-# The operating model is inherited: each spawn exports a given one into the tab
-# it creates, so every child spawned from there defaults to the same file. Given
-# none, the box's applies, kept in the onboarding file below.
-model="${OCTO_LITE_OPERATING_MODEL:-}"
+argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model=""
 
 usage() {
   cat <<'EOF'
@@ -42,7 +38,7 @@ session (Claude only), with no role when its parked line names none.
 at once; once the agent has gone quiet it sends LAST, then replaces the agent
 in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
 
-Prints: name= role= tab= pane= cwd= contract= provider_session_id=
+Prints: name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
 EOF
 }
 
@@ -71,7 +67,6 @@ if [[ -n "$model" ]]; then
   [[ -f "$model" ]] || { echo "herdr-spawn: no such operating model: $model" >&2; exit 66; }
   model="$(cd "$(dirname "$model")" && pwd -P)/$(basename "$model")"
 fi
-given="$model"
 
 runtime="$(basename "$1")"
 case "$runtime" in
@@ -149,14 +144,14 @@ fi
 # the commit it ran at, so it runs once per move. Parallel spawns queue on the
 # onboarding file's lock, and those after the first find nothing to do. A
 # failing step is printed and the spawn goes on. No onboarding file, no step.
-# The same file keeps the box's operating model, the last one given
-# (herdr-transport.spec.html#roles-operating-model): a given one that differs is
-# kept through the file's one writer, the set_operating_model step the install
-# published (install.spec.html#install-operating-model), run once the lock is
-# let go, since it takes the lock itself; given none, the spawn takes it while
-# its file is there (a torn-down worktree's is gone), and never exports it, so
-# each descendant takes the box's current one at its own spawn.
+# The same file keeps each repository's operating model and the box's default
+# (herdr-transport.spec.html#roles-operating-model): a given one that differs
+# from the one of --cwd's repository is kept as that repository's through the
+# file's one writer, the set_operating_model step the install published
+# (install.spec.html#install-operating-model), run once the lock is let go,
+# since it takes the lock itself.
 onboarding="${XDG_STATE_HOME:-$HOME/.local/state}/octo-lite/onboarding.toml"
+repo="$("$here/../../../scripts/octo-lite-state" --repo "$cwd")" entry="" default=""
 if [[ -f "$onboarding" ]]; then
   exec 9<"$onboarding"
   flock 9
@@ -172,19 +167,25 @@ print(d.get(sys.argv[2], ""), *d.get(sys.argv[3], []), sep="\n")' "$onboarding" 
   fi
   # Read once the step ran, which publishes set_operating_model on a box an
   # older install set up without it.
-  mapfile -t record < <(read_keys operating_model set_operating_model)
-  box="${record[0]:-}" setter=("${record[@]:1}")
+  mapfile -t record < <(python3 -c 'import sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb"))
+print(d.get("operating_models", {}).get(sys.argv[2], ""), d.get("operating_model", ""),
+      *d.get("set_operating_model", []), sep="\n")' "$onboarding" "$repo")
+  entry="${record[0]:-}" default="${record[1]:-}" setter=("${record[@]:2}")
   exec 9<&-
-  if [[ -n "$given" && "$given" != "$box" ]] && ((${#setter[@]})); then
-    err="$("${setter[@]}" "$given" 2>&1 >/dev/null </dev/null)" ||
-      printf '%s\nherdr-spawn: operating model not kept as the box'"'"'s; spawning anyway\n' "$err" >&2
-  fi
-  if [[ -z "$model" && -n "$box" ]]; then
-    if [[ -f "$box" ]]; then model="$box"
-    else echo "herdr-spawn: the box's operating model $box is gone; starting without one" >&2
-    fi
+  if [[ -n "$model" && -n "$repo" && "$model" != "$entry" ]] && ((${#setter[@]})); then
+    err="$("${setter[@]}" "$model" --project "$cwd" 2>&1 >/dev/null </dev/null)" ||
+      printf '%s\nherdr-spawn: operating model not kept as %s'"'"'s; spawning anyway\n' "$err" "$repo" >&2
   fi
 fi
+# The model handed is the first there of: the given one, the repository's,
+# the inherited one, the box's default. One whose file is gone, such as a
+# torn-down worktree's, counts as none and is named.
+for m in "$model" "$entry" "${OCTO_LITE_OPERATING_MODEL:-}" "$default"; do
+  [[ -n "$m" ]] || continue
+  [[ ! -f "$m" ]] || { model="$m"; break; }
+  echo "herdr-spawn: operating model $m is gone; skipping it" >&2
+done
 
 # The role contract. A Claude agent loads it itself through `--agent ROLE`,
 # derived from --role. Codex has no custom-agent file, so the contract goes
@@ -253,7 +254,8 @@ fi
 
 # A tab starts with the Herdr server's environment, not the caller's. HOME is
 # forwarded so the agent and every descendant keep the caller's git identity,
-# consent, and sessions; a given model path likewise. TMPDIR is the agent's own
+# consent, and sessions; the operating model it hands likewise
+# (herdr-transport.spec.html#roles-operating-model). TMPDIR is the agent's own
 # scratch folder, named after its session and name, where every program it
 # runs puts its temporary files, and herdr-close removes it with the agent
 # (disk.spec.html#scratch-folder). Every folder made for it is the user's
@@ -264,7 +266,7 @@ if [[ -z "$pane" ]]; then
   scratch="$("$here/../../../scripts/octo-lite-state" --scratch "$name")"
   (umask 077 && mkdir -p -- "$scratch")
   tab_env=(--env "HOME=$HOME" --env "TMPDIR=$scratch")
-  [[ -z "$given" ]] || tab_env+=(--env "OCTO_LITE_OPERATING_MODEL=$given")
+  [[ -z "$model" ]] || tab_env+=(--env "OCTO_LITE_OPERATING_MODEL=$model")
   out="$(herdr tab create --workspace "$workspace" --label "$label" --cwd "$cwd" "${tab_env[@]}" --no-focus)"
   tab="$(jq -r '.result.tab.tab_id // empty' <<<"$out")"
   pane="$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")"
@@ -412,4 +414,5 @@ if [[ -n "$reload" ]]; then
   [[ -z "$goal" ]] || "$here/herdr-say" "$pane" "/goal $goal" >/dev/null
 fi
 
-echo "name=$name role=$role tab=$tab pane=$pane cwd=$cwd contract=$contract provider_session_id=$provider_session_id"
+# Last, the operating model handed, or none (#roles-operating-model).
+echo "name=$name role=$role tab=$tab pane=$pane cwd=$cwd contract=$contract provider_session_id=$provider_session_id operating_model=${model:-none}"
