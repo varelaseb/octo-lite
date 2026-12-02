@@ -164,14 +164,12 @@ lane worktree. `check` is the
 argument list a host runs, with no shell, to learn octo-lite's setup problems:
 `install-octo-lite --check` with the same checkout, roots, and project.
 `set_operating_model` is the argument list a host runs, with no shell and a
-file's path appended, to make that file the box's operating model:
-`install-octo-lite --operating-model` with the same checkout and roots. Each
-run that rewrites `after_pull` rewrites both beside it; `--check` and `--undo`
-leave the onboarding file as it is.
-`operating_model` is the box's operating model, the last one
-`set_operating_model` set or `herdr-spawn` was given, which `herdr-spawn` keeps
-through `set_operating_model` too; a spawn given none starts its agent with it,
-and every other run keeps it as found.
+file's path appended, to record that file as the operating model of the
+repository whose clone holds it, in the `operating_models` table beside
+`operating_model`, the box's default
+([operating model](spec/domains/install.spec.html#install-operating-model)).
+Each run that rewrites `after_pull` rewrites both beside it; `--check` and
+`--undo` leave the onboarding file as it is.
 
 `--onboard` then asks for each key an octo-lite feature needs, today the X
 token researchers search X with, kept as `X_BEARER_TOKEN=<token>` in
