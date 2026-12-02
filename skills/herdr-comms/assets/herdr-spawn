@@ -155,11 +155,9 @@ repo="$("$here/../../../scripts/octo-lite-state" --repo "$cwd")" entry="" defaul
 if [[ -f "$onboarding" ]]; then
   exec 9<"$onboarding"
   flock 9
-  # The file's value of key $1, then the arguments of list $2, one a line.
-  read_keys() { python3 -c 'import sys, tomllib
+  mapfile -t record < <(python3 -c 'import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
-print(d.get(sys.argv[2], ""), *d.get(sys.argv[3], []), sep="\n")' "$onboarding" "$@"; }
-  mapfile -t record < <(read_keys commit after_pull)
+print(d.get("commit", ""), *d.get("after_pull", []), sep="\n")' "$onboarding")
   step=("${record[@]:1}")
   if ((${#step[@]})) && [[ "$(git -C "$(dirname "${step[0]}")" rev-parse HEAD 2>/dev/null)" != "${record[0]}" ]]; then
     err="$("${step[@]}" 2>&1 >/dev/null </dev/null 9<&-)" ||
