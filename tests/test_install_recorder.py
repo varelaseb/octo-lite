@@ -55,7 +55,8 @@ class RecorderInstallTest(unittest.TestCase):
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         upstream = base / "upstream"
-        for rel in ("scripts/install-octo-lite", "scripts/x-search", ".gitignore", "Skillfile", "Skillfile.lock"):
+        for rel in ("scripts/install-octo-lite", "scripts/x-search", "scripts/octo-lite-state", ".gitignore", "Skillfile",
+                    "Skillfile.lock"):
             (upstream / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, upstream / rel)
         (upstream / "agents").mkdir()

@@ -46,7 +46,7 @@ out waiting for readiness.
 One tab, one pane, one agent, at an explicit worktree. Prints:
 
 ```
-name= role= tab= pane= cwd= contract= provider_session_id=
+name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
 ```
 
 The runtime comes from the agent definition and each CLI's own defaults. This
@@ -68,19 +68,14 @@ ahead of any operating model and by the same hand-over: Claude first in its one
 temporary `--append-system-prompt-file`, Codex first in `developer_instructions`,
 pi as the first `--append-system-prompt FILE`.
 
-`--operating-model FILE` is optional. It hands that file to the agent at start,
-so no global instruction file is needed: Claude gets it after the part in that
-one file, Codex gets it ahead of the contract in
-`developer_instructions`, pi gets `--append-system-prompt FILE` ahead of the
-contract's. It defaults to `$OCTO_LITE_OPERATING_MODEL`, and the
-spawn exports a given path into the new tab, so every child inherits the model
-without passing the flag. The spawn keeps the last one given as the box's, as
-`operating_model` in octo-lite's onboarding file, and a spawn given neither
-starts its agent with the box's, unexported, so an agent whose session started
-without one still hands on the box's current one. A given one wins. A box never
-given one changes nothing. A box's one whose file is gone, such as a torn-down
-worktree's, counts as none: the spawn starts its agent without one and names
-the gone path on its error output.
+`--operating-model FILE` is optional: given none, the spawn hands the operating
+model of the repository `--cwd` is in, or one it inherits, by the order and
+keeping rules of
+[operating model](../../spec/domains/herdr-transport.spec.html#roles-operating-model).
+Claude gets it after the part in that one file, Codex gets it ahead of the
+contract in `developer_instructions`, pi gets `--append-system-prompt FILE`
+ahead of the contract's. The output's `operating_model=` names the one handed,
+or `none`.
 
 A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's

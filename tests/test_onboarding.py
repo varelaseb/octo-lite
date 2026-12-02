@@ -351,6 +351,7 @@ class OnboardingTest(unittest.TestCase):
         (root / "scripts").mkdir()
         self.installer = shutil.copy2(INSTALLER, root / "scripts/install-octo-lite")
         shutil.copy2(ROOT / "scripts/x-search", root / "scripts/x-search")  # the X token's check
+        shutil.copy2(ROOT / "scripts/octo-lite-state", root / "scripts/octo-lite-state")  # a repository's key
         (twin / "agents/skills/tdd").mkdir(parents=True)
         for clone in (root, twin):
             subprocess.run(["git", "init", "-q", str(clone)], check=True)
@@ -466,6 +467,7 @@ class AfterPullTest(unittest.TestCase):
         (self.upstream / "package-lock.json").write_text("{}")
         shutil.copy2(INSTALLER, self.upstream / "scripts/install-octo-lite")
         shutil.copy2(ROOT / "scripts/x-search", self.upstream / "scripts/x-search")  # the X token's check
+        shutil.copy2(ROOT / "scripts/octo-lite-state", self.upstream / "scripts/octo-lite-state")  # a repository's key
         self.git(self.upstream, "init", "-q")
         self.commit("installer")
         self.clone = base / "clone"
@@ -644,17 +646,70 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(onboarding.read_text())["commit"], head)
         self.assertFalse(other.exists())
 
+    def set_model(self, model):
+        # The published setter, run as a host runs it (install.spec.html#install-operating-model).
+        argv = tomllib.loads(self.onboarding.read_text())["set_operating_model"]
+        return subprocess.run([*argv, str(model)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=self.env)
+
+    def handed(self):
+        # What the last spawned Claude read as its every-role part and model.
+        return Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text()
+
     def test_set_operating_model_is_the_model_a_spawn_given_none_starts_with(self):
-        # spec/domains/install.spec.html#acceptance-set-operating-model
-        model = (self.prefix / "AGENTS.md").resolve()
-        model.write_text("# Model\n")
+        # spec/domains/install.spec.html#acceptance-set-operating-model: the
+        # file is in a worktree of the clone's repository, whose key is its
+        # origin as configured, a local path; the onboarding file holds another
+        # repository's entry, the box's default, and kept answers.
+        worktree = self.prefix.parent / "lane"
+        self.git(self.clone, "worktree", "add", "-q", "--detach", str(worktree))
+        model = self.model_in(worktree, "# Model\n")
+        self.onboarding.write_text(f'operating_model = "{self.prefix}/default.md"\n{self.onboarding.read_text()}\n'
+                                   '[operating_models]\n"o/other" = "/other/AGENTS.md"\n\n[consent]\npush = true\n')
         before = tomllib.loads(self.onboarding.read_text())
-        r = subprocess.run([*before["set_operating_model"], str(model)], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, env=self.env)
+        r = self.set_model(model)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(tomllib.loads(self.onboarding.read_text()), {**before, "operating_model": str(model)})
+        self.assertEqual(tomllib.loads(self.onboarding.read_text()),
+                         {**before, "operating_models": {"o/other": "/other/AGENTS.md", str(self.upstream): str(model)}})
         self.started(self.spawn("w1"))
-        self.assertEqual(Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
+
+    def test_set_operating_model_of_a_file_in_no_repository_records_nothing(self):
+        # spec/domains/install.spec.html#install-operating-model
+        loose = self.model_in(self.prefix, "# Loose\n")
+        text = self.onboarding.read_text()
+        r = self.set_model(loose)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(str(loose), r.stderr)
+        self.assertEqual(self.onboarding.read_text(), text)
+
+    def test_set_operating_model_in_another_repository_keeps_this_ones(self):
+        # spec/domains/install.spec.html#acceptance-set-operating-model-other
+        model = self.model_in(self.prefix, "# Model\n")
+        self.started(self.spawn("w1", "--operating-model", str(model)))
+        other = self.prefix.parent / "other"
+        self.git(self.prefix.parent, "init", "-q", str(other))
+        self.git(other, "config", "remote.origin.url", "git@github.com:o/other.git")
+        others = self.model_in(other, "# Other\n")
+        r = self.set_model(others)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.started(self.spawn("w2"))
+        self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
+                         {str(self.upstream): str(model), "o/other": str(others)})
+
+    def test_a_spawn_after_a_pull_starts_with_the_boxs_default_model(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-default,
+        # install.spec.html#acceptance-update-keeps-box: an older install kept
+        # one model for the box, now its default, and none of a repository's own.
+        default = self.model_in(self.prefix, "# Default\n")
+        self.onboarding.write_text(f'{self.onboarding.read_text()}operating_model = "{default}"\n')
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.started(self.spawn("w1"))
+        self.assertEqual(self.handed(), PART.read_text() + "\n# Default\n")
+        state = tomllib.loads(self.onboarding.read_text())
+        self.assertEqual((state["operating_model"], state.get("operating_models")), (str(default), None))
 
     def spawn(self, name, *extra):
         return subprocess.Popen(
@@ -705,30 +760,41 @@ class AfterPullTest(unittest.TestCase):
                               capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["commit"], head)
 
-    def test_every_install_run_keeps_the_boxs_operating_model(self):
-        # spec/domains/install.spec.html#install-consent: the model a spawn was
-        # given stays the box's through the spawn's own after-pull step and a
-        # later onboarding run, beside the kept answers.
+    def model_in(self, folder, text):
+        model = folder / "AGENTS.md"
+        model.write_text(text)
+        return model.resolve()
+
+    def test_every_install_run_keeps_each_repositorys_operating_model_and_the_default(self):
+        # spec/domains/install.spec.html#install-consent: the box's default an
+        # older install kept and the model a spawn was given, kept as its
+        # repository's, stay through the spawn's own after-pull step, a plain
+        # run with no consent table, an onboarding run that adds one, and a
+        # plain run after it.
         installer = [str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix)]
-        model = self.prefix / "AGENTS.md"
-        model.write_text("# Model\n")
+        default = self.model_in(self.prefix.parent, "# Default\n")
+        self.onboarding.write_text(f'{self.onboarding.read_text()}operating_model = "{default}"\n')
+        model = self.model_in(self.prefix, "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
-        r = subprocess.run([*installer, "--onboard"], input="y\nn\ny\n",
-                           capture_output=True, text=True, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        state = tomllib.loads(self.onboarding.read_text())
-        self.assertEqual((state["operating_model"], state["consent"]),
-                         (str(model.resolve()), {"push": True, "pull_request": False, "issues": True}))
+        kept = {"operating_model": str(default), "operating_models": {str(self.upstream): str(model)}}
+        consent = {"push": True, "pull_request": False, "issues": True}
+        for argv, answers, answered in ((installer, "", None), ([*installer, "--onboard"], "y\nn\ny\n", consent),
+                                        (installer, "", consent)):
+            r = subprocess.run(argv, input=answers, capture_output=True, text=True, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            state = tomllib.loads(self.onboarding.read_text())
+            self.assertEqual({key: state.get(key) for key in kept}, kept)
+            self.assertEqual((state.get("consent"), state["status"]), (answered, "done" if answered else "pending"))
 
     def test_a_spawn_keeps_its_model_on_a_box_installed_before_set_operating_model(self):
         # spec/domains/install.spec.html#install-operating-model: the step the
-        # moved clone runs publishes the writer the older install did not.
+        # moved clone runs publishes the writer the older install did not; the
+        # model, though in no repository, is kept as the spawn's repository's.
         text = self.onboarding.read_text()
         self.onboarding.write_text(re.sub(r"(?m)^set_operating_model = .*\n", "", text))
-        model = self.prefix / "AGENTS.md"
-        model.write_text("# Model\n")
+        model = self.model_in(self.prefix, "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
-        self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_model"], str(model.resolve()))
+        self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"], {str(self.upstream): str(model)})
 
     def test_a_failing_step_is_printed_by_the_first_spawn_only(self):
         # spec/domains/install.spec.html#acceptance-after-pull-spawn-fail
