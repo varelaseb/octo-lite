@@ -652,6 +652,15 @@ class LaneRecordTests(unittest.TestCase):
                       "that source stating its convention, or without its code check, is a blocker naming what is "
                       "missing.", reviewer)
 
+    def test_reviewer_blocks_a_pr_wrongly_called_a_fix(self) -> None:
+        # spec #delivery-review, #gates-fix: a PR its body calls a fix that
+        # changes behavior its accepted spec does not state is a blocker, in
+        # the reviewer's one list of blockers.
+        reviewer = " ".join((ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8").split())
+        block = reviewer[reviewer.index("- Block only on"):reviewer.index("Prefer fixes that delete.")]
+        self.assertIn("a PR its body calls a fix that changes behavior its accepted spec does not state, naming that "
+                      "behavior (spec `#delivery-review`, `#gates-fix`)", block)
+
     def test_prototype_worker_imports_shared_parts_and_passes_design_checks(self) -> None:
         # spec #delivery-prototype, #delivery-implement, #acceptance-design-prototype-checks.
         worker = " ".join((ROOT / "agents/implementer.md").read_text(encoding="utf-8").split())
@@ -1323,6 +1332,32 @@ class LaneRecordTests(unittest.TestCase):
         gates = rules[1].split(" (octo-lite spec")[0]
         for path in [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/*/SKILL.md")]:
             self.assertNotIn(gates, path.read_text(encoding="utf-8"), path)
+
+    def test_asks_of_the_human_link_the_two_gates(self) -> None:
+        # spec #gates-list: every role contract and skill that asks the human
+        # anything links it, a research report's decision being a shaping ask
+        # (#handoff-kind-gate).
+        for rel, ask in (("skills/pnpm/SKILL.md", "Stop for shaping"),
+                         ("skills/python/SKILL.md", "Stop for shaping"),
+                         ("agents/researcher.md", "a decision is a question on the summary"),
+                         ("skills/report/SKILL.md", "Each decision it needs is one question block")):
+            blocks = re.split(r"\n(?=- )|\n\n", (ROOT / rel).read_text(encoding="utf-8"))
+            block = " ".join(next(b for b in blocks if ask in " ".join(b.split())).split())
+            self.assertIn("`#gates-list`", block, rel)
+        # spec #delivery-review, #gates-fix, #gates-list: README states no
+        # repair bound and no PR left for human review.
+        readme = " ".join((ROOT / "README.md").read_text(encoding="utf-8").split())
+        for gone in ("bounded repair", "ready for human review"):
+            self.assertNotIn(gone, readme)
+        for anchor in ("delivery-review", "gates-fix", "gates-list"):
+            self.assertIn(f"(spec/domains/octo-lite.spec.html#{anchor})", readme)
+
+    def test_owner_takes_a_no_rollback_step_its_spec_names_with_no_ask(self) -> None:
+        # spec #gates-irreversible, #acceptance-gates-irreversible.
+        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
+        self.assertIn("Take a step with no rollback an accepted spec names with no ask: its dry run first where its "
+                      "tool has one, its output checked against that spec, then report after (spec "
+                      "`#gates-irreversible`, `#acceptance-gates-irreversible`).", owner)
 
     def test_operator_launch_example_writes_started_at(self) -> None:
         text = OPERATOR.read_text(encoding="utf-8")

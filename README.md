@@ -15,8 +15,13 @@ client, product, or engagement.
 - Spec Chat shaping that produces an accepted canonical spec and its issue.
 - Explicit `$implement-spec` delivery that files the dependency-linked ticket
   graph after acceptance, fills the ready ticket frontier with
-  parallel Herdr workers, integrates onto one branch, runs review, and
-  leaves one PR ready for human review.
+  parallel Herdr workers, integrates onto one branch, and runs review and fix
+  rounds until review is clear
+  ([review](spec/domains/octo-lite.spec.html#delivery-review)). A fix or
+  QA-skipped PR then merges with no human step
+  ([fix PR](spec/domains/octo-lite.spec.html#gates-fix)); any other waits on
+  the human's QA approval
+  ([human gates](spec/domains/octo-lite.spec.html#gates-list)).
 - Research reports: a `researcher` answers a question for a human as an
   executive summary and its research findings, the `report` skill's two pages,
   which any agent loads to answer in writing and Proof publishes for comments.
@@ -262,9 +267,14 @@ idea or rough Linear/GitHub issue
   -> $implement-spec files blocking-linked tickets
   -> parallel Herdr implementers on ready tickets
   -> serialized Herdr integrators onto one PR branch
-  -> independent review + consolidated fixes; bounded repair of remaining defects
-  -> PR ready for human review
+  -> independent review + fix rounds until review is clear
+  -> merge: a fix or QA-skipped PR at once, any other on the human's QA approval
 ```
+
+Fix rounds have no cap ([review](spec/domains/octo-lite.spec.html#delivery-review));
+a fix or QA-skipped PR merges with no human step
+([fix PR](spec/domains/octo-lite.spec.html#gates-fix)), and no message asks the
+human to review a PR ([human gates](spec/domains/octo-lite.spec.html#gates-list)).
 
 Linear remains current for issue and ticket identity, scope, dependencies, and
 state. Specs own detailed behavior.

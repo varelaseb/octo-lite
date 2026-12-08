@@ -40,7 +40,7 @@ A reader who is not an engineer takes it in within minutes, on a phone or a desk
 
 - Headline: the answer, in one plain sentence. Under it one plain line and at most three numbers that carry it, each beside what it compares to, such as `62% of teams, against 30% a year ago`.
 - Each section's heading states its finding as a sentence, never a topic label, and shows it in the one form that makes it plain: a number, a chart (inline SVG or CSS), a comparison, a ladder, or a few real examples. The findings decide the sections and their forms; there is no fixed template.
-- Each decision it needs is one question block naming its answers, your pick first with its one-line reason, where the reader meets the findings it rests on. The comment control offers the answers as starters.
+- Each decision it needs is one question block naming its answers, a shaping ask (octo-lite spec `#gates-list`), your pick first with its one-line reason, where the reader meets the findings it rests on. The comment control offers the answers as starters.
 - Every claim links its finding.
 - Closing line: how the research was done, what it read and whether it changed anything (`read production without changing it`), what it cost, whose names it shows, and when. A later round links the round before here (Rounds).
 - No customer's name or personal data, anywhere.
