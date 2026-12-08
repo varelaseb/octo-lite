@@ -15,8 +15,13 @@ client, product, or engagement.
 - Spec Chat shaping that produces an accepted canonical spec and its issue.
 - Explicit `$implement-spec` delivery that files the dependency-linked ticket
   graph after acceptance, fills the ready ticket frontier with
-  parallel Herdr workers, integrates onto one branch, runs review, and
-  leaves one PR ready for human review.
+  parallel Herdr workers, integrates onto one branch, and runs review and fix
+  rounds until review is clear
+  ([review](spec/domains/octo-lite.spec.html#delivery-review)). A fix or
+  QA-skipped PR then merges with no human step
+  ([fix PR](spec/domains/octo-lite.spec.html#gates-fix)); any other waits on
+  the human's QA approval
+  ([human gates](spec/domains/octo-lite.spec.html#gates-list)).
 - Research reports: a `researcher` answers a question for a human as an
   executive summary and its research findings, the `report` skill's two pages,
   which any agent loads to answer in writing and Proof publishes for comments.
@@ -120,6 +125,10 @@ resumes it
 it never blocks or changes a command. A file it cannot read as settings, or
 write, is left untouched and reported. `--check` fails naming the settings file
 that lacks the hook, and `--undo` removes only octo-lite's entries.
+
+Claude's settings also get the auto mode allow rules octo-lite's role contracts
+need, each starting `octo-lite: `, beside Claude's built-in rules and yours
+([auto mode rules](spec/domains/install.spec.html#install-auto-mode)).
 
 Codex runs a new or changed hook only once you trust it, one time, in Codex
 (`/hooks`). The installer says so and never records that trust for you. Until
@@ -256,8 +265,8 @@ idea or rough Linear/GitHub issue
   -> $implement-spec files blocking-linked tickets
   -> parallel Herdr implementers on ready tickets
   -> serialized Herdr integrators onto one PR branch
-  -> independent review + consolidated fixes; bounded repair of remaining defects
-  -> PR ready for human review
+  -> independent review + fix rounds until review is clear
+  -> merge: a fix or QA-skipped PR at once, any other on the human's QA approval
 ```
 
 Linear remains current for issue and ticket identity, scope, dependencies, and

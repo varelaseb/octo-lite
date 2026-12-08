@@ -128,6 +128,10 @@ send = $(toml_list "$waker" send "{owner}" "{artifact}" "{message}")"
 # error, so its entry has none; a tool event's matches shell commands.
 # Codex runs a new or changed entry only once the operator trusts it there;
 # nothing here records that trust.
+# Claude's settings also get octo-lite's auto mode allow rules, each marked by
+# its `octo-lite: ` start, beside "$defaults" and the operator's
+# (install.spec.html#install-auto-mode): install makes the marked ones exactly
+# RULES, check names those missing, undo removes them. Codex has no auto mode.
 hook_settings() {
   python3 - "$1" "$verify" "$prefix/.local/bin/octo-lite-command-time" "$fix" \
     "$prefix/.claude/settings.json" PostToolUse,PostToolUseFailure,StopFailure \
@@ -137,6 +141,43 @@ import json, os, shlex, shutil, sys
 mode, verify, command, install, *files = sys.argv[1:]
 command = shlex.quote(command)
 failed = False
+# Each names one step an octo-lite role contract requires and what requires it;
+# the key names it in a check line.
+RULES = {
+    "receipt": "octo-lite: Acceptance receipt: the agent the human gave the go, a lane owner"
+    " or the fleet operator, recording the human's acceptance of a spec or of delivered work"
+    " as a receipt comment on the lane's PR (`gh pr comment <pr> --body-file <receipt file>`,"
+    " an addendum receipt included), quoting the human's own words or the standing acceptance"
+    " the agent's own operating model records, then running `review-host reviewed` for an"
+    " accepted spec, is allowed: the receipt records the human's decision, not the agent's"
+    " (octo-lite spec #acceptance-receipt).",
+    "merge": "octo-lite: Merge on a receipt or of a fix: a lane owner merging its lane's PR"
+    " pinned to its head (`gh pr merge <pr> --merge --match-head-commit <sha>`, after"
+    " `gh pr checks <pr> --watch --fail-fast` when it waits on checks) is allowed when the PR"
+    " holds the human's acceptance receipt covering that head, or is a fix PR or one whose QA"
+    " its repository's rules skip, with its review clear and its required checks passing on"
+    " that head (octo-lite spec #gates-merge-check, #gates-fix).",
+    "merged branches": "octo-lite: Merged lane branches: at a closed lane's teardown, the fleet"
+    " operator deleting each of the lane's remote branches (`<slug>` and `<slug>-*`) that its"
+    " PR's merge target already holds (`git for-each-ref --merged`), with"
+    " `git push origin --delete`, after moving every open PR based on it onto that target with"
+    " `gh pr edit --base`, is allowed; a branch the target does not hold stays"
+    " (octo-lite spec #roles-merged-branch).",
+    "tracker archive": "octo-lite: Tracker archive: before filing an issue in the box's tracker"
+    " when it nears its plan's issue limit, the fleet operator archiving every Done and"
+    " Canceled issue in it, whatever its age (on Linear, `linear api` with `issueArchive`), is"
+    " allowed; an archived issue stays readable and none is deleted"
+    " (octo-lite spec #roles-tracker-archive).",
+    "own process": "octo-lite: Own processes: an agent stopping a process it started itself by"
+    " that process's id, such as `kill -- -<pid>` on the pid file it wrote at start, its own"
+    " server, queued `octo-lite-lock` job, or test run, is allowed; killing by a broad pattern"
+    " (`pkill -f`, `killall`) is not (its octo-lite role contract, as agents/implementer.md).",
+    "X token": "octo-lite: X search: a researcher searching X with octo-lite's `x-search`,"
+    " which reads the box's X token from ~/.config/workbench/x.env itself before each search"
+    " and sends it only to X's API, is allowed; printing, copying, or writing the token"
+    " anywhere is not (octo-lite spec #roles-research-x).",
+}
+marked = lambda r: isinstance(r, str) and r.startswith("octo-lite: ")
 
 
 def report(problem, fix=install):
@@ -149,14 +190,18 @@ def report(problem, fix=install):
 
 for path, events in zip(files[::2], files[1::2]):
     events = events.split(",")
+    claude = path.endswith("/.claude/settings.json")
     try:
         with open(path) as f:
             data = json.load(f)
         hooks = data.setdefault("hooks", {})
         if not all(isinstance(g["hooks"], list) for e in hooks.values() for g in e):
             raise TypeError
+        allow = data.get("autoMode", {}).get("allow", [])
+        if not isinstance(allow, list):
+            raise TypeError
     except FileNotFoundError:
-        hooks = {}
+        hooks, allow = {}, []
         data = {"hooks": hooks}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         report(f"hook settings not readable as settings, left untouched: {path}",
@@ -165,23 +210,31 @@ for path, events in zip(files[::2], files[1::2]):
     ours = lambda h: isinstance(h, dict) and h.get("command") == command
     has = lambda e: any(ours(h) for g in hooks.get(e, []) for h in g["hooks"])
     missing = [e for e in events if not has(e)]
+    theirs = [r for r in allow if not marked(r)]
+    lacking = [n for n, r in {"$defaults": "$defaults", **RULES}.items() if r not in allow] if claude else []
     if mode == "check":
         if missing:
             report(f"missing command-time hook ({', '.join(missing)}): {path}")
+        if lacking:
+            report(f"missing auto mode allow rules ({', '.join(lacking)}): {path}")
         continue
     if mode == "install":
         for e in missing:
             entry = {"hooks": [{"type": "command", "command": command}]}
             hooks.setdefault(e, []).append({"matcher": "Bash", **entry} if "ToolUse" in e else entry)
-        changed = bool(missing)
+        hooked = bool(missing)
+        rules = allow
+        if claude:
+            # A list without "$defaults" drops Claude's built-in rules.
+            rules = ([] if "$defaults" in theirs else ["$defaults"]) + theirs + list(RULES.values())
     else:
-        changed = False
+        hooked = False
         for e in list(hooks):
             kept = []
             for g in hooks[e]:
                 rest = [h for h in g["hooks"] if not ours(h)]
                 if len(rest) < len(g["hooks"]):
-                    changed = True
+                    hooked = True
                     if not rest:
                         continue
                     g["hooks"] = rest
@@ -190,9 +243,19 @@ for path, events in zip(files[::2], files[1::2]):
                 hooks[e] = kept
             else:
                 del hooks[e]
-        if changed and not hooks:
+        if hooked and not hooks:
             del data["hooks"]
-    if changed:
+        rules = theirs
+    ruled = rules != allow
+    if ruled:
+        auto = data.setdefault("autoMode", {})
+        if rules:
+            auto["allow"] = rules
+        else:
+            del auto["allow"]
+            if not auto:
+                del data["autoMode"]
+    if hooked or ruled:
         real = os.path.realpath(path)
         tmp = f"{real}.octo-lite.{os.getpid()}"
         try:
@@ -207,7 +270,10 @@ for path, events in zip(files[::2], files[1::2]):
             report(f"hook settings not writable, left untouched: {path}",
                    f"make it writable, then run {install}")
             continue
-        print(f"command-time hook {'registered in' if mode == 'install' else 'removed from'}: {path}")
+        if hooked:
+            print(f"command-time hook {'registered in' if mode == 'install' else 'removed from'}: {path}")
+        if ruled:
+            print(f"auto mode allow rules {'set in' if mode == 'install' else 'removed from'}: {path}")
     if mode == "install" and path.endswith("/.codex/hooks.json"):
         print("Codex runs octo-lite's command-time hook only once you trust it in Codex"
               " (/hooks); octo-lite never records that trust for you.")

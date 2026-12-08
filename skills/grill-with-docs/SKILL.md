@@ -19,7 +19,8 @@ drafts, specs, ADRs, repo docs, code, and configuration.
 
 ## Operating Rules
 
-- Ask one question at a time and wait for the operator's answer.
+- Ask one question at a time, a shaping ask (octo-lite spec `#gates-list`), and
+  wait for the operator's answer.
 - Include a recommended answer with each question.
 - Explore code, specs, ADRs, repo docs, package scripts, existing Linear issue
   context, GitHub PRs, explicitly requested GitHub issues, and the active
@@ -31,8 +32,9 @@ drafts, specs, ADRs, repo docs, code, and configuration.
   decisions crystallize. For a changed decision, write a superseding ADR;
   never amend a committed one.
 - Do not batch durable terminology or behavior updates until the end.
-- Do not mutate Linear or GitHub tracker state unless shaping has reached
-  its approved final mutation step. In Linear-first repos, do not mutate GitHub
+- Do not mutate Linear or GitHub tracker state until shaping reaches its final
+  mutation step, then only as [consent](../octo-lite-github/SKILL.md#consent)
+  allows. In Linear-first repos, do not mutate GitHub
   issues unless the operator explicitly requested a GitHub issue operation.
 
 ## Domain Awareness
