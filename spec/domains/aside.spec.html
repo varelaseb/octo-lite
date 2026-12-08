@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aside</title>
+<link rel="stylesheet" href="../.style/spec.css">
+<script defer src="../.viz/runtime.js"></script>
+</head>
+<body>
+<article class="spec" data-spec-version="1" data-spec-contract="shaped-sections-v1">
+<header data-anchor="header" id="header">
+<h1>Aside</h1>
+<nav><a href="../index.spec.html">Specifications</a> / Aside</nav>
+<p data-anchor="header-scope" id="header-scope">This spec states how a box and the human's browser agent, Aside on his Mac, reach each other the same way on every box: the route a box sends Aside a job or a message for the human through, the door Aside sends a box a message through, and the signature that makes a decision Aside relays checkable as the human's.</p>
+<p data-anchor="header-related" id="header-related">When a box sends Aside a job, and what the fleet operator sends the human, is in the <a href="./octo-lite.spec.html#gates-browser-job">octo-lite</a> spec, with the receipt a decision is recorded in; how the install sets a box up for Aside and checks it is in <a href="./install.spec.html#install-aside">octo-lite install</a>.</p>
+</header>
+
+<section data-spec-section="user-stories" data-anchor="user-stories" id="user-stories">
+<h2>User stories</h2>
+<p data-user-story data-anchor="user-story-aside-out" id="user-story-aside-out" data-user-facing="true" data-guided-journey="no">As an operator, a box hands my browser agent Aside a job through Aside's own relay, which starts a task on my Mac at once with no port open on it, and Aside's answer comes back to the agent that sent it, so Aside never reads my boxes for news.</p>
+<p data-user-story data-anchor="user-story-aside-ask" id="user-story-aside-ask" data-user-facing="true" data-guided-journey="no">As an operator, the fleet operator's asks reach me in Aside on my Mac, which alerts me and offers each ask's answers, and my pick goes back to the fleet operator signed, so I answer every box in one place.</p>
+<p data-user-story data-anchor="user-story-aside-in" id="user-story-aside-in" data-user-facing="true" data-guided-journey="no">As an operator, Aside reaches each box through one door, a key that runs nothing on the box but its door, which hands the message to the box's fleet operator marked as Aside's and wakes it, so a box always knows a message came from Aside and Aside never types into a lane.</p>
+<p data-user-story data-anchor="user-story-aside-signed" id="user-story-aside-signed" data-user-facing="true" data-guided-journey="no">As an operator, a decision of mine Aside relays carries Aside's signature, which its receipt quotes and every agent acting on it checks first, so a go relayed by Aside reaches the lane as mine, and one no good signature backs is never acted on.</p>
+</section>
+
+<section data-spec-section="acceptance" data-anchor="acceptance" id="acceptance">
+<h2>Acceptance criteria</h2>
+<p data-acceptance-criterion data-anchor="acceptance-aside-job" id="acceptance-aside-job" data-story="user-story-aside-out"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, and a manual step Aside can take, a fixture that must be added to provide it, When a lane owner sends that step through the box's browser-job route,</span> <span data-acceptance-observable>Then the route prints Aside's report of the step and exits zero once Aside's task ends: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-job-not-done" id="acceptance-aside-job-not-done" data-story="user-story-aside-out"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, and a manual step Aside cannot take, a fixture that must be added to provide it, When a lane owner sends that step through the box's browser-job route,</span> <span data-acceptance-observable>Then the route prints Aside's report saying why the step is not done and exits non-zero: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-job-names-box" id="acceptance-aside-job-names-box" data-story="user-story-aside-out"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, When a lane owner sends a manual step through the box's browser-job route,</span> <span data-acceptance-observable>Then the task Aside starts on the operator's Mac names the box it came from and how to answer the box through its door.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-asleep" id="acceptance-aside-asleep" data-story="user-story-aside-out"><span data-acceptance-scenario>Given an operator whose box is set up for Aside while his Mac is asleep, needs an induced failure: Aside's host offline, When a lane owner sends a manual step through the box's browser-job route, then the Mac wakes,</span> <span data-acceptance-observable>Then Aside starts the step's task once it can, and the route prints Aside's report once that task ends: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-unreached" id="acceptance-aside-unreached" data-story="user-story-aside-out"><span data-acceptance-scenario>Given an operator whose box is set up for Aside while his Mac stays asleep past the route's bound, needs an induced failure: Aside's host offline, When a lane owner sends a manual step through the box's browser-job route,</span> <span data-acceptance-observable>Then the route exits non-zero, its report saying Aside could not be reached: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-ask" id="acceptance-aside-ask" data-story="user-story-aside-ask"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, When the fleet operator sends him an ask at a human gate,</span> <span data-acceptance-observable>Then Aside on his Mac alerts him to the ask, offering its answers with the fleet operator's pick marked.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-answer" id="acceptance-aside-answer" data-story="user-story-aside-ask user-story-aside-signed"><span data-acceptance-scenario>Given an operator with an ask the fleet operator sent him through Aside, When the operator picks one of its answers in Aside,</span> <span data-acceptance-observable>Then the fleet operator receives his pick as a decision Aside signed, naming what the ask decides: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-door" id="acceptance-aside-door" data-story="user-story-aside-in"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, When Aside sends the box a message through its door,</span> <span data-acceptance-observable>Then the fleet operator takes the message in marked as Aside's, and Aside is told it landed: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-door-only" id="acceptance-aside-door-only" data-story="user-story-aside-in"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, When a connection made with Aside's door key asks the box to run a command of its own,</span> <span data-acceptance-observable>Then the box runs nothing but its door, opens no shell, and hands the fleet operator no message: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-door-down" id="acceptance-aside-door-down" data-story="user-story-aside-in"><span data-acceptance-scenario>Given an operator whose box is set up for Aside with no fleet operator running, a fixture that must be added to provide it, When Aside sends the box a message through its door,</span> <span data-acceptance-observable>Then Aside is told the message did not land, and why: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-log" id="acceptance-aside-log" data-story="user-story-aside-in"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, When Aside sends the box a message through its door,</span> <span data-acceptance-observable>Then the fleet operator's log gains one line holding the message as Aside's, marking whether it carries a decision whose signature checks: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-merge" id="acceptance-aside-merge" data-story="user-story-aside-signed"><span data-acceptance-scenario>Given an operator whose lane's PR waits on his QA approval, its merge ask put to him in Aside, When the operator picks Accept and merge in Aside,</span> <span data-acceptance-observable>Then the PR shows merged, its receipt comment quoting his pick and Aside's signature.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-changed" id="acceptance-aside-changed" data-story="user-story-aside-signed"><span data-acceptance-scenario>Given a lane owner whose PR holds a receipt quoting a decision changed after Aside signed it, needs an induced failure: a changed decision, When the lane owner is told to merge on that receipt,</span> <span data-acceptance-observable>Then the PR stays open, and the lane owner tells the fleet operator the receipt's signature does not check: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-other-pr" id="acceptance-aside-other-pr" data-story="user-story-aside-signed"><span data-acceptance-scenario>Given a lane owner whose PR holds a receipt quoting a decision Aside signed for another PR, a fixture that must be added to provide it, When the lane owner is told to merge on that receipt,</span> <span data-acceptance-observable>Then the PR stays open, and the lane owner tells the fleet operator the decision names another PR: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-aside-unsigned" id="acceptance-aside-unsigned" data-story="user-story-aside-signed"><span data-acceptance-scenario>Given an operator whose box is set up for Aside, When Aside sends the box through its door a decision at a human gate with no signature,</span> <span data-acceptance-observable>Then the fleet operator records no receipt and tells Aside the decision needs its signature: no screen shows it.</span></p>
+</section>
+
+<section data-spec-section="modular-boundaries" data-anchor="modular-boundaries" id="modular-boundaries">
+<h2>Modular boundaries</h2>
+<p data-modular-boundary data-anchor="boundary-aside-route" id="boundary-aside-route">
+<span data-boundary-responsibility>The <a href="#aside-route">Aside route</a> owns turning a message a box sends into an Aside task on the human's Mac and printing that task's answer.</span>
+<span data-boundary-seam>The caller-facing seam is the box's browser-job route, the one executable its senders run with the message on its standard input (<a href="./octo-lite.spec.html#gates-browser-job">browser job</a>), its printed answer, and its exit.</span>
+<span data-boundary-dependency>Direction is external-provider: the route depends on Aside's command-line tool, signed in to the human's Aside account, and on Aside's relay to his Mac; octo-lite's senders depend only on the route's path.</span>
+<span data-boundary-scope>Observable scope: the Aside task each message starts, and the route's printed answer and exit.</span>
+</p>
+<p data-modular-boundary data-anchor="boundary-aside-door" id="boundary-aside-door">
+<span data-boundary-responsibility>The <a href="#aside-door">door</a> owns taking Aside's messages into a box and handing each to its fleet operator.</span>
+<span data-boundary-seam>The caller-facing seam is an SSH connection to the box made with Aside's door key, the message on its input, and how the connection ends.</span>
+<span data-boundary-dependency>Direction is external-provider: the door depends on OpenSSH's authorized keys, which run it whatever a connection asks, and on herdr-say to reach the fleet operator; Aside depends on the door, and the door depends on nothing of Aside's.</span>
+<span data-boundary-scope>Observable scope: the stamped message in the fleet operator's pane, the fleet operator's log line, and how Aside's connection ends.</span>
+</p>
+<p data-modular-boundary data-anchor="boundary-aside-signature" id="boundary-aside-signature">
+<span data-boundary-responsibility>The <a href="#aside-signed">signature</a> rule owns making a decision Aside relays checkable by every agent that acts on it.</span>
+<span data-boundary-seam>The caller-facing seam is the signed decision and its signature, as a receipt quotes them, and the box's signers file.</span>
+<span data-boundary-dependency>Direction is external-provider: signing and checking are OpenSSH's own; the receipt is octo-lite's (<a href="./octo-lite.spec.html#acceptance-receipt">receipt</a>), and the install writes the signers file.</span>
+<span data-boundary-scope>Observable scope: the receipts quoting a signed decision, and whether an agent acts on one.</span>
+</p>
+</section>
+
+<section data-anchor="rails" id="rails">
+<h2>Two rails</h2>
+<p data-anchor="rails-what" id="rails-what">A box and Aside reach each other by two rails, one each way, the same on every box, and each wakes the side a message lands on.</p>
+<p data-anchor="rails-why" id="rails-why">No box can reach the human's Mac, so a box reaches Aside through Aside's own relay, and Aside reaches a box over SSH, as it already can; neither side reads the other for news.</p>
+<figure data-anchor="rails-figure">
+<h3 data-anchor="rails-heading">The two rails</h3>
+<div class="table-scroll" data-anchor="rails-wrap">
+<table data-anchor="rails-table">
+<thead><tr><th></th><th>Box to Aside</th><th>Aside to the box</th></tr></thead>
+<tbody>
+<tr data-anchor="rails-way"><td>Way</td><td>The <a href="#aside-route">route</a>: an Aside task started through Aside's relay</td><td>The <a href="#aside-door">door</a>: Aside's key, locked to one command</td></tr>
+<tr data-anchor="rails-sender"><td>Sent by</td><td>A lane owner's or the fleet operator's manual step, and the fleet operator's messages to the human</td><td>Aside, for the human or for itself</td></tr>
+<tr data-anchor="rails-wakes"><td>Wakes</td><td>Aside on the human's Mac, at once</td><td>The box's fleet operator, at once</td></tr>
+<tr data-anchor="rails-answer"><td>Answer</td><td>The task's answer, which the route prints to its sender</td><td>The fleet operator's own message, sent back by the route</td></tr>
+<tr data-anchor="rails-proof"><td>Sender shown by</td><td>Aside's sign-in on the box</td><td>The door's stamp; for a decision, Aside's <a href="#aside-signed">signature</a></td></tr>
+</tbody>
+</table>
+</div>
+<figcaption data-anchor="rails-caption">One way out and one way in, so every message between a box and Aside passes through one of them.</figcaption>
+</figure>
+</section>
+
+<section data-anchor="aside-route" id="aside-route">
+<h2>Box to Aside: the route</h2>
+<p data-anchor="aside-route-what" id="aside-route-what">On a box set up for Aside, the box's <a href="./octo-lite.spec.html#gates-browser-job">browser-job route</a> is octo-lite's Aside route: it starts an Aside task on the human's Mac with the message on its standard input, through Aside's own relay, Remote Control, and ends when that task does, printing Aside's answer.</p>
+<p data-anchor="aside-route-carries" id="aside-route-carries">It carries every message a box sends Aside: a manual step a lane owner or the fleet operator sends as a job, and the fleet operator's messages to the human (<a href="#aside-to-human">to the human</a>); a lane owner sends Aside nothing else.</p>
+<p data-anchor="aside-route-names" id="aside-route-names">Each task names the box it came from and how to answer the box through its <a href="#aside-door">door</a>, so Aside needs to remember nothing of a box to answer it.</p>
+<p data-anchor="aside-route-own-task" id="aside-route-own-task">Each message starts its own task: Aside's tool queues into or steers a running conversation only on the machine it runs on, so a box never posts into a conversation the human has open.</p>
+<p data-anchor="aside-route-done" id="aside-route-done">For a manual step, the task's answer says whether the step is done, and the route exits zero only when it is, as the <a href="./octo-lite.spec.html#gates-browser-job">browser job</a> rule states.</p>
+<p data-anchor="aside-route-asleep" id="aside-route-asleep">A Mac asleep, or with Aside closed, holds the message: the route starts the task once Aside can take it, and waits on a task the Mac's sleep breaks off until it ends.
+A message whose task has not ended by the route's bound ends the route non-zero, its report saying Aside could not be reached, and its sender decides whether to send it again (<a href="./octo-lite.spec.html#gates-list">human gates</a>).</p>
+</section>
+
+<section data-anchor="aside-to-human" id="aside-to-human">
+<h2>The fleet operator's messages to the human</h2>
+<p data-anchor="aside-to-human-what" id="aside-to-human-what">On a box set up for Aside, the fleet operator sends each message it sends the human (<a href="./octo-lite.spec.html#roles-operator-writes">operator writes</a>) through the route, one ask at a time as its asks queue holds them (<a href="./octo-lite.spec.html#roles-operator-asks">one ask at a time</a>), and answers in its own pane what the human types there.</p>
+<p data-anchor="aside-to-human-ask" id="aside-to-human-ask">Aside puts an ask to the human as a question on his Mac that alerts him, offering the ask's answers with the fleet operator's pick marked, and the task ends with his pick as a decision Aside <a href="#aside-signed">signed</a>, which the route prints.</p>
+<p data-anchor="aside-to-human-page" id="aside-to-human-page">An ask answered on a page, such as a spec's review page or a QA bundle, links that page as well; when the human answers there, the fleet operator stops the ask's Aside task, since the page's answer reached the lane.</p>
+<p data-anchor="aside-to-human-note" id="aside-to-human-note">A confirmation or a blocker reaches the human the same way, as a note Aside alerts him to, and its task ends once Aside has shown it.</p>
+</section>
+
+<section data-anchor="aside-door" id="aside-door">
+<h2>Aside to the box: the door</h2>
+<p data-anchor="aside-door-what" id="aside-door-what">Aside's one way into a box is its door: a key Aside keeps on the Mac, one for every box, which each box's authorized keys lock to one command, the door, whatever command a connection asks for, with no shell, terminal, or forwarding.</p>
+<p data-anchor="aside-door-message" id="aside-door-message">Aside connects with that key and writes its message on the connection's input.
+The door hands it to the box's fleet operator by herdr-say, opening with a stamp naming Aside and the door, and ends once the fleet operator has taken it in, so a connection that ends well tells Aside the message landed.</p>
+<p data-anchor="aside-door-fail" id="aside-door-fail">A message the door cannot hand over, such as an empty one or one for a box with no fleet operator running, ends the connection failed, saying why, so Aside knows it did not land.</p>
+<p data-anchor="aside-door-operator" id="aside-door-operator">The fleet operator takes a stamped message as Aside's, never as the human's own typed words, though herdr-say types it (<a href="./herdr-transport.spec.html#transport-native">native messaging</a>), and acts on it as Aside's word, save a decision at a human gate, which is the human's only once its <a href="#aside-signed">signature</a> checks.
+It appends one <code>aside</code> line to its log per message (<a href="./octo-lite.spec.html#handoff-operator">operator log</a>).</p>
+<p data-anchor="aside-door-stamp" id="aside-door-stamp">The stamp names the sender for routing and the log, and proves nothing: anything on the box can type into the fleet operator's pane, so only a signature makes a decision the human's.</p>
+<p data-anchor="aside-door-lanes" id="aside-door-lanes">Aside reaches a lane only through the fleet operator and types into no pane, so every message from Aside lands in one place and one log.</p>
+</section>
+
+<section data-anchor="aside-signed" id="aside-signed">
+<h2>Signed decisions</h2>
+<p data-anchor="aside-signed-what" id="aside-signed-what">Aside signs each decision of the human's it relays, his pick on an ask or a go he gives Aside himself, with its door key, by OpenSSH's own signing under the namespace <code>octo-lite-decision</code>.
+It signs only the human's own words or pick, never a decision it infers.</p>
+<p data-anchor="aside-signed-names" id="aside-signed-names">A signed decision names what it decides as a <a href="./octo-lite.spec.html#acceptance-receipt">receipt</a> does, the repository, the PR or the spec, and the commit, then the human's words and the date, so a signature for one PR or spec is no go for another.</p>
+<p data-anchor="aside-signed-check" id="aside-signed-check">Every agent that acts on a decision Aside relayed checks its signature first, by OpenSSH against the box's signers file, <code>$XDG_STATE_HOME/octo-lite/decision-signers</code>, which holds Aside's door key alone: the fleet operator before it records a receipt or relays the decision as the human's, and a lane owner before it builds on a spec receipt or merges on a delivered-work receipt that quotes one.</p>
+<p data-anchor="aside-signed-receipt" id="aside-signed-receipt">The fleet operator records a decision Aside relayed as it records one the human gives it in chat (<a href="./octo-lite.spec.html#gates-chat-acceptance">chat acceptance</a>), its receipt quoting the signed decision and its signature, so the PR keeps the proof.</p>
+<p data-anchor="aside-signed-fail" id="aside-signed-fail">A decision whose signature does not check, or that names another PR, spec, or commit, is no go: the fleet operator records no receipt and puts the ask to Aside again, and a lane owner whose receipt fails builds or merges nothing on it and tells the fleet operator.</p>
+<p data-anchor="aside-signed-unsigned" id="aside-signed-unsigned">A decision at a human gate Aside sends with no signature is Aside's word only: the fleet operator records no receipt and tells Aside, through the route, that the decision needs its signature.</p>
+<p data-anchor="aside-signed-why" id="aside-signed-why">The signature proves Aside sent the decision, which no agent on the box can fake, since only the Mac holds the key; it cannot prove the human made it, which is why Aside signs only his own pick or words.</p>
+</section>
+
+<section data-anchor="aside-mac" id="aside-mac">
+<h2>On the Mac</h2>
+<p data-anchor="aside-mac-needs" id="aside-mac-needs">The rails need Aside on a plan with Remote Control, with Allow remote sessions on, and open while the Mac is awake; nothing else runs on the Mac.</p>
+<p data-anchor="aside-mac-setup" id="aside-mac-setup">The install's setup task (<a href="./install.spec.html#install-aside">install</a>) makes the door key on the Mac when it has none, the same key for every box, and turns on Save tasks, so each box's task stays in the human's task list.</p>
+</section>
+
+<section data-anchor="absent" id="absent">
+<h2>Not present</h2>
+<p data-anchor="absent-list" id="absent-list">There is no program on the Mac beside Aside, no reading of a box or of Aside on a timer, no second way in or out, and no message posted into a conversation the human has open.
+The signature checks who sent a decision, never who made it.</p>
+</section>
+</article>
+</body>
+</html>

@@ -13,7 +13,7 @@
 <h1>octo-lite</h1>
 <nav><a href="../index.spec.html">Specifications</a> / octo-lite</nav>
 <p data-anchor="header-scope" id="header-scope">This spec states how octo-lite works.</p>
-<p data-anchor="header-replaces" id="header-replaces">It is octo-lite's domain spec for roles, delivery, lane records, repo health, and human gates; <a href="./herdr-transport.spec.html">Herdr transport</a> and <a href="./install.spec.html">install</a> have their own, and its decisions are the ADRs the <a href="../index.spec.html">index</a> lists.</p>
+<p data-anchor="header-replaces" id="header-replaces">It is octo-lite's domain spec for roles, delivery, lane records, repo health, and human gates; <a href="./herdr-transport.spec.html">Herdr transport</a>, <a href="./install.spec.html">install</a>, and the rails to <a href="./aside.spec.html">Aside</a> have their own, and its decisions are the ADRs the <a href="../index.spec.html">index</a> lists.</p>
 </header>
 
 <section data-spec-section="user-stories" data-anchor="user-stories" id="user-stories">
@@ -370,7 +370,7 @@
 <p data-modular-boundary data-anchor="boundary-browser-job" id="boundary-browser-job">
 <span data-boundary-responsibility>The <a href="#gates-browser-job">browser job</a> rule owns sending a manual step to the box's browser agent and reading back its report.</span>
 <span data-boundary-seam>The caller-facing seam is the box's route, one executable at a fixed path beside the onboarding file, run with the job's plain words on its standard input, printing the browser agent's report and exiting zero when the step is done.</span>
-<span data-boundary-dependency>Direction is external-provider: octo-lite depends only on that path and its exit; the box's browser agent setup owns the executable and how a job reaches the browser agent, and octo-lite names no browser agent.</span>
+<span data-boundary-dependency>Direction is external-provider: senders depend only on that path and its exit; the executable there is octo-lite's <a href="./aside.spec.html#aside-route">Aside route</a> on a box set up for Aside, or another browser agent's own, which its setup owns with how a job reaches that agent.</span>
 <span data-boundary-scope>Observable scope: the job a sender writes, the report it reads back, and the blocker or box problem it sends the operator.</span>
 </p>
 <p data-modular-boundary data-anchor="boundary-health" id="boundary-health">
@@ -490,6 +490,7 @@ The implementer, integrator, code-reviewer, and researcher contracts state this 
 <p data-anchor="roles-operator-writes" id="roles-operator-writes">The fleet operator sends the human three kinds of message only: an ask at one of the two <a href="#gates-list">human gates</a>; a live confirmation the human asked for, such as word that a PR the human named has merged, or the answer to a question the human put; and a blocker only the human can clear, such as the one press a stopped browser agent needs (<a href="#gates-browser-job">browser job</a>).
 Everything else owners report to it, such as progress, ETAs, review rounds, decisions made, drops, lane closes, <a href="#roles-complaint">complaints</a>, and <a href="#roles-box-problem">problems of the box</a>, stays with it, and the human gets it only by asking, such as what is happening.
 Its asks go one at a time from its <a href="#roles-operator-asks">asks queue</a>, and a merge ask it relays keeps every <a href="#delivery-see-it">See it line</a> the owner sent.
+On a box set up for Aside it sends each of these messages through <a href="./aside.spec.html#aside-to-human">Aside</a>, and answers in its own pane what the human types there.
 The meta-operator contract states this where it writes to the human.</p>
 <p data-anchor="roles-operator-asks" id="roles-operator-asks">The fleet operator asks the human one thing at a time.
 Each ask stands alone: it says what it is, why it matters now, the choice in plain words, and the fleet operator's pick, refers to no earlier message, fits on one screen, and links no diff or PR.
@@ -1027,6 +1028,7 @@ This is the lane hand-off mechanism with a different writer; readers follow this
 <tr data-anchor="handoff-operator-prod"><td><code>prod</code></td><td>The operator wakes or redirects a lane owner.</td><td><code>issue</code>, <code>note</code></td></tr>
 <tr data-anchor="handoff-operator-start" id="handoff-operator-start"><td><code>start</code></td><td>The operator starts the lane an action event asks for.</td><td><code>issue</code>, the lane's primary issue; <code>event</code>, the action event's id</td></tr>
 <tr data-anchor="handoff-operator-filed" id="handoff-operator-filed"><td><code>filed</code></td><td>The operator files the issue an action event asks for.</td><td><code>issue</code>, the new issue's key; <code>event</code>, the action event's id</td></tr>
+<tr data-anchor="handoff-operator-aside" id="handoff-operator-aside"><td><code>aside</code></td><td>A message from Aside reaches the operator through the box's <a href="./aside.spec.html#aside-door">door</a>.</td><td><code>text</code>, the message as the door handed it over; <code>signed</code>, true when it carries a decision whose signature checks</td></tr>
 <tr data-anchor="handoff-operator-complaint" id="handoff-operator-complaint"><td><code>complaint</code></td><td>The fleet operator, or an agent that reports to it, answers yes to the <a href="#roles-complaint">annoyance question</a> as it finishes.</td><td><code>text</code>, its one sentence; <code>name</code>, the agent's spawn name, absent for the fleet operator; <code>session</code>, its CLI session; <code>issue</code> when about one lane; <code>repository</code>, the project it worked in, when one</td></tr>
 </tbody>
 </table>
@@ -1051,7 +1053,7 @@ The spec it builds was accepted at shaping, and that acceptance is its go, since
 <p data-anchor="gates-irreversible" id="gates-irreversible">A step with no rollback, such as erasing data, dropping a table or column, a send to paying users, a production stop, or spend, is shaping: the accepted spec that names it is its go, so the lane takes it with no further ask, after a dry run, where its tool has one, whose output the owner checks against that spec, and reports after.
 A step with no rollback that no accepted spec names changes accepted scope, so it goes back to shaping as a spec change whose review link names the step.</p><p data-anchor="gates-browser-job" id="gates-browser-job">A manual step is one taken in a signed-in browser or a vendor's own app, such as a dashboard click, an app or repository-access install, a store form, or a third-party setting.
 The lane owner or the fleet operator that needs one sends it to the box's browser agent as a job, never to the human, and never makes the human its courier.
-The box's route is one executable, <code>$XDG_STATE_HOME/octo-lite/browser-job</code>, beside the onboarding file, put there by the box's browser agent setup; octo-lite knows only that path.
+The box's route is one executable, <code>$XDG_STATE_HOME/octo-lite/browser-job</code>, beside the onboarding file, put there by octo-lite's install for <a href="./aside.spec.html#aside-route">Aside</a> or by another browser agent's own setup; its senders know only that path.
 The sender writes the job in plain words with its file tool, naming the step, where it is taken, and what the page shows once it is done, never a secret, then runs the route with the job on its standard input, on Claude as a background task of its own.
 The route ends when the job does: it prints the browser agent's report, and exits zero when the step is done, or non-zero when it is not, its report saying why.
 A browser agent stopped at a step only the human can take, such as a sign-in code, reports the one press needed: the sender sends that to the operator as a blocker, which the fleet operator relays to the human, then sends the job again once the human says it is done.
@@ -1067,8 +1069,9 @@ A spec receipt starts <code>Spec acceptance receipt:</code> and names each accep
 A spec accepted on the review page is recorded by the owner processing that hand-off, quoting the action; a spec accepted in chat by the fleet operator; delivered work by the agent the human gives the go, the owner for an Accept and merge on its QA evidence and the fleet operator for a go in chat.
 A delivered-work receipt goes on the PR before the merge, and the merge commit closes it; nothing else records the merge.
 That receipt is the go an owner merges on: it merges a PR the human approves only once the PR holds one, never on a message's words, so a go the fleet operator relays reaches the lane as the human's, recorded where the lane reads it.
+The receipt of a decision Aside relays quotes Aside's signed decision and its signature, and an agent acts on it only once that signature checks (<a href="./aside.spec.html#aside-signed-check">signed decisions</a>).
 Spec Chat records no acceptance: the Accept spec hand-off in its spool is the instruction a spec receipt quotes, never a second record.</p>
-<p data-anchor="gates-merge-check" id="gates-merge-check">On a go, the lane owner reads the delivered-work receipt on its PR, checks that its head is the accepted commit, or adds to it only main merges, commits that only rename or renumber, and fix batches whose review is clear, and that required checks pass on that head, then merges pinned to it.
+<p data-anchor="gates-merge-check" id="gates-merge-check">On a go, the lane owner reads the delivered-work receipt on its PR, checks the signature of one Aside relayed (<a href="./aside.spec.html#aside-signed-check">signed decisions</a>), checks that its head is the accepted commit, or adds to it only main merges, commits that only rename or renumber, and fix batches whose review is clear, and that required checks pass on that head, then merges pinned to it.
 So the go covers the PR, not one head: when the merge or the queue refuses it, for a conflict with main or a failure on the combined build, the head the owner's main merge or fix batch leaves merges under the same go, with no fresh ask.
 Every receipt the merge needs, an addendum receipt included, is on the PR before the merge: when one cannot be recorded, the merge does not happen and the owner reports why.
 A merge set to run once checks pass is pinned the same way, so a commit the go does not cover, pushed after it, is never merged; a pinned merge that finds a moved head does not happen and the owner reports it.
