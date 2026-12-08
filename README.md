@@ -121,6 +121,10 @@ it never blocks or changes a command. A file it cannot read as settings, or
 write, is left untouched and reported. `--check` fails naming the settings file
 that lacks the hook, and `--undo` removes only octo-lite's entries.
 
+Claude's settings also get the auto mode allow rules octo-lite's role contracts
+need, each starting `octo-lite: `, beside Claude's built-in rules and yours
+([auto mode rules](spec/domains/install.spec.html#install-auto-mode)).
+
 Codex runs a new or changed hook only once you trust it, one time, in Codex
 (`/hooks`). The installer says so and never records that trust for you. Until
 then Codex agents are not told command times, and no command is affected; an
