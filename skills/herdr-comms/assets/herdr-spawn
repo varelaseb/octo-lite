@@ -17,7 +17,7 @@
 # FIRST spawns so into a running Claude agent's own pane (#transport-reload).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # freed PANE: once Herdr has freed an ended agent's pane
+. "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE
 
 argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model=""
 
@@ -118,8 +118,6 @@ if [[ -n "$reload" ]]; then
       sleep 60
     done
   }
-  # The session's latest transcript record of type $1, or nothing.
-  latest() { grep -F "\"type\":\"$1\"" "$transcript" 2>/dev/null | tail -1 || :; }
   quiet 10
   "$here/herdr-say" "$pane" "$last" >/dev/null
   quiet 0
@@ -129,9 +127,9 @@ if [[ -n "$reload" ]]; then
   kill -TERM "$(jq -r .pid <<<"$session")"
   transcript="$(jq -r '.transcript // empty' <<<"$session")"
   name="$(jq -r .name <<<"$session")"
-  role="$(latest agent-setting | jq -r '.agentSetting // empty')"
+  role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
   # A goal Claude ended, met or failed, is none.
-  goal="$(latest goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition')"
+  goal="$(latest "$transcript" goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition')"
   # The spawn goes on once Herdr frees the pane. Until the start, a send to the
   # pane fails at its sender, and a failure prints at the shell prompt the
   # agent left.

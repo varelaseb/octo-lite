@@ -1088,6 +1088,14 @@ class LaneRecordTests(unittest.TestCase):
         for path, text in {**callers, "herdr-comms": recipe}.items():
             self.assertNotIn("--notice", text, path)
 
+    def test_the_wait_clause_has_one_source(self) -> None:
+        # spec/domains/herdr-transport.spec.html#roles-goal-wait: herdr-comms'
+        # spawn order states the clause; each spawner that sends a /goal links it.
+        for path in ("agents/meta-operator.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md",
+                     "agents/scientist.md", "skills/herdr-comms/SKILL.md"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertEqual(text.count("whom it waits on"), int(path == "skills/herdr-comms/SKILL.md"), path)
+
     def test_steward_owns_a_self_improvement_lane_and_directs_no_research(self) -> None:
         # spec #self-improvement-steward, -team, -messages (steward and operator
         # rows), -spend, -cap, -stop, -finish, #acceptance-self-improvement-(owner,

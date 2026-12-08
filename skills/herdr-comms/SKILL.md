@@ -43,6 +43,14 @@ none, gets its brief with `herdr-await` when you wait on it, else `herdr-say`.
 Nothing follows the runtime: with an inline prompt, `herdr agent start` times
 out waiting for readiness.
 
+Every `/goal` ends with this wait clause, verbatim, so a rightful wait meets it
+(`spec/domains/herdr-transport.spec.html#roles-goal-wait`): Claude's goal check
+reads only the condition and the conversation.
+
+```
+; or met at a stop whose last message names whom it waits on and for what: the human on an ask it sent, the operator, another lane, or for a worker its owner or a teammate; never at a stop while a worker of its own works
+```
+
 One tab, one pane, one agent, at an explicit worktree. Prints:
 
 ```
@@ -291,8 +299,10 @@ the line's name and role, none when it names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
-`pane=`. A resume that fails exits 1, its error output naming the target and
-the failed resume, never 69, so its sender sends it again. Every re-send does
+`pane=`; then the agent gets its goal back
+(`spec/domains/herdr-transport.spec.html#transport-wake-parked`). A resume
+that fails exits 1, its error output naming the target and the failed
+resume, never 69, so its sender sends it again. Every re-send does
 the same, so a target parked during a wait is resumed. `herdr-say --parked
 TARGET` prints that line, or exits 1. A log line that is not one JSON object
 is skipped and named once on stderr by its log and line number (spec
