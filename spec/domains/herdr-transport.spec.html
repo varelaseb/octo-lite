@@ -185,7 +185,7 @@ So an agent whose own session started without one, such as an owner spawning wor
 A repository never given one, on a box with no default, starts agents without one.
 A recorded one whose file is gone counts as none, and the spawn names it on its error output.
 Each spawn names the operating model it handed, or none, on the line it prints, which <code>octo-lite-start</code> prints too, so a wrong one shows as the lane starts.</p>
-<p data-anchor="roles-every-role" id="roles-every-role">octo-lite's every-role part is one instruction file of its own holding the rules every octo-lite agent follows whatever its role: <a href="./octo-lite.spec.html#roles-one-source">one source</a> as its first rule, then <a href="./octo-lite.spec.html#roles-no-prompt">no prompt</a>, then <a href="./octo-lite.spec.html#roles-search">search</a>, then <a href="./disk.spec.html#share-link">packages</a> for an agent that installs them in a worktree of its lane.
+<p data-anchor="roles-every-role" id="roles-every-role">octo-lite's every-role part is one instruction file of its own holding the rules every octo-lite agent follows whatever its role: <a href="./octo-lite.spec.html#roles-one-source">one source</a> as its first rule, then the <a href="./octo-lite.spec.html#gates-list">two human gates</a>, then <a href="./octo-lite.spec.html#roles-no-prompt">no prompt</a>, then <a href="./octo-lite.spec.html#roles-search">search</a>, then <a href="./disk.spec.html#share-link">packages</a> for an agent that installs them in a worktree of its lane.
 <code>herdr-spawn</code> hands it to every agent it starts, resumes, or reloads, under any role or none, beside the operating model and by the same hand-over, so it reaches every role from one file and no contract carries a copy.
 It is octo-lite's own, so a box given no operating model, or another project's, still gives it to every agent.
 A merged change to it reaches running agents as a change to a role contract does (<a href="./octo-lite.spec.html#roles-contract-change">contract change</a>), the fleet operator's reload included.
@@ -274,8 +274,8 @@ A shell sender, <code>herdr-wake</code> and the sends <code>herdr-await</code> m
 Every Claude role contract that sends a report, the lane owner's and the fleet operator's as well as each worker's, states this rule where it reports: natively first, <code>herdr-say</code> only as its fallback, never as a choice between the two.
 It also states there the one step from the target's pane id to that address, since a pane id is no address Claude's messaging reaches, so a send to it fails as unreachable and falls back to a typed message.</p>
 <p data-anchor="transport-native-work-tbd" id="transport-native-work-tbd" data-spec-tbd>Should the fleet operator send lanes their work, and your answers it relays, by Claude's own messaging instead of typing them into the lane's prompt?
-Typing is what lets the operator wait on the lane's reply, and lets a lane take a relayed answer, such as an acceptance, as yours; a Claude message to a lane that restarts before reading it is lost unseen.
-The reports that reached you instead of the operator are fixed by the one reset alone, so the recommendation is to keep typing.
+Typing is what lets the operator wait on the lane's reply, and makes your answer read in the lane's conversation as yours, not as the operator's; a Claude message to a lane that restarts before reading it is lost unseen.
+The reports that reached you instead of the operator came from the operator running outside its pane, which the one reset ends, so the recommendation is to keep typing.
 <button type="button" data-spec-choice="Keep typing work and relayed answers">Keep typing work and relayed answers (recommended)</button>
 <button type="button" data-spec-choice="Send work and relayed answers by Claude messaging">Send work and relayed answers by Claude messaging</button>
 </p>

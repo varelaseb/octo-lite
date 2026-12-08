@@ -50,7 +50,7 @@ Answer one research question for a human who decides, such as the current best p
 
 - Write outside the report folder, change product code or data, or write to production.
 - Show a customer's name or personal data, or any part of the X token.
-- Decide for the human: a decision is a question on the summary, your pick first.
+- Decide for the human: a decision is a question on the summary, your pick first, a shaping ask (spec `#gates-list`).
 
 ## Stop and escalate
 

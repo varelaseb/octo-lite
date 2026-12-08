@@ -4,7 +4,11 @@ Spec: spec/domains/install.spec.html#install-hooks; criteria
 #acceptance-hooks-register, -codex-trust, -check, -undo, and project rules
 #acceptance-install-again and #acceptance-check-lines for Claude's StopFailure
 entry (herdr-transport.spec.html#transport-stall-report). The other tool's
-entries are shaped as this box's moshi-hook entries are."""
+entries are shaped as this box's moshi-hook entries are.
+
+It gives Claude Code's auto mode octo-lite's allow rules in the same settings,
+beside Claude's built-in rules and the operator's: #install-auto-mode, criteria
+#acceptance-auto-mode-register, -update, -check, -undo."""
 
 from __future__ import annotations
 
@@ -58,9 +62,22 @@ EVENTS = {".claude/settings.json": ["PostToolUse", "PostToolUseFailure", "StopFa
           ".codex/hooks.json": ["PreToolUse", "PostToolUse"]}
 # Tool events run the hook on shell commands; StopFailure on every API error.
 MATCHERS = {"PreToolUse": "Bash", "PostToolUse": "Bash", "PostToolUseFailure": "Bash", "StopFailure": None}
+# An operator's own auto mode settings: one allow rule, no "$defaults".
+OPERATOR_RULE = "Deploys: running scripts/deploy against the staging host is allowed."
+AUTO_MODE = {"environment": ["Trusted repo: github.com/op/app"], "allow": [OPERATOR_RULE]}
+# The rules' six steps, receipt, merge, merged branches, tracker archive, own
+# process, X token, and the octo-lite spec anchors requiring them
+# (install.spec.html#install-auto-mode); the own process one has none.
+STEPS = 6
+ANCHORS = ("#acceptance-receipt", "#gates-merge-check", "#gates-fix", "#roles-merged-branch",
+           "#roles-tracker-archive", "#roles-research-x")
 
 
-class InstallHooksTests(unittest.TestCase):
+def octo_lite_rules(allow: list) -> list:
+    return [r for r in allow if r.startswith("octo-lite: ")]
+
+
+class InstallCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -84,8 +101,13 @@ class InstallHooksTests(unittest.TestCase):
             self.assertEqual([], problems(result), result.stderr)
         return result
 
+
+class InstallHooksTests(InstallCase):
     def without_ours(self, path: Path) -> dict:
+        """The settings at PATH but octo-lite's hook entries and Claude's
+        auto mode, which AutoModeTests cover."""
         data = json.loads(path.read_text())
+        data.pop("autoMode", None)
         for event in list(data["hooks"]):
             data["hooks"][event] = [g for g in data["hooks"][event]
                                     if g["hooks"] != [{"type": "command", "command": self.hook}]]
@@ -118,10 +140,15 @@ class InstallHooksTests(unittest.TestCase):
         self.install()
         self.assertFalse(self.config.exists(), "no trust written for the operator")
 
+    def without_hooks(self) -> None:
+        """Claude's settings as installed, but with the operator's hooks alone."""
+        data = {**json.loads(self.claude.read_text()), "hooks": CLAUDE_SETTINGS["hooks"]}
+        self.claude.write_text(json.dumps(data, indent=2))
+
     def test_check_fails_naming_settings_that_lack_the_hook(self) -> None:
         self.install()
         self.assertEqual([], problems(self.install("--check")))
-        self.claude.write_text(json.dumps(CLAUDE_SETTINGS, indent=2))
+        self.without_hooks()
         result = self.install("--check", ok=False)
         self.assertEqual([f"missing command-time hook (PostToolUse, PostToolUseFailure, StopFailure):"
                           f" {self.claude}; fix: {install_command(INSTALLER, self.prefix)}"], problems(result))
@@ -143,7 +170,7 @@ class InstallHooksTests(unittest.TestCase):
 
     def test_check_names_every_settings_file_that_lacks_the_hook(self) -> None:
         self.install()
-        self.claude.write_text(json.dumps(CLAUDE_SETTINGS, indent=2))
+        self.without_hooks()
         self.codex.write_text(json.dumps(CODEX_HOOKS, indent=2))
         result = self.install("--check", ok=False)
         self.assertEqual([[str(self.claude)], [str(self.codex)]],
@@ -153,7 +180,9 @@ class InstallHooksTests(unittest.TestCase):
     def test_undo_removes_only_octo_lites_hook(self) -> None:
         self.install()
         self.install("--undo")
-        self.assertEqual(CLAUDE_SETTINGS, json.loads(self.claude.read_text()))
+        # Claude's built-in rules, put in by install, stay (#acceptance-auto-mode-undo).
+        self.assertEqual({**CLAUDE_SETTINGS, "autoMode": {"allow": ["$defaults"]}},
+                         json.loads(self.claude.read_text()))
         self.assertEqual(CODEX_HOOKS, json.loads(self.codex.read_text()))
 
     def test_unreadable_settings_are_left_untouched_and_reported(self) -> None:
@@ -193,6 +222,73 @@ class InstallHooksTests(unittest.TestCase):
         self.assertTrue(self.claude.is_symlink())
         self.assertIn(self.hook, real.read_text())
         self.assertEqual(0o600, real.stat().st_mode & 0o777)
+
+
+class AutoModeTests(InstallCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.claude.write_text(json.dumps({**CLAUDE_SETTINGS, "autoMode": AUTO_MODE}, indent=2))
+
+    def auto_mode(self) -> dict:
+        return json.loads(self.claude.read_text())["autoMode"]
+
+    def set_allow(self, allow: list) -> None:
+        data = json.loads(self.claude.read_text())
+        data["autoMode"]["allow"] = allow
+        self.claude.write_text(json.dumps(data, indent=2))
+
+    def test_register_beside_builtin_and_operator_rules(self) -> None:
+        # acceptance-auto-mode-register, acceptance-install-again
+        self.install()
+        auto = self.auto_mode()
+        ours = octo_lite_rules(auto["allow"])
+        self.assertEqual(["$defaults", OPERATOR_RULE], [r for r in auto["allow"] if r not in ours])
+        self.assertEqual(STEPS, len(ours), ours)
+        for anchor in ANCHORS:
+            self.assertTrue(any(anchor in r for r in ours), anchor)
+        self.assertEqual(AUTO_MODE["environment"], auto["environment"], "no other entry touched")
+        self.assertNotIn("autoMode", json.loads(self.codex.read_text()), "Codex has no auto mode")
+        before = self.claude.read_text()
+        self.install()
+        self.assertEqual(before, self.claude.read_text(), "set once")
+
+    def test_after_pull_replaces_a_reworded_rule(self) -> None:
+        # acceptance-auto-mode-update: the rule an earlier commit wrote, reworded since.
+        self.install()
+        current = self.auto_mode()["allow"]
+        old = "octo-lite: Own processes: an agent killing its own process is allowed."
+        self.set_allow([old if r == octo_lite_rules(current)[0] else r for r in current])
+        self.install("--after-pull")
+        self.assertEqual(current, self.auto_mode()["allow"])
+
+    def test_check_names_the_settings_lacking_a_rule(self) -> None:
+        # acceptance-auto-mode-check, acceptance-check-lines
+        self.install()
+        current = self.auto_mode()["allow"]
+        fix = install_command(INSTALLER, self.prefix)
+        for lacking in ("$defaults", octo_lite_rules(current)[-1]):
+            with self.subTest(lacking=lacking[:30]):
+                self.set_allow([r for r in current if r != lacking])
+                lines = problems(self.install("--check", ok=False))
+                self.assertEqual(1, len(lines), lines)
+                self.assertTrue(lines[0].startswith("missing auto mode allow rules ("), lines)
+                self.assertTrue(lines[0].endswith(f"): {self.claude}; fix: {fix}"), lines)
+        self.install()
+        self.assertEqual([], problems(self.install("--check")))
+
+    def test_undo_removes_only_octo_lites_rules(self) -> None:
+        # acceptance-auto-mode-undo, disk acceptance-disk-own-only-rule
+        self.set_allow(["$defaults", OPERATOR_RULE])
+        self.install()
+        self.install("--undo")
+        self.assertEqual({**AUTO_MODE, "allow": ["$defaults", OPERATOR_RULE]}, self.auto_mode())
+
+    def test_an_allow_list_not_a_list_is_left_untouched_and_reported(self) -> None:
+        self.set_allow(OPERATOR_RULE)
+        before = self.claude.read_text()
+        result = self.install()
+        self.assertEqual(before, self.claude.read_text())
+        self.assertIn(str(self.claude), result.stderr)
 
 
 if __name__ == "__main__":

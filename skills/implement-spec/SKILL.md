@@ -10,7 +10,8 @@ Be extremely concise. Sacrifice grammar for the sake of concision.
 No em-dashes or en-dashes. Ever.
 
 The owner dispatches; it never edits repo files itself. Deliver the complete
-spec or ticket on one branch and leave one PR ready for human review. Workers
+spec or ticket on one branch and one PR, to its merge ask, or to its merge
+when it needs none (spec `#gates-fix`). Workers
 load their `agents/*.md` role contracts and use octo-lite skills as guidance.
 Workers are the whole mechanism: no role resolver, loop workflow, journal, or
 exact-role gate sits on top of them.
@@ -41,8 +42,7 @@ A processed human **spec acceptance** (page action **Accept spec**, formerly
 called Finish review) permits implementation dispatch under the reviewed
 canonical spec. Follow `spec-chat/skill/review-spec/SKILL.md` under
 `## Remote hosting lifecycle` for review resource lifetime. It does not accept
-the implementation PR, approve a merge, promote to preproduction, or approve
-live traffic.
+the implementation PR or approve its merge (spec `#gates-list`).
 
 The tickets are a task graph, not ordered steps. The ready frontier contains
 every incomplete ticket whose blockers are complete. Keep Linear titles,
@@ -206,11 +206,11 @@ unresolved risk or explicit required check, not because a handoff occurred.
 
 ## Review and finish
 
-Path, every lane (spec `#delivery-path`): build only after spec acceptance (its receipt, spec `#acceptance-receipt`, or a single ticket's accepted commit, `#delivery-single-ticket`); then start each check as soon as the input it checks is ready, never waiting on a step it does not read (steps 1 and 2 below). Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would alter waits for that change alone. Before the merge ask: code review clear and its notes ended by the finish rule (spec `#delivery-finish`); the target's required validation passed; any evidence the target's AGENTS.md requires before a merge ask (for example a QA evidence bundle for changes a person can observe); every failed QA criterion triaged by annotateanything's owner triage rule (`docs/specs/jev-capture.spec.html#qa-rules-owner-triage`), a failure carried from an older head first recaptured at the merge ask's head, then ended by the finish rule; then one merge ask that carries the review result, the PR body's Changelog line, that evidence, and its QA call, and goes out with its gate line (`agents/orchestrator.md`, spec `#handoff-kind-gate`), in that contract's merge-ask template: plain summary lines, then the PR link, then the PR body's See it lines of a change a user can see (spec `#delivery-see-it`), every detail in the PR body (spec `#delivery-merge-ask`). A merge ask covers its whole issue (spec `#delivery-finish`): in-scope work that cannot be done before merge is named, with why, to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`) as a [report](../herdr-comms/SKILL.md#send-a-report), asking whether to cut it, in place of the merge ask. A merge ask never goes out ahead of a step it needs.
+Path, every lane (spec `#delivery-path`): build only after spec acceptance (its receipt, spec `#acceptance-receipt`, or a single ticket's accepted commit, `#delivery-single-ticket`); then start each check as soon as the input it checks is ready, never waiting on a step it does not read (steps 1 and 2 below). Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would alter waits for that change alone. Before the merge ask: code review clear and its notes ended by the finish rule (spec `#delivery-finish`); the target's required validation passed; any evidence the target's AGENTS.md requires before a merge ask (for example a QA evidence bundle for changes a person can observe); every failed QA criterion triaged by annotateanything's [owner triage rule](https://github.com/varelaseb/annotateanything/blob/main/docs/specs/jev-capture.spec.html#qa-rules-owner-triage), then ended by the finish rule; then, only for a PR that waits on the human's QA approval (spec `#gates-list`), one merge ask that carries the review result, the PR body's Changelog line, that evidence, and its QA call, and goes out with its gate line (`agents/orchestrator.md`, spec `#handoff-kind-gate`), in that contract's merge-ask template: plain summary lines, then the link to its QA bundle, then the PR body's See it lines of a change a user can see (spec `#delivery-see-it`), every detail in the PR body (spec `#delivery-merge-ask`). A fix PR, or one whose QA the target's QA rules skip, gets no merge ask: it merges once review is clear and required checks pass (spec `#gates-fix`, step 3). A merge ask covers its whole issue (spec `#delivery-finish`): in-scope work that cannot be done before merge is named, with why, to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`) as a [report](../herdr-comms/SKILL.md#send-a-report), asking whether to cut it, a shaping ask (spec `#gates-list`), in place of the merge ask. A merge ask never goes out ahead of a step it needs.
 
 As soon as a capture or recapture of the PR publishes its bundle, run `qa down <owner>/<repo>#<n>` before your next step (spec `#delivery-qa-down`); only a recapture brings an environment back, and it goes down again once that recapture publishes its bundle.
 
-The merge ask lists, in its PR body, each failed criterion as judged at the merge ask's head, never as carried, with the bundle row's `evidence_state`, its `decision_source` and judged head, its triage, its cause or reason, and its outcome, the end the finish rule gives it; one the rule files is also listed under `## Review notes`, tagged with its category and its consequence as a review note is, so the lane closer files it with its Health label. A failure whose `evidence_state` is `complete` is listed as a code fault unless a specific capture cause is named, such as a wrong fixture, a wrong page reached, or the criterion's shape (annotateanything's owner triage rule, `docs/specs/jev-capture.spec.html#qa-rules-owner-triage`).
+The merge ask lists, in its PR body, each failed criterion with the bundle row's `evidence_state`, its `decision_source` and judged head, its triage, by annotateanything's [owner triage rule](https://github.com/varelaseb/annotateanything/blob/main/docs/specs/jev-capture.spec.html#qa-rules-owner-triage), its cause or reason, and its outcome, the end the finish rule gives it (spec `#delivery-qa-triage`); one the rule files is also listed under `## Review notes`, tagged with its category and its consequence as a review note is, so the lane closer files it with its Health label.
 
 1. Once every ticket is integrated, have the integrator merge main into the
    lane branch, the lane's one main merge: the head that leaves is the
@@ -233,10 +233,12 @@ The merge ask lists, in its PR body, each failed criterion as judged at the merg
    own, goes into one fix batch: one fix branch and worktree, one implementer
    through `herdr-comms` briefed with the accepted spec, the current diff, the
    findings, not the history, and its round, one Herdr integrator, one push.
-   Blockers allow at most 2 fix rounds, counted over the whole PR, so neither
-   a main merge nor the merge ask restarts the count (spec `#delivery-review`):
-   the first a fix batch, the second a fresh step-back pass toward the
-   simplest design that meets the spec, not another patch. With no blocker,
+   Blockers send the PR back for fix rounds until review finds none, with no
+   cap, counted over the whole PR, so neither a main merge nor the merge ask
+   restarts the count (spec `#delivery-review`): the first a fix batch, the
+   second a fresh step-back pass toward the simplest design that meets the
+   spec, not another patch, each later one a fix batch, its implementer's
+   brief naming its round. With no blocker,
    the notes marked `Fix in this PR` still go in one last batch, which is no
    fix round (spec `#health-notes`). A batch's head, or a later main merge's,
    is a candidate too: a fresh reviewer reviews only its fix delta or conflict
@@ -246,10 +248,10 @@ The merge ask lists, in its PR body, each failed criterion as judged at the merg
    target's QA rules decide; never re-review
    unchanged code. A commit that only renames or renumbers, such as a
    migration renumbered after main moved, gets the required checks and no
-   review. Blockers the review after round
-   2 still finds go, in place of a third round, to the operator pane (`pane`
-   in `$(octo-lite-state)/operator.toml`) as a [report](../herdr-comms/SKILL.md#send-a-report), each blocker named,
-   asking how to go on. In-scope work the verdict names as not doable before
+   review. Only a blocker whose only fix changes the behavior or scope the
+   accepted spec states stops the rounds: it goes back to shaping, the spec's
+   review link naming that change (spec `#gates-list`); no other blocker goes
+   to the human. In-scope work the verdict names as not doable before
    merge gets no fix round: it goes to the ask before it is cut, as the path
    above says. List every other note, tagged as the reviewer
    gave it, in the PR body under `## Review notes`; they are
@@ -260,8 +262,11 @@ The merge ask lists, in its PR body, each failed criterion as judged at the merg
    independent tasks continue.
 3. Mark the PR ready for review only when the final review is clear, every
    required validation succeeds, and any required evidence (QA bundle) is
-   published. Ready means the merge ask is out; draft means work is still in
-   progress. Otherwise keep it draft and report the blocker. Keep the spec
+   published. Ready means the merge ask is out, or, for a fix PR or one whose
+   QA the target's QA rules skip, that you merge it now, pinned to its head,
+   by the [merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync)
+   with no receipt, then report the merge (spec `#gates-fix`); draft means
+   work is still in progress. Otherwise keep it draft and report the blocker. Keep the spec
    issue open until human review or repository automation closes it.
 4. Close each consumed worker with
    `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
@@ -279,17 +284,17 @@ remaining blocker.
 
 ## Human acceptance callback
 
-Acceptance follows the worklane. If the human explicitly accepts and instructs
-this owning worklane to merge the named PR, treat a merge instruction as
-acceptance of that exact head unless the human says otherwise. Load
-`octo-lite-github`, verify required checks and exact head, record acceptance,
-merge that head at once by its pinned chain
-([Merge](../octo-lite-github/SKILL.md#merge-and-linear-sync)), never merging main
-first, and verify post-merge Linear sync; a repo with a merge queue takes the
-merge as a queue entry. Only when the merge or queue refuses the head, for a
-conflict (main goes in) or a failure on the combined build (a fix batch),
-does the head change, and that new head goes back to the human for a fresh go.
-A human statement that this worklane owns the action is sufficient.
+A PR that waits on the human's QA approval (spec `#gates-list`) merges on its
+delivered-work receipt, never on a message's words (spec `#acceptance-receipt`):
+for an Accept and merge hand-off on its QA evidence you record it; a go the
+fleet operator relays it records and names to you (spec `#gates-chat-acceptance`).
+Load `octo-lite-github` and merge that head at once by its
+[merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync), never merging
+main first, and verify post-merge Linear sync; a repo with a merge queue takes
+the merge as a queue entry. When the merge or queue refuses the head, for a
+conflict (main goes in) or a failure on the combined build (a fix batch), the
+head that leaves merges under the same go, with no fresh ask (spec
+`#gates-merge-check`).
 Failed required checks still block merge until fixed or durably waived through
 a repository-approved path.
 
