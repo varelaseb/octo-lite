@@ -703,7 +703,7 @@ Every finding on one head, the review's blockers and its notes to fix in this PR
 With no blocker, the notes to fix in this PR still go in one last batch, which is no fix round, so nothing wrong in the change ships (<a href="#delivery-finish">finish rule</a>).
 The batch's head is a candidate too: a fresh reviewer reviews only its delta, starting on the batch's commit as its implementer reports it, beside its integration, while the full suite runs again, and the capture as the target's QA rules decide.
 A commit that only renames or renumbers, such as a migration renumbered after main moved, gets the required checks and no review.
-A one-shot run, such as the full suite, a QA capture, a recording, or a production-size proof, never runs on a head before a candidate, and the merge ask names the runs on its own head.
+A one-shot run the lane starts, such as the full suite on the box, a QA capture, a recording, or a production-size proof, never runs on a head before a candidate, whatever the target's CI runs on each push, and the merge ask names the runs on its own head.
 A shaping round goes the same way: the prototype worker sends the owner its commit before it records the round's video, so the owner's merge and run of the prototype overlap the recording.
 Overlap never skips a gate, lowers a bar, or counts a check on a head it did not run on: a check whose input a change still in flight would alter waits for that change alone.
 The <code>implement-spec</code> skill states this path in its Review and finish, and the implementer contract the prototype worker's early commit.</p>
