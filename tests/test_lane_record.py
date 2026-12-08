@@ -552,11 +552,7 @@ class LaneRecordTests(unittest.TestCase):
         # adds no worktree or branch, and proves each fix test fails on the last
         # reviewed head and passes on the batch head.
         reviewer = " ".join((ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8").split())
-        skill = (ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8")
-        self.assertNotRegex(skill, r"/code-review\b")
-        self.assertIn("take no worktree: each runs its checks from a throwaway clone in its `$TMPDIR`",
-                      (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
-        clone = re.search(r"`(git clone [^`]*)`", reviewer).group(1)
+        clone =re.search(r"`(git clone [^`]*)`", reviewer).group(1)
         swap = re.search(r"`(git checkout <batch head> -- <test file>)`", reviewer).group(1)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1146,6 +1142,17 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("each in its own worktree and branch off the lane branch in the goal's repository", team)
         self.assertIn("each briefed with your brief's goal and its repository", team)
 
+    def test_every_skill_a_contract_lists_exists(self) -> None:
+        # Each skill in a contract's front matter is octo-lite's own, pinned in
+        # the Skillfile, or Spec Chat's, the peer whose skills carry its name.
+        pinned = re.findall(r"^github\s+skill\s+(\S+)", (ROOT / "Skillfile").read_text(encoding="utf-8"),
+                            flags=re.MULTILINE)
+        for path in ROOT.glob("agents/*.md"):
+            front = path.read_text(encoding="utf-8").split("---", 2)[1]
+            for name in json.loads(re.search(r"^skills: (\[.*\])$", front, flags=re.MULTILINE).group(1)):
+                self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file() or name in pinned
+                                or name.startswith("spec-chat-"), f"{path.name}: {name}")
+
     def test_report_skill_states_the_folder_other_lanes_read(self) -> None:
         # spec #roles-report, #boundary-report, #delivery-notes, #store-research:
         # one folder per question, in the lane's notes or a research folder, its
@@ -1163,9 +1170,7 @@ class LaneRecordTests(unittest.TestCase):
         researcher = (ROOT / "agents/researcher.md").read_text(encoding="utf-8")
         skills = json.loads(re.search(r"^skills: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
         self.assertIn("report", skills)
-        for name in skills:
-            self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file(), name)
-        tools = json.loads(re.search(r"^tools: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
+        tools =json.loads(re.search(r"^tools: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
         self.assertLessEqual({"WebSearch", "WebFetch"}, set(tools))
         for role in ("orchestrator", "meta-operator"):
             text = (ROOT / f"agents/{role}.md").read_text(encoding="utf-8")

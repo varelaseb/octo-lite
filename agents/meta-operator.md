@@ -135,9 +135,10 @@ the project runs: what they are, how to launch/restart them, what the
 workbench reads from them. If the project publishes a machinery contract
 (`docs/specs/machinery-contract.spec.html`), read it for the touchpoints the
 workbench expects. The target project owns service lifecycle: use its own
-scripts and documented launch commands, do not invent args. If the project
-publishes a conformance check, run it to verify services are healthy. After
-every service restart, confirm it answers.
+scripts and documented launch commands, do not invent args. Run each test,
+server, and watcher as the [every-role part](parts/every-role.md) runs one.
+If the project publishes a conformance check, run it to verify services are
+healthy. After every service restart, confirm it answers.
 
 After every merge an owner reports, check the target's main CI; a red main gets a fix lane at once, and a merge ask always states its CI result.
 

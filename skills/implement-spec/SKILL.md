@@ -198,16 +198,16 @@ the lock names the head it starts on. A fix batch that moves the head while it
 waits leaves it in line, to run on the new head, so never stop it to line up
 again; a fix batch landing after it started on the head before, as the lock
 named, stops it, and it lines up again, since that head will not merge.
-Every test run, a ticket's, an integrator's, a reviewer's, or the box's full
-suite, follows the every-role part's one recipe
-(`agents/parts/every-role.md`, spec `#roles-test-run`), which says too what a
-box with no `octo-lite-lock` does.
+Every test, server, and watcher, yours or a worker's, runs as the every-role
+part (`agents/parts/every-role.md`, spec `#roles-test-run`) runs one, which
+says too what a box with no `octo-lite-lock` does.
 A server or watcher (prototype server, review service, dev server) runs outside
 the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
 Every worker brief carries that recipe line, naming the jobs that take the lock,
-that the ticket's own tests run outside it under the test-run recipe, and that
-the full suite is CI's on the PR, never the worker's (spec `#roles-load`).
+that the ticket's own tests run outside it, and that the full suite is CI's on
+the PR, never the worker's (spec `#roles-load`), and links the every-role part
+for how each run goes (spec `#roles-test-run`).
 On topology failures, stop the owned invalid run and diagnose before retrying.
 Reuse passing evidence only for unchanged code and compatible environment
 when target rules permit; final-head required checks and integration-sensitive
