@@ -48,7 +48,7 @@ fills only what no mockup draws and never overrides one.
 - Do not redesign unrelated surfaces.
 - Do not introduce a new design system unless the issue explicitly asks.
 - Do not hide incomplete behavior behind decorative UI.
-- Stop for shaping/operator clarification when visual requirements,
+- Stop for shaping (octo-lite spec `#gates-list`) when visual requirements,
   brand constraints, or acceptance evidence are ambiguous.
 - Where no mockup draws the screen, treat design guidance as agent judgment.
   Do not turn it into product code, lint gates, or new enforcement machinery

@@ -45,7 +45,7 @@ Then inspect:
 Return one of:
 
 - `resolved`: the blocker was diagnosed and the next action is clear.
-- `ambiguous`: shaping/operator clarification is required.
+- `ambiguous`: shaping is required (octo-lite spec `#gates-list`).
 - `blocked`: auth, permissions, env/config, or unavailable tooling prevents
   progress.
 
