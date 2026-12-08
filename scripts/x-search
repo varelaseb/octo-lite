@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # x-search '<query>': one X API v2 recent search with the box's X token, up to
-# 100 posts with their dates and authors (octo-lite.spec.html#roles-research-x).
+# 100 posts, each whole in its text, with their dates and authors
+# (octo-lite.spec.html#roles-research-x).
 # It reads the token from the X credential file itself before each search, so
 # no command an agent runs names that file or holds the token, and a new token
 # works at the next search. It is the file's one reader, the installer's check
@@ -23,10 +24,12 @@ token="$(sed -n "/^X_BEARER_TOKEN=/{s///;s/^\([\"']\)\(.*\)\1\$/\2/;p;}" "$file"
 [[ -n "$token" ]] || { echo "x-search: no X token in $file" >&2; exit 1; }
 out="$(curl -s --max-time 10 -w '\n%{http_code}' -H @- --get https://api.x.com/2/tweets/search/recent \
   --data-urlencode "query=$1" --data-urlencode max_results=100 \
-  --data-urlencode tweet.fields=created_at,author_id --data-urlencode expansions=author_id \
+  --data-urlencode tweet.fields=created_at,author_id,note_tweet --data-urlencode expansions=author_id \
   --data-urlencode user.fields=username,name <<<"Authorization: Bearer $token")" || true
 status="${out##*$'\n'}" status="${status#000}" # curl's 000: no answer
 body="${out%$'\n'*}" answer=""
+# X cuts a post over 280 characters in its text, whole only in its note_tweet
+[[ "$status" != 2?? ]] || body="$(jq -c '.data[]? |= (.text = (.note_tweet.text // .text) | del(.note_tweet))' <<<"$body")"
 [[ -z "$body" ]] || printf '%s\n' "$body"
 [[ "$body" =~ \"(title|detail)\":\ ?\"([^\"]*)\" ]] && answer=" ${BASH_REMATCH[2]}"
 case "$status" in
