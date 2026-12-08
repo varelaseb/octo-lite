@@ -44,10 +44,11 @@
 # when its tab was closed, an owner (the lane's name) in a new lane space, a
 # worker in the caller's space (spec/domains/herdr-transport.spec.html
 # #transport-resume). Once the message is delivered, the agent resumed gets its
-# goal back (#transport-wake-parked). A resume that fails exits 1 naming it,
-# never 69, since a sender sends again what did not exit 0. Every re-send does
-# the same, so a target parked during a wait is resumed. A log line that is not
-# one JSON object is skipped, its log and line number named on stderr.
+# goal back (#transport-wake-parked); a goal send that fails is named on
+# stderr, the exit still the message's 0. A resume that fails exits 1 naming
+# it, never 69, since a sender sends again what did not exit 0. Every re-send
+# does the same, so a target parked during a wait is resumed. A log line that
+# is not one JSON object is skipped, its log and line number named on stderr.
 # `herdr-say --parked TARGET` prints that line, or exits 1 when there is none.
 set -euo pipefail
 
@@ -186,4 +187,5 @@ done
 [[ -z "$resumed" ]] ||
   goal="$(latest "$("$here/herdr-claude-session" "$name" | jq -r '.transcript // empty')" goal_status |
     jq -r 'select(.attachment.failed | not) | .attachment.condition')"
-[[ -z "$goal" ]] || "$0" "$name" "/goal $goal"
+[[ -z "$goal" ]] || "$0" "$name" "/goal $goal" ||
+  echo "herdr-say: $target: message delivered; its goal send to $name failed" >&2
