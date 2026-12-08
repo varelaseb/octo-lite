@@ -274,12 +274,6 @@ Work one agent sets another to, a brief, a resume, a repair, or a human's answer
 A shell sender, <code>herdr-wake</code> and the sends <code>herdr-await</code> makes included, and a Codex or pi agent send only by <code>herdr-say</code>, since only a Claude turn sends natively; every Claude role contract allows that send.
 Every Claude role contract that sends a report, the lane owner's and the fleet operator's as well as each worker's, states this rule where it reports: natively first, <code>herdr-say</code> only as its fallback, never as a choice between the two.
 It also states there the one step from the target's pane id to that address, since a pane id is no address Claude's messaging reaches, so a send to it fails as unreachable and falls back to a typed message.</p>
-<p data-anchor="transport-native-work-tbd" id="transport-native-work-tbd" data-spec-tbd>Should the fleet operator send lanes their work, and your answers it relays, by Claude's own messaging instead of typing them into the lane's prompt?
-Typing is what lets the operator wait on the lane's reply, and makes your answer read in the lane's conversation as yours, not as the operator's; a Claude message to a lane that restarts before reading it is lost unseen.
-The reports that reached you instead of the operator came from the operator running outside its pane, which the one reset ends, so the recommendation is to keep typing.
-<button type="button" data-spec-choice="Keep typing work and relayed answers">Keep typing work and relayed answers (recommended)</button>
-<button type="button" data-spec-choice="Send work and relayed answers by Claude messaging">Send work and relayed answers by Claude messaging</button>
-</p>
 <p data-anchor="transport-no-move" id="transport-no-move">A lane pane never moves to another space: Herdr rewrites a moved pane's pane and tab ids, which breaks the lane record, review rows, and teardown.</p>
 <p data-anchor="transport-await" id="transport-await"><code>herdr-await</code> is the one wait on a lane agent; roles never run Herdr's own agent wait themselves.
 Given a message, it first sends that message to the agent with <code>herdr-say</code>, and a send that does not exit 0 ends the wait at once.
