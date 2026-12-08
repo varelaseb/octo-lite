@@ -116,7 +116,12 @@ Do not create extra workflow labels unless the operator explicitly asks.
 Acceptance receipt: human "<words>" (<date>) accepts and merges PR #<pr> at <accepted sha>. Recorded by <agent name>.
 ```
 
-- Merge check (spec `#gates-merge-check`): the PR head is the accepted
+- Merge check (spec `#gates-merge-check`): a receipt naming a decision relayed
+  by Aside has a signature that checks,
+  `gh pr view <pr> --json comments -q '[.comments[].body | select(startswith("Acceptance receipt:") and contains("Relayed by Aside"))] | last' | octo-lite-decision-check --pr <pr>`
+  exiting zero, the commit it prints the accepted commit; on non-zero merge
+  nothing and send the operator its reason (aside spec `#aside-signed-check`,
+  `#aside-signed-fail`); the PR head is the accepted
   commit, or adds to it only main merges, commits that only rename or
   renumber, and fix batches whose review is clear; required checks pass on that
   head; every receipt the merge needs, an addendum receipt included, is on the
