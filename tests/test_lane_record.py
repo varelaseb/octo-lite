@@ -1033,6 +1033,48 @@ class LaneRecordTests(unittest.TestCase):
         for path, text in {**callers, "herdr-comms": recipe}.items():
             self.assertNotIn("--notice", text, path)
 
+    def test_every_goal_ends_with_the_one_wait_clause(self) -> None:
+        # spec/domains/herdr-transport.spec.html#roles-goal-wait,
+        # #acceptance-goal-wait-(lane, human, pause, rule), #acceptance-goal-own-worker:
+        # herdr-comms' spawn order states the clause once, self-contained, since
+        # Claude's goal check reads only the condition and the conversation; each
+        # spawner that sends a /goal links it.
+        spawn = (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8")
+        spawn = spawn.split("\n## Spawn an agent\n", 1)[1].split("\n## ", 1)[0]
+        clause = spawn.split("Every `/goal` ends with this wait clause", 1)[1].split("```\n", 2)[1].strip()
+        for part in ("names whom it waits on and for what", "the human on an ask it sent", "the operator",
+                     "another lane", "for a worker its owner or a teammate", "never at a stop while a worker of its own works"):
+            self.assertIn(part, clause)
+        for path in ("agents/meta-operator.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md",
+                     "agents/scientist.md", "skills/herdr-comms/SKILL.md"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertEqual(text.count("whom it waits on"), int(path == "skills/herdr-comms/SKILL.md"), path)
+        self.assertIn("lane torn down<wait clause>\", `<wait clause>` the spawn order's, verbatim", OPERATOR.read_text(encoding="utf-8"))
+        self.assertIn("then the [wait clause](../skills/herdr-comms/SKILL.md#spawn-an-agent) every `/goal` ends with",
+                      (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
+        self.assertIn("brief, then `/goal` ending with the wait clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)",
+                      " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split()))
+
+    def test_steward_notices_an_idle_team(self) -> None:
+        # spec #self-improvement-idle, #acceptance-self-improvement-idle-(no-gain,
+        # recover, blocked, running): one wait per scientist for the team's life,
+        # re-waited --since at each stop; an idle team stops, waits on the human,
+        # or gets one fixed message naming no hypothesis; idle again with no log
+        # line is blocked, reported with the spend.
+        raw = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        steward = raw.split("\n- Steward (spec `#self-improvement-steward`", 1)[1].split("\n- ", 1)[0]
+        idle = steward.split("\n  - Idle (spec `#self-improvement-idle`)", 1)[1].split("\n  - ", 1)[0]
+        for phrase in ("keep one wait on each scientist for the team's life",
+                       "`herdr-await --since <seq> <name>`, as on a worker still at its task",
+                       "none working or still at its task, such as on its own command, is an idle team",
+                       "A round ended with no keep: Stop.",
+                       "asked and unanswered: wait on the human",
+                       "`Team idle: take your next step from the log.` with `herdr-say`, naming no hypothesis or experiment",
+                       "report the team blocked to the operator, with the spend"):
+            self.assertIn(phrase, idle)
+        scientist = (ROOT / "agents/scientist.md").read_text(encoding="utf-8")
+        self.assertIn("on the steward's message that the team is idle, read the log and take your next step from it", scientist)
+
     def test_steward_owns_a_self_improvement_lane_and_directs_no_research(self) -> None:
         # spec #self-improvement-steward, -team, -messages (steward and operator
         # rows), -spend, -cap, -stop, -finish, #acceptance-self-improvement-(owner,

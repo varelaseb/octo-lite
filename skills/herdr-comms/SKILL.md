@@ -43,6 +43,14 @@ none, gets its brief with `herdr-await` when you wait on it, else `herdr-say`.
 Nothing follows the runtime: with an inline prompt, `herdr agent start` times
 out waiting for readiness.
 
+Every `/goal` ends with this wait clause, verbatim, so a rightful wait meets it
+(`spec/domains/herdr-transport.spec.html#roles-goal-wait`): Claude's goal check
+reads only the condition and the conversation.
+
+```
+; or met at a stop whose last message names whom it waits on and for what: the human on an ask it sent, the operator, another lane, or for a worker its owner or a teammate; never at a stop while a worker of its own works
+```
+
 One tab, one pane, one agent, at an explicit worktree. Prints:
 
 ```
