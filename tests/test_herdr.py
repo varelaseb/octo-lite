@@ -2648,7 +2648,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertTrue(self.gone(p) and self.gone(bg), "a copy of the conversation still runs")
         self.assertEqual(calls.count("claude stop job-1"), 1)
         stop = calls.index("claude stop job-1")
-        home = self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .* --name ops-10"
+        home = self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .* --name ops-10 --settings \S+"
                               r" --agent meta-operator --resume s-bg --system-prompt-snapshot off")
         handover = self.at(calls, rf"agent prompt {pane} Reload for a reset: .*")
         fresh = max(i for i, c in enumerate(calls) if c.startswith(f"agent start ops-10 --kind claude --pane {pane} "))
