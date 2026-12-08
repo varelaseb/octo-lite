@@ -9,7 +9,17 @@
 # (disk.spec.html#scratch-folder): in ~/.ol, which only the user can write,
 # named by 12 hex characters of the sha256 of <key>/NAME, so a home of 15
 # characters leaves a program 30 of the 62 Chromium allows its TMPDIR.
+# --repo DIR prints the key of the repository whose clone holds DIR
+# (install.spec.html#install-operating-model), the one derivation of that key.
 set -euo pipefail
+if [[ "${1:-}" == --repo ]]; then
+  url="$(git -C "${2:?usage: octo-lite-state [--repo DIR]}" config --get remote.origin.url 2>/dev/null)" || exit 0
+  if [[ "$url" =~ ^git@[^:]+:(.+)$ || "$url" =~ ^https?://[^/]+/(.+)$ ]]; then
+    url="${BASH_REMATCH[1]%.git}" url="${url,,}"
+  fi
+  printf '%s\n' "$url"
+  exit
+fi
 key="${HERDR_SESSION:-default}"
 if [[ "${1:-}" == --scratch ]]; then
   hash="$(printf '%s/%s' "$key" "${2:?usage: octo-lite-state [--scratch NAME]}" | sha256sum)"

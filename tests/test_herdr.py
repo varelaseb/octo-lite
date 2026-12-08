@@ -428,20 +428,16 @@ class HerdrWrapperTest(unittest.TestCase):
         # The test runs in the default Herdr session, its ids its own.
         del self.env["HERDR_SESSION"]
 
-    def spawn(self, extra=(), **env):
-        return subprocess.run(
-            [str(SPAWN), "--workspace", "w1", "--name", "a1", "--label", "L",
-             "--cwd", str(self.cwd), "--role", "r", *extra, "--", "claude"],
-            capture_output=True, text=True, env={**self.env, **env},
-        )
+    def spawn(self, extra=(), cwd=None, **env):
+        return self.spawn_as("claude", extra, cwd, **env)
 
     def spawn_codex(self, extra=(), **env):
         return self.spawn_as("codex", extra, **env)
 
-    def spawn_as(self, runtime, extra=(), **env):
+    def spawn_as(self, runtime, extra=(), cwd=None, **env):
         return subprocess.run(
             [str(SPAWN), "--workspace", "w1", "--name", "a1", "--label", "L",
-             "--cwd", str(self.cwd), "--role", "r", *extra, "--", runtime],
+             "--cwd", str(cwd or self.cwd), "--role", "r", *extra, "--", runtime],
             capture_output=True, text=True, env={**self.env, **env},
         )
 
@@ -635,23 +631,26 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.claude_prompt(), part + "\n# Model\n")
 
     def test_the_operating_model_is_inherited_by_every_child(self):
-        # The tab gets the model path in its env, and a spawn from inside that
-        # tab defaults to it, so no caller has to remember the flag.
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model: a
+        # lane owner started with a model, in a folder no repository's model is
+        # recorded for, spawns a worker, which spawns a child. Each tab gets the
+        # model and the caller's home in its env, so no caller passes the flag.
         self.dialog.write_text("none\n")
         model = self.cwd / "AGENTS.md"
         model.write_text("# Model\n")
         r = self.spawn(extra=["--operating-model", str(model)])
         self.assertEqual(r.returncode, 0, r.stderr)
-        exported = f"--env OCTO_LITE_OPERATING_MODEL={model.resolve()}"
-        self.assertIn(exported, self.log.read_text())
-        self.log.unlink()
-        r = self.spawn(OCTO_LITE_OPERATING_MODEL=str(model.resolve()))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
-        self.assertIn(exported, self.log.read_text())
+        for spawned in ("worker", "child"):
+            with self.subTest(spawned=spawned):
+                inherited = {var: self.tab_env(var) for var in ("HOME", "OCTO_LITE_OPERATING_MODEL")}
+                self.assertEqual(inherited, {"HOME": self.env["HOME"], "OCTO_LITE_OPERATING_MODEL": str(model.resolve())})
+                self.log.unlink()
+                r = self.spawn(**inherited)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
 
     def box_with_onboarding(self):
-        # set_operating_model, the one writer of the box's model
+        # set_operating_model, the one writer of each repository's model
         # (install.spec.html#install-operating-model), is this clone's.
         state = Path(self.env["XDG_STATE_HOME"]) / "octo-lite"
         state.mkdir(parents=True)
@@ -661,58 +660,154 @@ class HerdrWrapperTest(unittest.TestCase):
                               '[consent]\npush = true\n')
         return onboarding
 
-    def test_a_spawn_given_no_model_starts_with_the_boxs(self):
+    def clone(self, name, origin):
+        # A clone of the repository at origin, its key derived from the origin
+        # as configured (install.spec.html#install-operating-model).
+        path = Path(self.tmp.name) / name
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        subprocess.run(["git", "-C", str(path), "config", "remote.origin.url", origin], check=True)
+        return path
+
+    def model_in(self, folder, text, name="AGENTS.md"):
+        model = folder / name
+        model.write_text(text)
+        return model.resolve()
+
+    def test_a_spawn_given_no_model_starts_with_its_repositorys(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-box:
-        # a lane was once started with a model; an owner whose session started
-        # without one spawns a worker.
+        # a lane in a repository was once started with a model; an owner there
+        # whose session started without one spawns a worker. Every clone of
+        # the repository shares its entry, SSH or HTTPS, in any case.
         self.dialog.write_text("none\n")
         onboarding = self.box_with_onboarding()
-        model = self.cwd / "AGENTS.md"
-        model.write_text("# Model\n")
-        r = self.spawn(extra=["--operating-model", str(model)])
+        lane = self.clone("lane", "git@github.com:Owner/Repo.git")
+        model = self.model_in(lane, "# Model\n")
+        r = self.spawn(extra=["--operating-model", str(model)], cwd=lane)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.log.unlink()
-        r = self.spawn()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
-        # Not exported: each descendant reads the box at its own spawn.
-        self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
-        self.assertEqual(tomllib.loads(onboarding.read_text())["consent"], {"push": True})
+        for owner in (lane, self.clone("other-clone", "https://github.com/owner/repo")):
+            self.log.unlink()
+            r = self.spawn(cwd=owner)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+            self.assertEqual(self.tab_env("OCTO_LITE_OPERATING_MODEL"), str(model))
+        state = tomllib.loads(onboarding.read_text())
+        self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
+        self.assertNotIn("operating_model", state)
+        self.assertEqual(state["consent"], {"push": True})
 
-    def test_a_box_model_since_deleted_counts_as_none(self):
-        # A lane worktree's model, kept as the box's, is deleted at teardown:
-        # every later spawn given none starts without one, and none fails.
+    def test_a_recorded_model_since_deleted_counts_as_none(self):
+        # roles-operating-model: a lane worktree's model, kept as its
+        # repository's, is deleted at teardown: every later spawn there given
+        # none starts without one, names it, and none fails.
         self.dialog.write_text("none\n")
         self.box_with_onboarding()
-        model = self.cwd / "AGENTS.md"
-        model.write_text("# Model\n")
-        self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 0)
+        lane = self.clone("lane", "git@github.com:owner/repo.git")
+        model = self.model_in(lane, "# Model\n")
+        self.assertEqual(self.spawn(extra=["--operating-model", str(model)], cwd=lane).returncode, 0)
         model.unlink()
-        for spawn in (self.spawn, self.spawn_codex):
+        for runtime in ("claude", "codex"):
             self.log.unlink()
-            r = spawn()
+            r = self.spawn_as(runtime, cwd=lane)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn(str(model.resolve()), r.stderr)
-            if spawn == self.spawn:
+            self.assertIn(str(model), r.stderr)
+            if runtime == "claude":
                 self.assertEqual(self.claude_prompt(), PART.read_text())
             self.assertNotIn("# Model", "".join(self.start_argv()))
             self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
-        self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 66,
+        self.assertEqual(self.spawn(extra=["--operating-model", str(model)], cwd=lane).returncode, 66,
                          "a given model that is missing still stops the spawn")
 
-    def test_a_given_model_wins_over_the_boxs_and_becomes_it(self):
-        # spec/domains/herdr-transport.spec.html#roles-operating-model
+    def test_a_given_model_wins_over_its_repositorys_and_becomes_it(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model: an
+        # inherited model never stands in for the repository's own, nor is kept.
         self.dialog.write_text("none\n")
-        self.box_with_onboarding()
-        old, new = self.cwd / "old.md", self.cwd / "new.md"
-        old.write_text("# Old\n")
-        new.write_text("# New\n")
-        self.assertEqual(self.spawn().returncode, 0)
-        self.assertEqual(self.claude_prompt(), PART.read_text(), "a box never given one")
-        for given, model in ((old, old), (new, new), (None, new)):
-            r = self.spawn(OCTO_LITE_OPERATING_MODEL=str(given)) if given else self.spawn()
+        onboarding = self.box_with_onboarding()
+        lane = self.clone("lane", "git@github.com:owner/repo.git")
+        old, new, inherited = lane / "old.md", lane / "new.md", self.cwd / "inherited.md"
+        for model in (old, new, inherited):
+            model.write_text(f"# {model.stem}\n")
+        self.assertEqual(self.spawn(cwd=lane).returncode, 0)
+        self.assertEqual(self.claude_prompt(), PART.read_text(), "a repository never given one")
+        for given, env, model in ((old, None, old), (new, None, new), (None, None, new), (None, inherited, new)):
+            r = self.spawn(["--operating-model", str(given)] if given else [], cwd=lane,
+                           **({"OCTO_LITE_OPERATING_MODEL": str(inherited)} if env else {}))
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(self.claude_prompt(), PART.read_text() + "\n" + model.read_text())
+        self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"], {"owner/repo": str(new.resolve())})
+
+    def test_a_lane_started_in_another_repository_keeps_the_first_ones_model(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-repo
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        first, other = self.clone("first", "git@github.com:o/first.git"), self.clone("other", "git@github.com:o/other.git")
+        models = {first: self.model_in(first, "# First\n"), other: self.model_in(other, "# Other\n")}
+        for lane in (first, other):
+            r = self.spawn(["--operating-model", str(models[lane])], cwd=lane)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.spawn(cwd=first)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
+
+    def test_setting_one_repositorys_model_never_changes_anothers(self):
+        # Project rule spec/domains/herdr-transport.spec.html
+        # #acceptance-operating-model-repo-rule: each feature that records an
+        # operating model, the published setter and a spawn given one, records
+        # one for a repository; a lane owner in another spawns a worker given
+        # none. A feature added that records a model joins this list.
+        self.dialog.write_text("none\n")
+        onboarding = self.box_with_onboarding()
+        setter = tomllib.loads(onboarding.read_text())["set_operating_model"]
+        one, other = self.clone("one", "git@github.com:o/one.git"), self.clone("other", "https://github.com/o/other.git")
+        own = self.model_in(other, "# Other\n")
+        self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=other).returncode, 0)
+        records = {
+            "set_operating_model": lambda model: subprocess.run([*setter, str(model)], capture_output=True, text=True,
+                                                                env=self.env),
+            "herdr-spawn": lambda model: self.spawn(["--operating-model", str(model)], cwd=one),
+        }
+        for feature, record in records.items():
+            with self.subTest(feature=feature):
+                model = self.model_in(one, "# One\n", f"{feature}.md")
+                r = record(model)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                r = self.spawn(cwd=other)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Other\n")
+                self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"],
+                                 {"o/other": str(own), "o/one": str(model)})
+
+    def test_a_resumed_owner_starts_with_its_own_repositorys_model(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-resume:
+        # the operator's session started with one repository's model; a parked
+        # owner of a lane in another, started with that one's own, is sent a
+        # message.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        operators, lane = self.clone("operators", "git@github.com:o/ops.git"), self.clone("lane", "git@github.com:o/lane.git")
+        operator_model, own = self.model_in(operators, "# Operator's\n"), self.model_in(lane, "# Own\n")
+        for repo, model in ((operators, operator_model), (lane, own)):
+            self.assertEqual(self.spawn(["--operating-model", str(model)], cwd=repo).returncode, 0)
+        self.parked_line("ann45", pane="w9:p2", cwd=str(lane))
+        self.gone_file.write_text("w9:p2\nann45\n")
+        r = self.say("w9:p2", "what are you waiting on?", OCTO_LITE_OPERATING_MODEL=str(operator_model))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Own\n")
+
+    def test_a_lane_start_names_the_model_it_handed_its_owner(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-shown:
+        # a repository's lanes were once started with a model; a lane there is
+        # started with none.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        self.cwd = self.clone("lane", "git@github.com:o/lane.git")
+        model = self.model_in(self.cwd, "# Model\n")
+        self.assertEqual(self.start("--name", "ann44", "--operating-model", str(model)).returncode, 0)
+        r = self.start("--name", "ann45")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, rf"^workspace=w2 name=ann45 .* operating_model={re.escape(str(model))}\n$")
+        self.cwd = Path(self.tmp.name) / "worktree"
+        r = self.start("--name", "ann46")
+        self.assertRegex(r.stdout, r" operating_model=none\n$", "a folder of no repository, never given one")
 
     def test_a_box_without_an_onboarding_file_keeps_no_model(self):
         self.dialog.write_text("none\n")
