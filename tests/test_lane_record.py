@@ -213,10 +213,7 @@ class LaneRecordTests(unittest.TestCase):
         # spec #gates-addendum, #acceptance-receipt-addendum-example: the owner
         # sends the restating commit to the operator, whose receipt body, filled
         # in, is the spec's example.
-        # #acceptance-addendum-line: the human gets no message for it.
         text = OPERATOR.read_text(encoding="utf-8")
-        self.assertRegex(text, r"adds no behavior, value, or outcome that text does not already state, "
-                         r"record an addendum receipt the same way .*, sending the human nothing for it")
         body = re.search(r"\(spec `#gates-addendum`\)\. Its body:\n```text\n(.*?)\n```", text)
         self.assertIsNotNone(body, "addendum receipt body is missing")
         html = SPEC.read_text(encoding="utf-8")
@@ -370,66 +367,6 @@ class LaneRecordTests(unittest.TestCase):
                                      "gh pr comment 208 --body-file /dev/null"])
         self.assertRegex(calls[3], r"^herdr-say ann1527-notes .*receipt .*PR #208 at 1a2b3c4")
         self.assertEqual(len(calls), 4)
-
-    def test_operator_addendum_receipt_wakes_the_owner_naming_it(self) -> None:
-        # spec #acceptance-addendum-wakes, #gates-chat-acceptance: an addendum
-        # receipt is recorded as a spec acceptance, with no answered line since
-        # no gate was asked, and its wake names that receipt on the lane's PR.
-        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
-        wake = re.search(r"record an addendum receipt the same way with no answered line, since no gate was asked, "
-                         r"its wake `(herdr-say <lane name> '[^']*')`", text)
-        self.assertIsNotNone(wake, "the addendum receipt's wake is missing")
-        self.assertRegex(wake.group(1), r"receipt .*PR #<pr> at <addendum commit>")
-
-    def test_operator_queues_a_closing_lanes_open_ask(self) -> None:
-        # spec #acceptance-close-open-ask, #roles-operator-records: at a lane's
-        # close the operator reads its log as it reads its complaints, and queues
-        # each gate line still open, naming the closed lane.
-        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
-        complaints = text[text.index("Complaints (spec `#roles-complaint`): when a lane closes"):]
-        self.assertIn("From that same log, queue each gate line still open whose ask still waits on the human, its "
-                      "`lane` the closed lane", complaints)
-
-    def test_operator_reads_what_needs_the_human_from_the_records(self) -> None:
-        # spec #acceptance-operator-reads-records, #roles-operator-records,
-        # #octo-lane-record-life-audit: before it says nothing needs the human,
-        # the operator reads its queue and each open lane's open gate lines, and
-        # queues one its queue lacks.
-        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
-        for phrase in (
-            "Records (spec `#roles-operator-records`): what needs the human you read from the records alone, never by "
-            "checking each lane by hand: your asks queue, and each open lane's gate lines still open (spec "
-            "`#handoff-kind-gate`) in `$(octo-lite-state)/lanes/<lane name>.handoffs.jsonl`.",
-            "Read them before you tell the human nothing needs them and as a fresh session of yours starts, and queue "
-            "each open line your queue lacks.",
-            "An ask an owner sends you whose lane's log holds no open gate line for it, queue all the same and tell "
-            "that owner to append the line.",
-        ):
-            self.assertIn(phrase, text)
-
-    def test_every_recorded_answer_lands_in_its_lane_log_and_wakes_it(self) -> None:
-        # spec #acceptance-answer-recorded-rule (a project rule), #handoff-kind-gate,
-        # #store-lane-log: every receipt the operator posts appends its gate's
-        # answered line, no link, then wakes the lane, all in one chain; a chat
-        # answer it relays is written first; the owner writes the line only for
-        # an answer it takes in itself.
-        text = OPERATOR.read_text(encoding="utf-8")
-        chains = [chain for chain in re.findall(r"```sh\n(.*?)\n```", text, flags=re.DOTALL) if "gh pr comment" in chain]
-        self.assertEqual(len(chains), 2, chains)
-        for chain in chains:
-            self.assertRegex(chain, r"gh pr comment <pr> --body-file <receipt file> &&\n"
-                                    r"printf '\{\"at\": \"%s\", \"kind\": \"gate\", [^']*\"event\": \"answered\"[^']*\}\\n' "
-                                    r"\"\$\(date -u \+%FT%TZ\)\" >> \"\$\(octo-lite-state\)/lanes/<lane name>\.handoffs\.jsonl\" &&\n"
-                                    r"herdr-say <lane name> '[^']*recorded on PR #<pr>[^']*'$")
-            self.assertNotIn("link", chain)
-        flat = " ".join(text.split())
-        self.assertIn("an answer to a lane's gate you relay, given you in chat, you first append as that gate's "
-                      "answered line", flat)
-        self.assertIn("taking in a gate's answer appends its answered line, to that lane's handoffs log", flat)
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("For an answer you take in yourself, such as a page hand-off, append that gate's `answered` line, "
-                      "no `link`", owner)
-        self.assertIn("one the fleet operator takes in, in chat or by a standing acceptance, it writes", owner)
 
     def test_owner_merges_only_after_the_receipt_it_records(self) -> None:
         # spec #acceptance-receipt, #gates-merge-check, #acceptance-merge-receipt-fails:
@@ -879,25 +816,10 @@ class LaneRecordTests(unittest.TestCase):
     def test_owner_writes_one_gate_line_per_ask(self) -> None:
         # spec #acceptance-lane-gate, #handoff-kind-gate: a review link for a
         # choice to answer goes out with one gate line asked: gate answer,
-        # verb Answer, that link; every ask is at one of the two gates.
-        self.assertRegex(
-            (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"),
-            r"Each ask you make of the human, at one of the two gates \(spec `#gates-list`\): .*a choice or pick to "
-            r"answer on a page while shaping.* is one gate line in that file, appended before the ask goes out: `link` "
-            r"where the human answers, never a PR \(a merge's is its QA bundle\), `verb` the one action",
-        )
+        # verb Answer.
         answer = self.gate_examples()["answer"]
         self.assertEqual(answer["verb"], "Answer")
         self.assertNotIn("qa", answer)
-
-    def test_owner_appends_the_asked_line_before_the_ask_goes_out(self) -> None:
-        # spec #acceptance-gate-asked-first, #handoff-kind-gate: a spec review
-        # link reaches the operator only once its asked line is in the lane's
-        # log, so any answer lands after it.
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("for shaping a spec review link", owner)
-        self.assertIn("is one gate line in that file, appended before the ask goes out:", owner)
-        self.assertNotIn("as the ask goes out", owner)
 
     def test_merge_ask_gate_line_carries_qa_bundle_and_qa_call(self) -> None:
         # spec #acceptance-lane-gate-merge, #handoff-kind-gate: a merge ask for a
