@@ -148,8 +148,8 @@ RULES = {
     " or the fleet operator, recording the human's acceptance of a spec or of delivered work"
     " as a receipt comment on the lane's PR (`gh pr comment <pr> --body-file <receipt file>`,"
     " an addendum receipt included), quoting the human's own words or the standing acceptance"
-    " the box's operating model records, then running `review-host reviewed` for an accepted"
-    " spec, is allowed: the receipt records the human's decision, not the agent's"
+    " the agent's own operating model records, then running `review-host reviewed` for an"
+    " accepted spec, is allowed: the receipt records the human's decision, not the agent's"
     " (octo-lite spec #acceptance-receipt).",
     "merge": "octo-lite: Merge on a receipt or of a fix: a lane owner merging its lane's PR"
     " pinned to its head (`gh pr merge <pr> --merge --match-head-commit <sha>`, after"
