@@ -27,7 +27,7 @@
 # waits among them, and prints only one parked hand-off line. It closes
 # nothing: the pane stays at its shell prompt under its id, in its tab, with
 # the agent's scratch folder, and what the agent started apart from its
-# terminal, as the role contracts' server rule starts a server (setsid, so no
+# terminal, as the every-role part starts a server (setsid, so no
 # longer under the shell once its starter exits), runs on until the tab
 # closes. The role is the record's, else the one a worker's spawn name
 # <role>-<ticket> carries, a numbered one's (scientist1-ann-64) with its number
