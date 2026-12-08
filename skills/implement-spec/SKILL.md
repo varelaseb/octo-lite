@@ -198,10 +198,10 @@ the lock names the head it starts on. A fix batch that moves the head while it
 waits leaves it in line, to run on the new head, so never stop it to line up
 again; a fix batch landing after it started on the head before, as the lock
 named, stops it, and it lines up again, since that head will not merge.
-A box with no `octo-lite-lock` runs each heavy job at once, outside any lock;
-report it once as a box problem (`agents/orchestrator.md` Box problems).
 Every test run, a ticket's, an integrator's, a reviewer's, or the box's full
-suite, follows the every-role part's one recipe (spec `#roles-test-run`).
+suite, follows the every-role part's one recipe
+(`agents/parts/every-role.md`, spec `#roles-test-run`), which says too what a
+box with no `octo-lite-lock` does.
 A server or watcher (prototype server, review service, dev server) runs outside
 the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
