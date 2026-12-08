@@ -4,15 +4,25 @@ browser-job route (octo-lite.spec.html#gates-browser-job) on a box set up for
 Aside, linked at $XDG_STATE_HOME/octo-lite/browser-job by onboarding
 (install.spec.html#install-aside-route).
 
-  browser-job [--bound SECONDS] < message
+  browser-job [--bound SECONDS] [--answer ID] < message
 
 It starts one Aside task on the human's Mac through Aside's relay, Remote
 Control, with the message, prints `aside session <id>` on standard error once
 the task starts, and ends when the task does, printing Aside's answer, its
-report, on standard output. Each task names this box and how to answer it
-through its door, with the door key alone (IdentitiesOnly), so Aside remembers
-nothing of a box and never reaches it with another key; and asks Aside to end
-its answer with a verdict line, `Done` or `Not done: <why>`.
+report, on standard output. Each task opens with a header naming its sender, the
+Herdr agent whose pane runs the route, by its door name `<session>/<name>`, the
+form herdr-transport.spec.html#session-wake-owner gives an owner, its lane, the
+one whose record's owner is that pane, and this box; and how Aside answers it:
+the task's answer, a question included, and once the task has ended, the door
+naming it, with the door key alone (IdentitiesOnly), so Aside remembers nothing
+of a box or an agent and never reaches a box with another key. It asks Aside to
+end its answer with a verdict line: `Done`, `Question: <question>` for a fact
+only the sender has, or `Not done: <why>`.
+
+A question's report ends with the command that answers it: --answer ID sends
+the message as the sender's answer to the question that ended task ID, and
+continues that task with `aside session resume`, which Aside runs as an exec of
+that session; the route then ends as for a new task.
 
 The Mac and this box's door address are the [aside] table onboarding records in
 the onboarding file beside the route (install.spec.html#install-aside-sign-in).
@@ -23,13 +33,16 @@ dropped connection, it watches with `aside session inspect` until it ends.
 the message: past it, the route stops a task it started and reports that Aside
 could not be reached.
 
-Exit: 0 done; 1 not done, the report saying why, or Aside refusing the task,
-its error the report; 2 bad usage; 75 Aside not reached within the bound.
+Exit: 0 done; 1 not done, the report saying why, a question, the report saying
+how to answer it, or Aside refusing the task, its error the report; 2 bad
+usage; 75 Aside not reached within the bound.
 """
 import argparse
+import glob
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -54,29 +67,76 @@ def first_line(text):
     return next((line.strip() for line in text.splitlines() if line.strip()), "no answer")
 
 
-def prompt(message, box, door):
-    """The task: the message between the box it came from and how to answer it."""
+def sender():
+    """The Herdr agent whose pane runs the route: its door name,
+    `<session>/<Herdr name>`, and its lane, the one whose record's owner is
+    that pane; None for each it has not."""
+    pane = os.environ.get("HERDR_PANE_ID")
+    try:
+        agent = json.loads(subprocess.run(["herdr", "agent", "get", pane], capture_output=True, text=True,
+                                          stdin=subprocess.DEVNULL, timeout=10).stdout)["result"]["agent"]
+    except (TypeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired):  # TypeError: no pane
+        return None, None
+    lanes = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "octo-lite-state")],
+                           capture_output=True, text=True).stdout.strip()
+    lane = None
+    for record in sorted(glob.glob(f"{lanes}/lanes/*.toml")):
+        try:
+            if tomllib.load(open(record, "rb")).get("owner") == pane:
+                lane = os.path.basename(record).removesuffix(".toml")
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+    return f"{os.environ.get('HERDR_SESSION') or 'default'}/{agent.get('name') or pane}", lane
+
+
+def prompt(message, box, door, name, lane):
+    """The task: the message, its header naming who sent it from which box and
+    how Aside answers it, and how to reach the box and sign a decision."""
     door_ssh = f"ssh -i {KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new {door}"
-    return f"""From the box {box} ({door}), through octo-lite's Aside route, at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Your answer to this task goes back to the agent on the box that sent it.
+    who = (f"the Herdr agent {name}, " + (f"owner of the lane {lane}" if lane else "in no lane") if name
+           else "an agent outside Herdr, whose messages the box's fleet operator takes")
+    return f"""From the box {box} ({door}), through octo-lite's Aside route, at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.
+Sent by {who}.
+Answer it with this task's answer, a question included, and never send the human what is its to answer. Once this task has ended, send it anything through the box's door: run `{f"{door_ssh} {name}" if name else door_ssh}` with your message on its standard input; exit 0 means it landed, anything else says why not.
 
 {message}
 
 ---
-To send this box anything later, run `{door_ssh}` with no command and your message on its standard input: the box's door hands it to its fleet operator, and exit 0 means it landed, anything else says why not. Connect with that key alone, and ask the box to run no command.
+To send this box anything for no one agent, such as a go the human gives you himself, run `{door_ssh}` with your message on its standard input: the door hands it to the box's fleet operator. Connect with that key alone, and ask the box for no command but an agent's name.
 To relay a decision of the human's, his pick on an ask or a go he gives you himself, sign it: write its one decision line, `octo-lite decision: <owner/repo> PR #<n> at <full commit>: "<his words>" (<YYYY-MM-DD>)`, or with `spec <path> at <full commit>` in place of `PR #<n> at <full commit>`, to a file holding that line and one newline, run `ssh-keygen -Y sign -f {KEY} -n octo-lite-decision <file>`, and send the line, then the whole signature block from `<file>.sig`, each starting a line. Sign only the human's own pick or words, never a decision you infer.
-End your answer with a last line of its own: `Done` once what this task asks is done, else `Not done: <why>`."""
+{VERDICT}"""
 
 
-def done(answer):
-    """The verdict: the answer's last line, markdown and a full stop aside, is Done."""
+VERDICT = ("End your answer with a last line of its own: `Done` once what this task asks is done, `Question: <your"
+           " question>` when you need a fact only its sender has, whose answer goes on with this task, else"
+           " `Not done: <why>`.")
+
+
+def answered(message, name):
+    """The sender's answer to the question that ended its task, which it continues."""
+    return f"""{name or "Its sender"} answers your question, through octo-lite's Aside route:
+
+{message}
+
+---
+{VERDICT}"""
+
+
+def verdict(answer):
+    """The answer's last line, markdown and a full stop aside: done, question, or not done."""
     lines = [line for line in answer.splitlines() if line.strip()]
-    return bool(lines) and re.sub(r"[*_`.\s]", "", lines[-1]).lower() == "done"
+    last = re.sub(r"[*_`]", "", lines[-1]).strip() if lines else ""
+    if re.sub(r"[.\s]", "", last).lower() == "done":
+        return "done"
+    return "question" if re.match(r"question\s*:", last, re.I) else "not done"
 
 
 def main():
     parser = argparse.ArgumentParser(prog="browser-job", description="Send a job or a message to Aside.")
     parser.add_argument("--bound", type=float, default=12 * 3600, help="seconds to wait in all")
-    bound = parser.parse_args().bound
+    parser.add_argument("--answer", metavar="ID", help="answer the question that ended task ID, continuing it")
+    options = parser.parse_args()
+    bound = options.bound
     message = sys.stdin.read().strip()
     if not message:
         parser.error("no message on standard input; nothing sent")
@@ -93,6 +153,12 @@ def main():
             " fix: install-octo-lite --onboard", 1)
     box = socket.gethostname()
     unreached = lambda why: say(f"Aside could not be reached: {why} within the route's bound of {bound:g}s.", 75)
+    name, lane = sender()
+    if options.answer:
+        command, text = ["session", "resume", options.answer, "--host", host], answered(message, name)
+    else:
+        command = ["exec", "--host", host, "--title", f"{box}: {first_line(message)}"[:48]]
+        text = prompt(message, box, door, name, lane)
 
     def online():
         """True or False for the Mac; exits on a refusal or a Mac Aside no longer lists."""
@@ -105,24 +171,24 @@ def main():
         say(f"Aside lists no Mac {host}; fix: install-octo-lite --onboard", 1)
 
     def start():
-        """Start the task, printing its session once it starts; its id, or Aside's error."""
+        """Start the task, or continue it, printing its session once it starts;
+        its id, or Aside's error."""
         remaining = max(1, int(deadline - time.monotonic()))
-        run = subprocess.Popen(["aside", "exec", "--host", host, "--title", f"{box}: {first_line(message)}"[:48],
-                                "--timeout", f"{remaining}s"], stdin=subprocess.PIPE,
+        run = subprocess.Popen(["aside", *command, "--timeout", f"{remaining}s"], stdin=subprocess.PIPE,
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        run.stdin.write(prompt(message, box, door))
+        run.stdin.write(text)
         run.stdin.close()
         id, said = None, []
         for line in run.stderr:
             line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
-            started = re.search(r"created new session: (\S+)", line)
+            started = re.search(r"(?:created new|continuing existing) session: (\S+)", line)
             if started and not id:
                 id = started[1]
                 print(f"aside session {id}", file=sys.stderr, flush=True)
             elif line:
                 said.append(line)
         run.wait()
-        return id, " ".join(said) or f"aside exec exited {run.returncode}"
+        return id, " ".join(said) or f"aside {command[0]} exited {run.returncode}"
 
     while True:
         if online():
@@ -148,7 +214,13 @@ def main():
     answer = (task.get("answer") or "").strip()
     if task.get("error"):
         answer += f"\n\nAside's error: {task['error']}"
-    say(answer.strip() or f"Aside's task {id} ended {task['session'].get('status')} with no answer", 0 if done(answer) else 1)
+    answer = answer.strip() or f"Aside's task {id} ended {task['session'].get('status')} with no answer"
+    ended = verdict(answer)
+    if ended == "question":
+        answer += (f"\n\nTo answer Aside's question, write your answer to <answer file>, then run"
+                   f" `{shlex.quote(os.path.abspath(sys.argv[0]))} --answer {id} < <answer file>`:"
+                   " Aside goes on with this same task, and the route prints its report as for a job.")
+    say(answer, 0 if ended == "done" else 1)
 
 
 if __name__ == "__main__":

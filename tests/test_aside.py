@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import pty
+import re
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -27,7 +29,8 @@ DOOR = ROOT / "scripts/octo-lite-aside-door"
 CHECK = ROOT / "scripts/octo-lite-decision-check"
 # The human's own key, already in the box's authorized keys: kept byte for byte.
 HUMAN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGh1bWFuLW93bi1rZXktb24tdGhlLWJveC14eHh4eHg human@mac\n"
-ASIDE_VARIABLES = ("ASIDE_STUB", "ASIDE_EMAIL", "ASIDE_DOOR", "XDG_STATE_HOME", "HERDR_SESSION")
+ASIDE_VARIABLES = ("ASIDE_STUB", "ASIDE_EMAIL", "ASIDE_DOOR", "XDG_STATE_HOME", "HERDR_SESSION", "HERDR_PANE_ID",
+                   "HERDR_SOCKET_PATH")
 
 
 class StubCase(unittest.TestCase):
@@ -62,10 +65,32 @@ class RouteTest(StubCase):
         (state / "octo-lite/onboarding.toml").write_text(
             'status = "done"\n\n[aside]\nhost = "stub-mac"\ndoor = "agent@box.example"\n')
         self.env["XDG_STATE_HOME"] = str(state)
+        self.state = state / "octo-lite"
 
     def route(self, message: str, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([str(ROUTE), *args], input=message, capture_output=True, text=True,
                               env=self.env, timeout=60)
+
+    def in_herdr(self, pane: str, name: str, session: str | None = None) -> None:
+        """The route runs in Herdr pane PANE of SESSION, the default one when
+        None, whose agent Herdr names NAME."""
+        bin = self.tmp / "herdr-bin"
+        bin.mkdir(exist_ok=True)
+        agent = json.dumps({"result": {"agent": {"name": name, "pane_id": pane}}})
+        (bin / "herdr").write_text(f"""#!/bin/sh
+[ "$*" = "agent get {pane}" ] && [ "${{HERDR_SESSION:-default}}" = "{session or 'default'}" ] || exit 1
+echo '{agent}'
+""")
+        (bin / "herdr").chmod(0o755)
+        self.env.update(PATH=f"{bin}:{OFFLINE}", HERDR_PANE_ID=pane)
+        if session:
+            self.env["HERDR_SESSION"] = session
+
+    def lane(self, name: str, owner: str, session: str | None = None) -> None:
+        """A lane record in SESSION's state whose owner is the pane OWNER."""
+        lanes = self.state / (f"sessions/{session}/lanes" if session else "lanes")
+        lanes.mkdir(parents=True, exist_ok=True)
+        (lanes / f"{name}.toml").write_text(f'owner = "{owner}"\nissue = "ANN-9"\n')
 
     def test_a_step_aside_takes_prints_its_report_and_exits_zero(self) -> None:
         # #acceptance-aside-job; the route prints the session once the task starts
@@ -84,21 +109,79 @@ class RouteTest(StubCase):
                 r = self.route("Add the fixture staging-db on the vendor dashboard.")
                 self.assertEqual((r.returncode, r.stdout), (1, answer + "\n"))
 
-    def test_the_task_names_the_box_and_its_door_with_the_door_key_alone(self) -> None:
-        # #acceptance-aside-job-names-box, #aside-route-names: the door
+    def test_the_task_names_its_sender_its_lane_the_box_and_the_door_to_it(self) -> None:
+        # #acceptance-aside-job-names-box, #aside-route-names: a lane owner of
+        # a named Herdr session, named as the door takes it; the door
         # instruction offers the door key only (IdentitiesOnly), never the
         # human's own key, which reaches the box unrestricted
+        self.in_herdr("wL:p2", "ann9-label", session="second")
+        self.lane("ann9-label", "wL:p2", session="second")
+        self.lane("ann8-other", "wL:p5", session="second")
+        self.lane("ann7-default", "wL:p2")  # the default session's, whose ids repeat
         self.route("Add the fixture staging-db.")
         [task] = self.tasks()
         box = socket.gethostname()
-        self.assertTrue(task.startswith(f"From the box {box} (agent@box.example), through octo-lite's Aside route"))
-        self.assertIn("\n\nAdd the fixture staging-db.\n\n", task)
-        self.assertIn("`ssh -i ~/.ssh/octo-lite-door -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-                      " agent@box.example` with no command and your message on its standard input", task)
-        self.assertIn("ssh-keygen -Y sign -f ~/.ssh/octo-lite-door -n octo-lite-decision", task)
-        self.assertTrue(task.endswith("`Done` once what this task asks is done, else `Not done: <why>`."))
+        door = "ssh -i ~/.ssh/octo-lite-door -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new agent@box.example"
+        header, message, footer = task.split("\n\n", 2)
+        self.assertRegex(header.splitlines()[0], rf"^From the box {re.escape(box)} \(agent@box\.example\), through"
+                                                 r" octo-lite's Aside route, at \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$")
+        self.assertEqual(header.splitlines()[1:], [
+            "Sent by the Herdr agent second/ann9-label, owner of the lane ann9-label.",
+            "Answer it with this task's answer, a question included, and never send the human what is its to"
+            " answer. Once this task has ended, send it anything through the box's door: run"
+            f" `{door} second/ann9-label` with your message on its standard input; exit 0 means it landed,"
+            " anything else says why not."])
+        self.assertEqual(message, "Add the fixture staging-db.")
+        self.assertIn(f"run `{door}` with your message on its standard input: the door hands it to the box's"
+                      " fleet operator", footer)
+        self.assertIn("ssh-keygen -Y sign -f ~/.ssh/octo-lite-door -n octo-lite-decision", footer)
+        self.assertTrue(footer.endswith("`Question: <your question>` when you need a fact only its sender has,"
+                                        " whose answer goes on with this task, else `Not done: <why>`."))
         args = json.loads((self.stub / "tasks/1.args").read_text())
         self.assertEqual(args[:5], ["exec", "--host", "stub-mac", "--title", f"{box}: Add the fixture staging-db."[:48]])
+
+    def test_the_fleet_operator_has_no_lane_and_an_agent_outside_herdr_no_name(self) -> None:
+        # #aside-route-names: the default session's fleet operator owns no
+        # lane; an agent outside Herdr is answered through the door naming none
+        self.in_herdr("w1:p1", "ops-1")
+        self.lane("ann9-label", "w1:p2")
+        self.route("Add the fixture staging-db.")
+        del self.env["HERDR_PANE_ID"]
+        self.route("Add the fixture staging-db.")
+        operator, outside = [task.split("\n\n")[0].splitlines()[1:] for task in self.tasks()]
+        self.assertEqual(operator[0], "Sent by the Herdr agent default/ops-1, in no lane.")
+        self.assertIn("StrictHostKeyChecking=accept-new agent@box.example default/ops-1` with your message", operator[1])
+        self.assertEqual(outside[0], "Sent by an agent outside Herdr, whose messages the box's fleet operator takes.")
+        self.assertIn("StrictHostKeyChecking=accept-new agent@box.example` with your message", outside[1])
+
+    def test_a_question_prints_how_to_answer_and_the_answer_continues_its_task(self) -> None:
+        # #acceptance-aside-question, #acceptance-aside-continue,
+        # #aside-route-question: the report's own command answers it, and the
+        # task goes on in the same session until its verdict
+        self.in_herdr("wL:p2", "ann9-label")
+        self.stub_file("answer.1", "The vendor asks for a region.\n**Question:** which region is staging-db for?")
+        self.stub_file("answer.2", "Added staging-db in eu-west.\nDone")
+        r = self.route("Add the fixture staging-db on the vendor dashboard.")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        asked = "The vendor asks for a region.\n**Question:** which region is staging-db for?\n\n"
+        self.assertTrue(r.stdout.startswith(asked), r.stdout)
+        self.assertEqual(r.stdout[len(asked):],
+                         f"To answer Aside's question, write your answer to <answer file>, then run `{ROUTE}"
+                         " --answer ses_stub1 < <answer file>`: Aside goes on with this same task, and the route"
+                         " prints its report as for a job.\n")
+        command = shlex.split(re.search(r"run `(.+) < <answer file>`", r.stdout)[1])
+        r = subprocess.run(command, input="eu-west, the team's region.\n", capture_output=True, text=True,
+                           env=self.env, timeout=60)
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (0, "Added staging-db in eu-west.\nDone\n", "aside session ses_stub1\n"))
+        answer = self.tasks()[1]
+        self.assertTrue(answer.startswith("default/ann9-label answers your question, through octo-lite's Aside"
+                                          " route:\n\neu-west, the team's region.\n\n---\nEnd your answer"), answer)
+        args = json.loads((self.stub / "tasks/2.args").read_text())
+        self.assertEqual(args[:6], ["session", "resume", "ses_stub1", "--host", "stub-mac", "--timeout"])
+        # an answer to a task Aside does not have is Aside's refusal
+        r = self.route("eu-west.", "--answer", "ses_gone")
+        self.assertEqual((r.returncode, r.stdout), (1, "Error: Session ses_gone not found.\n"))
 
     def test_a_mac_asleep_holds_the_message_until_it_wakes(self) -> None:
         # #acceptance-aside-asleep, #aside-route-asleep: offline for three looks,
@@ -160,13 +243,19 @@ class DoorTest(unittest.TestCase):
         self.state = self.home / ".local/state/octo-lite"
         self.state.mkdir(parents=True)
         (self.state / "operator.toml").write_text('pane = "w1:p1"\n')
-        # herdr-say where Herdr links it, which sshd's search path lacks
+        # herdr-say where Herdr links it, which sshd's search path lacks; it
+        # finds each agent in self.agents, `<session>/<name or pane>` a line,
+        # and records `<session>/<target>`, then what it typed
         bin = self.home / ".local/bin"
         bin.mkdir(parents=True)
         self.said = self.home / "said"
+        self.agents = self.home / "agents"
+        self.agents.write_text("default/w1:p1\ndefault/ann9-label\nsecond/ann7-label\n")
         (bin / "herdr-say").write_text(f"""#!/bin/sh
 [ ! -e {self.home}/refuse ] || {{ cat {self.home}/refuse >&2; exit 1; }}
-printf '%s\\n' "$@" > {self.said}
+grep -qxF "${{HERDR_SESSION:-default}}/$1" {self.agents} || {{
+  echo '{{"error":{{"code":"agent_not_found","message":"agent target '"$1"' not found"}}}}' >&2; exit 1; }}
+printf '%s\\n' "${{HERDR_SESSION:-default}}/$1" "$2" > {self.said}
 """)
         (bin / "herdr-say").chmod(0o755)
         self.env = {"HOME": str(self.home), "USER": "agent", "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}
@@ -178,22 +267,56 @@ printf '%s\\n' "$@" > {self.said}
     def test_a_message_lands_with_the_fleet_operator_stamped_as_asides(self) -> None:
         # #acceptance-aside-door, #aside-door-message: herdr-say found in
         # ~/.local/bin, and the default session's operator reached
-        r = self.door("Merge PR #7 when it is green.\n", HERDR_SESSION="other")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout, "octo-lite door: landed with the fleet operator (w1:p1)\n")
-        pane, stamp, message = self.said.read_text().split("\n", 2)
-        self.assertEqual(pane, "w1:p1")
-        self.assertRegex(stamp, r"^From Aside, through this box's door \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\):$")
-        self.assertEqual(message, "Merge PR #7 when it is green.\n")
+        for asked in ({}, {"SSH_ORIGINAL_COMMAND": ""}):
+            with self.subTest(asked):
+                r = self.door("Merge PR #7 when it is green.\n", HERDR_SESSION="other", **asked)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout, "octo-lite door: landed with the fleet operator (w1:p1)\n")
+                pane, stamp, message = self.said.read_text().split("\n", 2)
+                self.assertEqual(pane, "default/w1:p1")
+                self.assertRegex(stamp, r"^From Aside, through this box's door \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\):$")
+                self.assertEqual(message, "Merge PR #7 when it is green.\n")
+
+    def test_a_message_naming_an_agent_lands_with_it_in_its_session(self) -> None:
+        # #acceptance-aside-door-agent, #aside-door-message: the name as a
+        # task's header gives it, `<session>/<name>`; a bare name is the
+        # default session's
+        for asked, session in (("second/ann7-label", "second"), ("default/ann9-label", "default"),
+                               ("ann9-label", "default")):
+            with self.subTest(asked):
+                r = self.door("Which region is staging-db for? eu-west, its last task said.\n",
+                              SSH_ORIGINAL_COMMAND=asked)
+                self.assertEqual((r.returncode, r.stdout), (0, f"octo-lite door: landed with {asked}\n"), r.stderr)
+                agent, stamp, message = self.said.read_text().split("\n", 2)
+                self.assertEqual(agent, f"{session}/{asked.split('/')[-1]}")
+                self.assertTrue(stamp.startswith("From Aside, through this box's door ("))
+                self.assertEqual(message, "Which region is staging-db for? eu-west, its last task said.\n")
+
+    def test_a_message_naming_an_agent_the_box_lacks_names_it_not_found(self) -> None:
+        # #acceptance-aside-door-unknown; an agent of another session is not
+        # this one's
+        for asked in ("default/ann99-gone", "default/ann7-label"):
+            with self.subTest(asked):
+                r = self.door("Done.\n", SSH_ORIGINAL_COMMAND=asked)
+                self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                 (1, "", f"octo-lite door: {asked} not found on this box; message not handed over\n"))
+        self.assertFalse(self.said.exists())
 
     def test_a_command_asked_for_runs_nothing_and_hands_nothing_over(self) -> None:
         # #acceptance-aside-door-only: the authorized keys run the door whatever
         # command a connection asks (InstallTest proves the line); the door
-        # runs none of it
+        # reads it as a name only, and runs none of it
         ran = self.home / "ran"
-        r = self.door("Merge PR #7.\n", SSH_ORIGINAL_COMMAND=f"touch {ran}; bash -i")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("octo-lite door: runs no command", r.stderr)
+        for command in (f"touch {ran}; bash -i", "bash -i", f"$(touch {ran})", f"ann9-label; touch {ran}",
+                        f"ann9-label\ntouch {ran}", "-x", "--parked ann9-label"):
+            with self.subTest(command):
+                r = self.door("Merge PR #7.\n", SSH_ORIGINAL_COMMAND=command)
+                self.assertEqual(r.returncode, 1)
+                self.assertTrue(r.stderr.startswith("octo-lite door: runs no command, so nothing ran"), r.stderr)
+        # a command that reads as a name is one: an agent the box lacks
+        r = self.door("Merge PR #7.\n", SSH_ORIGINAL_COMMAND="bash")
+        self.assertEqual((r.returncode, r.stderr), (1, "octo-lite door: bash not found on this box;"
+                                                       " message not handed over\n"))
         self.assertFalse(ran.exists())
         self.assertFalse(self.said.exists())
 
@@ -201,11 +324,15 @@ printf '%s\\n' "$@" > {self.said}
         # #acceptance-aside-door-down, #aside-door-fail
         r = self.door(" \n\n")
         self.assertEqual((r.returncode, r.stderr), (1, "octo-lite door: empty message; nothing handed over\n"))
-        (self.home / "refuse").write_text('{"error":{"code":"agent_not_found","message":"no agent w1:p1"}}\n')
+        self.agents.write_text("default/ann9-label\n")
+        r = self.door("Merge PR #7.\n")
+        self.assertEqual((r.returncode, r.stderr), (1, "octo-lite door: the fleet operator (w1:p1) not found on"
+                                                       " this box; message not handed over\n"))
+        (self.home / "refuse").write_text('{"error":{"code":"agent_blocked","message":"w1:p1 is blocked"}}\n')
         r = self.door("Merge PR #7.\n")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(r.stderr, 'octo-lite door: message not handed to the fleet operator (w1:p1):'
-                                   ' {"error":{"code":"agent_not_found","message":"no agent w1:p1"}}\n')
+                                   ' {"error":{"code":"agent_blocked","message":"w1:p1 is blocked"}}\n')
         (self.state / "operator.toml").unlink()
         r = self.door("Merge PR #7.\n")
         self.assertEqual(r.returncode, 1)

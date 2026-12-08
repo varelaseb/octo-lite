@@ -1,29 +1,42 @@
 #!/usr/bin/env bash
 # Aside's door into this box (spec/domains/aside.spec.html#aside-door): the one
 # command the box's authorized keys run for Aside's door key, whatever command a
-# connection asks for (install.spec.html#install-aside-door). It takes the
-# message on its standard input and hands it to the default Herdr session's
-# fleet operator by herdr-say, opening with a stamp naming Aside and the door,
-# and ends once the fleet operator has taken it in: exit 0, a line saying it
-# landed. A message it cannot hand over ends it non-zero, one line on standard
-# error saying why: a command asked for, which it never runs; an empty message;
-# no fleet operator; or herdr-say's own reason.
+# connection asks for (install.spec.html#install-aside-door). The command asked
+# for is the name of the agent the message is for, as an Aside task's header
+# gives it, `<session>/<Herdr name>` (the route's sender), or none for the
+# default session's fleet operator. It is read as a name only, never run: a
+# command no name matches hands nothing over. The door takes the message on its
+# standard input and hands it to that agent by herdr-say, in its Herdr session,
+# opening with a stamp naming Aside and the door, and ends once the agent has
+# taken it in: exit 0, a line saying it landed. A message it cannot hand over
+# ends it non-zero, one line on standard error saying why: a command that is no
+# name; an empty message; no fleet operator; an agent the box does not have; or
+# herdr-say's own reason.
 # sshd runs it with a bare environment: no HERDR_SESSION, so the default
-# session's state (octo-lite-state); a search path without ~/.local/bin, where
-# herdr-say and Herdr are linked, so it looks there last. It reads no file but
-# operator.toml and writes none.
+# session, whose state (octo-lite-state) names its fleet operator; a search
+# path without ~/.local/bin, where herdr-say and Herdr are linked, so it looks
+# there last. It reads no file but operator.toml and writes none.
 set -uo pipefail
 export PATH="$PATH:$HOME/.local/bin"
-unset HERDR_SESSION
+unset HERDR_SESSION HERDR_SOCKET_PATH
 fail() { echo "octo-lite door: $*" >&2; exit 1; }
-[[ -z "${SSH_ORIGINAL_COMMAND+set}" ]] ||
-  fail "runs no command, so nothing ran and nothing was handed over; connect with no command and the message on standard input"
+agent="${SSH_ORIGINAL_COMMAND:-}"
+[[ -z "$agent" || "$agent" =~ ^([A-Za-z0-9._-]+/)?[A-Za-z0-9_][A-Za-z0-9._:-]*$ ]] ||
+  fail "runs no command, so nothing ran and nothing was handed over; ask for an agent's name, as a task's header gives it, or for none, with the message on standard input"
 message="$(cat)"
 [[ -n "${message//[[:space:]]/}" ]] || fail "empty message; nothing handed over"
-state="$("$(dirname "$(readlink -f "$0")")/octo-lite-state")"
-operator="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml" 2>/dev/null)"
-[[ -n "$operator" ]] || fail "no fleet operator on this box ($state/operator.toml names none); message not handed over"
-said="$(herdr-say "$operator" "From Aside, through this box's door ($(date -u '+%Y-%m-%d %H:%M') UTC):
-$message" 2>&1 >/dev/null)" ||
-  fail "message not handed to the fleet operator ($operator): ${said//$'\n'/ }"
-echo "octo-lite door: landed with the fleet operator ($operator)"
+if [[ -n "$agent" ]]; then
+  [[ "$agent" != */* || "${agent%%/*}" == default ]] || export HERDR_SESSION="${agent%%/*}"
+  target="${agent#*/}" who="$agent"
+else
+  state="$("$(dirname "$(readlink -f "$0")")/octo-lite-state")"
+  target="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml" 2>/dev/null)" who="the fleet operator"
+  [[ -n "$target" ]] || fail "no fleet operator on this box ($state/operator.toml names none); message not handed over"
+  who+=" ($target)"
+fi
+said="$(herdr-say "$target" "From Aside, through this box's door ($(date -u '+%Y-%m-%d %H:%M') UTC):
+$message" 2>&1 >/dev/null)" || {
+  [[ "$said" != *'"agent_not_found"'* ]] || fail "$who not found on this box; message not handed over"
+  fail "message not handed to $who: ${said//$'\n'/ }"
+}
+echo "octo-lite door: landed with $who"

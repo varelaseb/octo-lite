@@ -227,9 +227,13 @@ A lane owner or the fleet operator sends Aside a job or a message with the job
 on the route's standard input. It prints `aside session <id>` on stderr once
 the task starts, and Aside's answer on stdout once it ends, exiting 0 when
 Aside's last line is `Done`, 1 when not, and 75 when Aside was not reached
-within its bound, 12 hours, a sleeping Mac included. Aside answers a box
-through its door, [`octo-lite-aside-door`](scripts/octo-lite-aside-door): the
-message on the connection's input, handed to the fleet operator stamped
+within its bound, 12 hours, a sleeping Mac included. Each task's header names
+its sender, `<Herdr session>/<agent name>`, its lane, and the box. A last line
+`Question: ...` ends the report with the route command, `--answer <id>`, that
+continues that task with the sender's answer. Aside answers a box through its
+door, [`octo-lite-aside-door`](scripts/octo-lite-aside-door): the agent's name
+as the connection's command, or none for the fleet operator, and the message
+on its input, handed to that agent stamped
 `From Aside, through this box's door (<UTC time>):`. Before acting on a
 decision Aside relayed, an agent checks its signature with
 [`octo-lite-decision-check`](scripts/octo-lite-decision-check)

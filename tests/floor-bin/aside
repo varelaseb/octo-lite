@@ -11,11 +11,15 @@ that, and where it records what it was asked:
   offline      N: the next N `host list` calls list every Mac offline, and an
                exec meanwhile is not sent
   answer       the answer every task ends with
+  answer.N     the answer the Nth prompt ends its task with, over answer
   broken       N: exec breaks off once its task starts, which then runs for N
                more inspects
   never-ends   present: a task never ends
-  tasks/N      exec N's prompt, from its standard input; tasks/N.args its arguments
+  tasks/N      the Nth prompt, from an exec's or a `session resume`'s standard
+               input; tasks/N.args its arguments
   stopped      each session `session stop` stopped, one a line
+`session resume <id>` runs as an exec of that session, as Aside's does; a
+session no exec started it refuses.
 """
 import json
 import os
@@ -75,31 +79,36 @@ if args[:2] == ["host", "list"]:
 
 session = lambda id: f"sessions/{id}.json"
 answer = read("answer", "Done")
-if args[:1] == ["exec"]:
+resume = args[:2] == ["session", "resume"]
+if args[:1] == ["exec"] or resume:
     if offline:
         fail(OFFLINE)
+    if resume and read(session(args[2])) is None:
+        fail(f"Error: Session {args[2]} not found.")
     prompt = sys.stdin.read()
     n = len([p for p in (stub / "tasks").glob("*") if p.suffix != ".args"]) + 1 if stub and (stub / "tasks").exists() else 1
     write(f"tasks/{n}", prompt)
     write(f"tasks/{n}.args", json.dumps(args))
-    id = f"ses_stub{n}"
-    print(f"created new session: {id}", file=sys.stderr, flush=True)
+    id = args[2] if resume else f"ses_stub{n}"
+    print(f"{'continuing existing' if resume else 'created new'} session: {id}", file=sys.stderr, flush=True)
+    answer = read(f"answer.{n}", answer)
     broken = int(read("broken", "0") or 0)
     if read("never-ends") is not None:
-        write(session(id), json.dumps({"status": "running", "left": -1}))
+        write(session(id), json.dumps({"status": "running", "left": -1, "answer": answer}))
         timeout = option("--timeout")
         time.sleep(float(timeout.rstrip("s")) if timeout else 0)
         fail(f"Error: Stopped waiting after {timeout}; session {id} keeps running.")
     if broken:
-        write(session(id), json.dumps({"status": "running", "left": broken}))
+        write(session(id), json.dumps({"status": "running", "left": broken, "answer": answer}))
         fail("Error: The connection to the remote host was lost.")
-    write(session(id), json.dumps({"status": "idle", "left": 0}))
+    write(session(id), json.dumps({"status": "idle", "left": 0, "answer": answer}))
     print(answer)
     sys.exit(0)
 
 if args[:2] == ["session", "inspect"]:
     id = args[-1]
     state = json.loads(read(session(id), json.dumps({"status": "idle", "left": 0})))
+    answer = state.get("answer", answer)
     if state["left"] > 0:
         state["left"] -= 1
         if not state["left"]:
