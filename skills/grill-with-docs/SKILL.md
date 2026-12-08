@@ -108,7 +108,7 @@ lazily under `spec/domains/<durable-area>.md` for Markdown repos or the matching
 `*.spec.html` path for spec-chat repos, then update the matching index.
 
 For a spec-chat repo, run the review loop as part of shaping: serve the HTML,
-any server you start for it as the every-role part
+running any server you start for it as the every-role part
 (`agents/parts/every-role.md`) runs one, let the operator annotate it, hand
 off the batch, drain the events, edit the canonical HTML in place, and reply
 on the anchored threads. Never regenerate a domain or ADR Markdown
