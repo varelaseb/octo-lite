@@ -19,7 +19,7 @@ set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 . "$here/herdr-claude-session" # freed PANE: once Herdr has freed an ended agent's pane
 
-argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model=""
+argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" minutes=10
 
 usage() {
   cat <<'EOF'
@@ -27,7 +27,7 @@ usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
     [--operating-model FILE] [--resume SESSION] -- claude|codex|pi
   herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
-  herdr-spawn --reload PANE LAST FIRST
+  herdr-spawn --reload [--now] PANE LAST FIRST
 
 Spawn bare, then send the brief, then any /goal, in the order herdr-comms
 SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
@@ -37,6 +37,8 @@ session (Claude only), with no role when its parked line names none.
 --reload, run by a Claude agent on its own pane as a turn's last step, returns
 at once; once the agent has gone quiet it sends LAST, then replaces the agent
 in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
+--now, for a reload a human asks for from any shell, waits only until the
+agent is idle with nothing typed.
 
 Prints: name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
 EOF
@@ -53,7 +55,9 @@ while (($#)); do
     --operating-model) model="${2:?}"; shift 2 ;;
     --resume) resume="${2:?}"; shift 2 ;;
     --pane) pane="${2:?}"; shift 2 ;;
-    --reload) (($# == 4)) || { usage >&2; exit 64; }; reload="$2" pane="$2" last="$3" first="$4"; set -- claude; break ;;
+    --reload)
+      shift; [[ "${1:-}" != --now ]] || { minutes=0; shift; }
+      (($# == 3)) || { usage >&2; exit 64; }; reload="$1" pane="$1" last="$2" first="$3"; set -- claude; break ;;
     --direct) shift ;;                 # accepted and ignored; kept for callers
     --) shift; break ;;
     *) echo "herdr-spawn: unknown option $1" >&2; exit 64 ;;
@@ -120,7 +124,26 @@ if [[ -n "$reload" ]]; then
   }
   # The session's latest transcript record of type $1, or nothing.
   latest() { grep -F "\"type\":\"$1\"" "$transcript" 2>/dev/null | tail -1 || :; }
-  quiet 10
+  # A conversation the pane's Claude sent to a background session, as one
+  # started before background sessions were off could, comes home first, so
+  # the hand-over comes from the conversation that ran: that session's record,
+  # of kind bg, holds the jobId the pane's record parked it under. Stopped, its
+  # conversation kept, it resumes in the pane once the pane's Claude has ended.
+  session="$("$here/herdr-claude-session" "$pane")"
+  job="$(jq -r '.parkedJobId // empty' <<<"$session")"
+  bg="$([[ -z "$job" ]] || jq -c --arg j "$job" 'select(.kind == "bg" and .jobId == $j)' \
+    "$HOME"/.claude/sessions/[0-9]*.json 2>/dev/null | head -1 || :)"
+  if [[ -n "$bg" ]]; then
+    claude stop "$job" >/dev/null
+    kill -TERM "$(jq -r .pid <<<"$session")"
+    sid="$(jq -r .sessionId <<<"$bg")"
+    transcript="$(printf '%s' "$HOME"/.claude/projects/*/"$sid".jsonl)"
+    role="$(latest agent-setting | jq -r '.agentSetting // empty')"
+    freed "$pane"
+    "$here/herdr-spawn" --pane "$pane" --name "$(jq -r .name <<<"$session")" ${role:+--role "$role"} \
+      --cwd "$cwd" --resume "$sid" -- claude >/dev/null
+  fi
+  quiet "$minutes"
   "$here/herdr-say" "$pane" "$last" >/dev/null
   quiet 0
   # It ends the agent at once, so nothing reaches it between the last quiet

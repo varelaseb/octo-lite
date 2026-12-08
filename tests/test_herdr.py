@@ -100,16 +100,18 @@ freed() {
 }
 # A Claude agent starting in pane $1, as Claude starts: its process in the pane
 # (FAKE_CLAUDES lists its pid, for the test to end), and its session record, of
-# the session it resumes, which gets its status once its prompt takes input.
+# the session it resumes, under the name it starts with, which gets its
+# status once its prompt takes input.
 # FAKE_CLAUDE_BOOT holds that off until that many reads of the agent, though
 # Herdr reports it idle; FAKE_CLAUDES.booting holds the reads left. It reads
 # its appended system prompt file once, at its start, into
 # FAKE_START_ARGV.prompt.
 claude_in() {
-  local pane="$1" sid="s-new" pid rec; shift
+  local pane="$1" sid="s-new" name="" pid rec; shift
   while (($#)); do
     case "$1" in
       --resume) sid="$2" ;;
+      --name) name="$2" ;;
       --append-system-prompt-file) cat "$2" >"$FAKE_START_ARGV.prompt" ;;
     esac
     shift
@@ -118,8 +120,8 @@ claude_in() {
   echo "$pid" >>"$FAKE_CLAUDES"
   mkdir -p "$HOME/.claude/sessions"; rec="$HOME/.claude/sessions/$pid.json"
   jq -nc --argjson pid "$pid" --arg sid "$sid" --arg start "$(cut -d' ' -f22 "/proc/$pid/stat")" \
-    --arg boot "${FAKE_CLAUDE_BOOT:-}" \
-    '{pid: $pid, sessionId: $sid, procStart: $start} + if $boot == "" then {status: "idle"} else {} end' >"$rec"
+    --arg boot "${FAKE_CLAUDE_BOOT:-}" --arg name "$name" \
+    '{pid: $pid, sessionId: $sid, procStart: $start, name: $name} + if $boot == "" then {status: "idle"} else {} end' >"$rec"
   [[ -z "${FAKE_CLAUDE_BOOT:-}" ]] || echo "$FAKE_CLAUDE_BOOT $rec" >"$FAKE_CLAUDES.booting"
 }
 # One read of a booting Claude: at its last, its record gets its status.
@@ -398,6 +400,15 @@ class HerdrWrapperTest(unittest.TestCase):
         self.codex_calls = d / "codex.log"
         stub = bindir / "codex"
         stub.write_text(f'#!/usr/bin/env bash\necho "$*" >>"{self.codex_calls}"\n')
+        stub.chmod(0o755)
+        # Nor a real claude: `claude stop JOB` logs and ends the stand-in
+        # whose session record holds that jobId, removing its record, as
+        # Claude stops a background session.
+        stub = bindir / "claude"
+        stub.write_text('#!/usr/bin/env bash\necho "claude $*" >>"$FAKE_LOG"\n[[ "$1" == stop ]] || exit 0\n'
+                        'for f in "$HOME"/.claude/sessions/*.json; do\n'
+                        '  [[ "$(jq -r .jobId "$f")" == "$2" ]] && kill "$(jq -r .pid "$f")" && rm "$f"\n'
+                        'done\nexit 0\n')
         stub.chmod(0o755)
         self.cwd = d / "worktree"
         self.cwd.mkdir()
@@ -2471,6 +2482,209 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("contract=appended-system-prompt", r.stdout)
         self.assertEqual(self.start_argv()[-2:], ["--append-system-prompt", str(contract)])
+
+    # --- operator reset (herdr-transport.spec.html#transport-operator-reset)
+
+    def transcript(self, sid, role="meta-operator", name="ops-10", goal="keep every lane advancing"):
+        # Session sid's transcript, compact as Claude writes it: its name, its
+        # role, a message at its cwd, and its goal, not yet met.
+        project = Path(self.env["HOME"]) / ".claude/projects/-home-admin-ops"
+        project.mkdir(parents=True, exist_ok=True)
+        path = project / f"{sid}.jsonl"
+        path.write_text("".join(json.dumps({**r, "sessionId": sid}, separators=(",", ":")) + "\n" for r in (
+            {"type": "agent-name", "agentName": name}, {"type": "agent-setting", "agentSetting": role},
+            {"type": "user", "isSidechain": False, "cwd": str(self.cwd), "message": {"content": "go"}},
+            {"type": "attachment", "attachment": {"type": "goal_status", "met": False, "condition": goal}})))
+        return path
+
+    def recorded(self, p, **fields):
+        # Stand-in p's session record, with fields added.
+        record = Path(self.env["HOME"]) / f".claude/sessions/{p.pid}.json"
+        record.write_text(json.dumps({**json.loads(record.read_text()), **fields}))
+
+    def live_operator(self):
+        # The fleet operator's Claude, ops-10, idle in the pane its session's
+        # operator.toml names, its stdin the pane's terminal and its record
+        # naming no role, as on the box: its transcript does. Herdr holds its
+        # name two reads once it has ended. Returns it, its pane and space,
+        # and the env the reset runs with.
+        space = f"w-{uuid.uuid4()}"
+        pane = f"{space}:p1"
+        self.operator(pane)
+        master, terminal = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, terminal)
+        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name="ops-10", stdin=terminal)
+        self.transcript("s-op")
+        agent = Path(self.tmp.name) / "agent.json"
+        agent.write_text(json.dumps({"result": {"agent": {
+            "pane_id": pane, "workspace_id": space, "agent_status": "done", "state_change_seq": 42}}}))
+        return p, pane, space, {"FAKE_AGENT_GET_FILE": str(agent), **self.herdr_of(p.pid, 2)}
+
+    def reset_env(self, tab, **env):
+        # A reset's env in a shell of the box, in tab: every sleep instant and
+        # logged, so ten quiet minutes pass at once. What it leaves running
+        # in tab ends with the test.
+        bindir = Path(self.tmp.name) / "sleepbin"
+        if not bindir.exists():
+            bindir.mkdir()
+            (bindir / "sleep").write_text(f'#!/bin/sh\necho "sleep $1" >>"{self.log}"\n')
+            (bindir / "sleep").chmod(0o755)
+        self.addCleanup(self.reap, tab)
+        return {**self.env, "PATH": f"{bindir}:{self.env['PATH']}", "HERDR_TAB_ID": tab, **env}
+
+    def reset(self, *args, **env):
+        # octo-lite-start --reload-operator args, run in a shell of the box;
+        # its result once the reload it leaves running has ended, and
+        # Herdr's calls.
+        tab = f"w-shell:t-{uuid.uuid4()}"
+        r = subprocess.run([str(ROOT / "scripts/octo-lite-start"), "--reload-operator", *args],
+                           capture_output=True, text=True, env=self.reset_env(tab, **env))
+        self.assertTrue(self.until(lambda: not self.tagged_pids(tab, "--reload")), "the reload never ended")
+        return r, self.calls().splitlines()
+
+    def at(self, calls, pattern):
+        # The index of the first call matching pattern.
+        return next(i for i, c in enumerate(calls) if re.fullmatch(pattern, c))
+
+    def test_reset_reloads_the_operator_in_its_pane_on_the_brief_messages_naming_a_reset(self):
+        # acceptance-operator-reset: run by a human in a shell, apart from the
+        # operator, with --now it waits no quiet minutes; the operator is
+        # asked for its brief, then started fresh in the same pane under its
+        # name, role, and goal, on a message naming the reset.
+        p, pane, space, env = self.live_operator()
+        r, calls = self.reset("--now", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, f"reload name=ops-10 pane={pane}\n")
+        self.assertTrue(self.gone(p), "the old operator was not ended")
+        brief = re.escape(f"{self.session_dir()}/operator.brief.md")
+        handover = self.at(calls, rf"agent prompt {pane} Reload for a reset: write {brief}, your brief, and answer"
+                                  r" the annoyance question \(Write surface\), then end your turn\. --wait .*")
+        start = self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .*")
+        self.assertEqual(self.claude_args(), ["--name", "ops-10", "--agent", "meta-operator"])
+        first = self.at(calls, rf"agent prompt {pane} Reloaded for a reset: read {brief} first\. --wait .*")
+        goal = self.at(calls, rf"agent prompt {pane} /goal keep every lane advancing --wait .*")
+        self.assertEqual(sorted([handover, start, first, goal]), [handover, start, first, goal])
+        self.assertNotIn("sleep 60", calls, "--now waited for quiet minutes")
+        self.assertFalse([c for c in calls if c.startswith(("tab ", "workspace "))], "it opened or closed a tab")
+
+    def test_reset_by_the_operator_itself_names_its_change_once_it_has_gone_quiet(self):
+        # roles-contract-change: without --now it waits the ten quiet minutes.
+        p, pane, space, env = self.live_operator()
+        r, calls = self.reset("the every-role part", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        handover = self.at(calls, rf"agent prompt {pane} Reload for the every-role part: write .*")
+        self.assertEqual(calls[:handover].count("sleep 60"), 10)
+        self.at(calls, rf"agent prompt {pane} Reloaded for the every-role part: read .*")
+
+    def test_reset_brings_home_a_conversation_sent_to_a_background_session(self):
+        # acceptance-operator-reset-background: the pane's Claude parked its
+        # conversation under job-1, a background session whose process carries
+        # another pane's id. The reset stops it, ends the pane's Claude, and
+        # resumes the conversation in the pane, so the hand-over and the goal
+        # carried come from it, and no copy of it runs elsewhere.
+        p, pane, space, env = self.live_operator()
+        self.recorded(p, kind="interactive", parkedJobId="job-1")
+        bg = self.claude(f"{space}:p9", f"{space}:t9", space, "s-bg", agent="meta-operator", name="ops-10")
+        self.recorded(bg, kind="bg", jobId="job-1")
+        self.transcript("s-bg", goal="the goal it kept in the background")
+        r, calls = self.reset("--now", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("ended", r.stdout, "the operator's own session was ended as a stray")
+        self.assertTrue(self.gone(p) and self.gone(bg), "a copy of the conversation still runs")
+        self.assertEqual(calls.count("claude stop job-1"), 1)
+        stop = calls.index("claude stop job-1")
+        home = self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .* --name ops-10"
+                              r" --agent meta-operator --resume s-bg --system-prompt-snapshot off")
+        handover = self.at(calls, rf"agent prompt {pane} Reload for a reset: .*")
+        fresh = max(i for i, c in enumerate(calls) if c.startswith(f"agent start ops-10 --kind claude --pane {pane} "))
+        self.assertEqual(self.claude_args(), ["--name", "ops-10", "--agent", "meta-operator"])
+        goal = self.at(calls, rf"agent prompt {pane} /goal the goal it kept in the background --wait .*")
+        self.assertEqual(sorted([stop, home, handover, fresh, goal]), [stop, home, handover, fresh, goal])
+
+    def exited_operator(self):
+        # A fleet operator whose Claude exited, its pane named in its
+        # session's operator.toml: its session, ops-10's, is older than an
+        # ended implementer's and than a running operator's of another Herdr
+        # session, neither of which it is.
+        space = f"w-{uuid.uuid4()}"
+        pane = f"{space}:p1"
+        self.operator(pane)
+        twin = self.claude(f"{space}:p2", f"{space}:t2", space, "s-twin", agent="meta-operator",
+                           HERDR_SESSION=f"test-{uuid.uuid4().hex}")
+        for n, (sid, role, name) in enumerate((("s-old", "meta-operator", "ops-10"),
+                                               ("s-impl", "implementer", "implementer-ann-1"),
+                                               ("s-twin", "meta-operator", "ops-twin"))):
+            os.utime(self.transcript(sid, role, name), (1_700_000_000 + n, 1_700_000_000 + n))
+        return pane, space, twin
+
+    def test_reset_of_an_exited_operator_starts_it_fresh_in_its_pane(self):
+        # acceptance-operator-reset-exited: no hand-over is left to ask for.
+        pane, space, twin = self.exited_operator()
+        self.panes.write_text(f"{pane}\n")
+        r, calls = self.reset()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"pane={pane} ", r.stdout)
+        self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .*")
+        self.assertEqual(self.claude_args(), ["--name", "ops-10", "--agent", "meta-operator"])
+        state = re.escape(str(self.session_dir()))
+        first = self.at(calls, rf"agent prompt {pane} Reloaded for a reset after your last session exited: read"
+                               rf" {state}/operator\.brief\.md first; it may be older than"
+                               rf" {state}/operator\.handoffs\.jsonl\. --wait .*")
+        self.assertLess(first, self.at(calls, rf"agent prompt {pane} /goal keep every lane advancing --wait .*"))
+        self.assertFalse([c for c in calls if c.startswith("tab ")], "it opened a tab")
+        self.assertIsNone(twin.poll(), "it ended another Herdr session's operator")
+
+    def test_reset_of_an_operator_whose_pane_is_gone_starts_it_in_a_new_tab_of_its_space(self):
+        # acceptance-operator-reset-new-pane: the fresh operator writes its
+        # new pane to operator.toml at launch, where every report reads it.
+        pane, space, _ = self.exited_operator()
+        r, calls = self.reset()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.at(calls, rf"tab create --workspace {space} --label ops-10 --cwd {re.escape(str(self.cwd))} .*")
+        self.assertIn("pane=w1:p1 ", r.stdout)
+        self.at(calls, r"agent prompt w1:p1 Reloaded for a reset after your last session exited: .*")
+
+    def test_reset_ends_every_other_operator_of_its_session_but_its_caller(self):
+        # acceptance-operator-reset-stray: one started by hand in another
+        # pane, its role in its transcript, and a background one, its role
+        # in its record, end, each named; the caller, a record left at a
+        # reused pid, another role, and another Herdr session's operator stay.
+        p, pane, space, env = self.live_operator()
+        claude = lambda n, sid, **kw: self.claude(f"{space}:p{n}", f"{space}:t{n}", space, sid, **kw)
+        stray = claude(3, "s-stray", agent=None, name="ops-11")
+        self.transcript("s-stray", name="ops-11")
+        bg = claude(9, "s-bg", agent="meta-operator", name="ops-12")
+        self.recorded(bg, kind="bg", jobId="job-9")
+        kept = [claude(5, "s-stale", agent="meta-operator", stale=True), claude(6, "s-impl"),
+                claude(7, "s-other", agent="meta-operator", HERDR_SESSION=f"test-{uuid.uuid4().hex}")]
+        d = Path(self.tmp.name)
+        go, out, rc = d / "go", d / "out", d / "rc"
+        caller = claude(4, "s-caller", agent="meta-operator", cmd=(
+            "bash", "-c", 'until [ -e "$GO" ]; do "$REAL_SLEEP" 0.05; done; "$0" --reload-operator --now >"$OUT";'
+            ' echo $? >"$RC"; exec "$REAL_SLEEP" 600', str(ROOT / "scripts/octo-lite-start")),
+            **{**self.reset_env(f"{space}:t4", **env), "GO": str(go), "OUT": str(out), "RC": str(rc),
+               "REAL_SLEEP": shutil.which("sleep")})
+        go.touch()
+        self.assertTrue(self.until(rc.exists), "the reset never returned")
+        self.assertTrue(self.until(lambda: not self.tagged_pids(f"{space}:t4", "--reload")), "the reload never ended")
+        self.assertEqual(rc.read_text(), "0\n")
+        self.assertEqual(sorted(out.read_text().splitlines()), [
+            f"ended name=ops-11 pane={space}:p3", "ended name=ops-12 background=job-9",
+            f"reload name=ops-10 pane={pane}"])
+        self.assertTrue(self.gone(stray) and self.gone(bg), "a second operator still runs")
+        self.assertIn("claude stop job-9", self.calls().splitlines())
+        for q in [caller, *kept]:
+            self.assertIsNone(q.poll(), "it ended a Claude no stray")
+
+    def test_reset_with_no_operator_toml_is_refused_ending_nothing(self):
+        space = f"w-{uuid.uuid4()}"
+        stray = self.claude(f"{space}:p3", f"{space}:t3", space, "s-stray", agent="meta-operator")
+        r, calls = self.reset("--now")
+        self.assertEqual(r.returncode, 66, r.stderr)
+        self.assertIn(f"{self.session_dir()}/operator.toml", r.stderr)
+        self.assertEqual((r.stdout, calls), ("", []))
+        self.assertIsNone(stray.poll(), "a refused reset ended a Claude")
 
 
     # --- disk (spec/domains/disk.spec.html) -------------------------------
