@@ -2,14 +2,115 @@
 # octo-lite's published start command: one lane owner in its own Herdr space,
 # labelled with the lane name. Callers use this, never herdr-spawn's path
 # inside the clone. --resume SESSION continues a parked owner in a new lane space.
+# --reload-operator [--now] [CHANGE] is the one way the fleet operator changes
+# hands (spec/domains/herdr-transport.spec.html#transport-operator-reset).
 set -euo pipefail
 
 cwd="$PWD"; name=""; label="orchestrator"; runtime="claude"; model=(); resume=()
 usage() {
   echo "usage: octo-lite-start [--cwd DIR] [--name LANE] [--label LABEL]" \
        "[--runtime claude|codex|pi] [--operating-model FILE] [--resume SESSION]" >&2
+  echo "       octo-lite-start --reload-operator [--now] [CHANGE]" >&2
   exit 64
 }
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+comms="$root/skills/herdr-comms/assets"
+
+# The operator is the Claude in the pane the caller's session's operator.toml
+# names, never the caller's own. It is reloaded with the operator brief's last
+# and first messages, each naming CHANGE, else a reset; a pane with no Claude
+# gets a fresh operator under its latest session's name, role, and goal. Every
+# other fleet operator of the caller's Herdr session ends, so one runs.
+if [[ "${1:-}" == --reload-operator ]]; then
+  shift; now=()
+  [[ "${1:-}" != --now ]] || { now=(--now); shift; }
+  (($# <= 1)) || usage
+  change="${1:-a reset}"
+  state="$("$root/scripts/octo-lite-state")"
+  [[ -f "$state/operator.toml" ]] ||
+    { echo "octo-lite-start: no $state/operator.toml names a fleet operator; nothing ended" >&2; exit 66; }
+  pane="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml")"
+  brief="$state/operator.brief.md"
+  . "$comms/herdr-claude-session" # ours ENVIRON [LINE]: the caller's Herdr session
+  # True when process $1 is the Claude its record, file $2, names: a record an
+  # ended Claude left at a pid since reused records another start time.
+  live() { [[ "$(jq -r .procStart "$2" 2>/dev/null)" == "$(cut -d' ' -f22 "/proc/$1/stat" 2>/dev/null)" ]]; }
+  # The latest record of type $2 in transcript $1, read from its end, or nothing.
+  latest() { tac "$1" 2>/dev/null | grep -m1 -F "\"type\":\"$2\"" || :; }
+
+  from=""
+  if ! session="$("$comms/herdr-claude-session" "$pane")"; then
+    # No hand-over is left to ask for. The operator's latest session is the
+    # newest transcript whose role is meta-operator, of a Claude no longer
+    # running, read before any other operator ends.
+    running=" "
+    for file in "$HOME"/.claude/sessions/[0-9]*.json; do
+      pid="${file##*/}"; live "${pid%.json}" "$file" && running+="$(jq -r .sessionId "$file") "
+    done
+    while IFS= read -r t; do
+      sid="${t##*/}"
+      [[ "$running" != *" ${sid%.jsonl} "* ]] || continue
+      [[ "$(latest "$t" agent-setting | jq -r .agentSetting)" != meta-operator ]] || { from="$t"; break; }
+    done < <(ls -t "$HOME"/.claude/projects/*/*.jsonl 2>/dev/null)
+    [[ -n "$from" ]] ||
+      { echo "octo-lite-start: no Claude in $pane and no fleet operator session to start again; nothing ended" >&2; exit 1; }
+    name="$(latest "$from" agent-name | jq -r '.agentName // empty')"
+    # A goal Claude ended, met or failed, is none, as a reload carries it.
+    goal="$(latest "$from" goal_status |
+      jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition')"
+    cwd="$(tac "$from" | jq -rn 'first(inputs | .cwd // empty)' || :)"
+  fi
+
+  # Every other Claude of the caller's Herdr session whose role is
+  # meta-operator ends, each by its own pid or job id, its conversation kept,
+  # and is named: all but the caller, a process this one runs under, and the
+  # operator's own, the one in its pane and the background session that one
+  # parked its conversation under, which the reload brings home. They end
+  # before the hand-over starts, so a caller that background session runs,
+  # which the bring-home stops, has ended them first.
+  callers=" " p=$$
+  while ((p > 1)); do callers+="$p "; s="$(<"/proc/$p/stat")"; read -r _ p _ <<<"${s##*) }"; done
+  job="$(jq -r '.parkedJobId // empty' <<<"${session:-null}")"
+  for file in "$HOME"/.claude/sessions/[0-9]*.json; do
+    pid="${file##*/}"; pid="${pid%.json}"
+    [[ "$callers" != *" $pid "* ]] && ours "/proc/$pid/environ" && live "$pid" "$file" || continue
+    rec="$(<"$file")"
+    [[ "$(jq -r '.entrypoint // ""' <<<"$rec")" != sdk-* ]] || continue
+    # Its role is the one its record names, else its transcript's latest.
+    role="$(jq -r '.agent // empty' <<<"$rec")"
+    if [[ -z "$role" ]]; then
+      t=("$HOME"/.claude/projects/*/"$(jq -r .sessionId <<<"$rec")".jsonl)
+      role="$(latest "${t[0]}" agent-setting | jq -r '.agentSetting // empty')"
+    fi
+    [[ "$role" == meta-operator ]] || continue
+    other="$(jq -r '.name // .sessionId' <<<"$rec")"
+    if [[ "$(jq -r .kind <<<"$rec")" == bg ]]; then
+      j="$(jq -r .jobId <<<"$rec")"
+      if [[ "$j" != "$job" ]] && claude stop "$j" >/dev/null; then echo "ended name=$other background=$j"; fi
+    elif ! ours "/proc/$pid/environ" "HERDR_PANE_ID=$pane"; then
+      at="$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^HERDR_PANE_ID=//p')"
+      if kill -TERM "$pid"; then echo "ended name=$other pane=$at"; fi
+    fi
+  done
+
+  if [[ -z "$from" ]]; then
+    "$comms/herdr-spawn" --cwd "$(jq -r .cwd <<<"$session")" --reload "${now[@]}" "$pane" \
+      "Reload for $change: write $brief, your brief, and answer the annoyance question (Write surface), then end your turn." \
+      "Reloaded for $change: read $brief first."
+    echo "reload name=$(jq -r .name <<<"$session") pane=$pane"
+    exit
+  fi
+  # In its pane while Herdr has it, else in a new tab of the operator's space.
+  if herdr pane get "$pane" >/dev/null 2>&1; then place=(--pane "$pane")
+  else place=(--workspace "${pane%%:*}" --label "$name"); fi
+  spawned="$("$comms/herdr-spawn" "${place[@]}" --name "$name" --role meta-operator --cwd "$cwd" -- claude)"
+  at="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$spawned")"
+  "$comms/herdr-say" "$at" "Reloaded for $change after your last session exited: read $brief first; it may be older than $state/operator.handoffs.jsonl." >/dev/null
+  [[ -z "$goal" ]] || "$comms/herdr-say" "$at" "/goal $goal" >/dev/null
+  echo "$spawned"
+  exit
+fi
+
 while (($#)); do
   case "$1" in
     --cwd) cwd="${2:?}"; shift 2 ;;
@@ -28,12 +129,11 @@ esac
 # Herdr rejects '/' and the like in agent names.
 [[ -n "$name" ]] || name="orchestrator-$(basename "$(cd "$cwd" && pwd -P)" | tr -c 'A-Za-z0-9_\n-' -)"
 
-root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 out="$(herdr workspace create --label "$name" --cwd "$cwd" --no-focus)"
 workspace="$(jq -r '.result.workspace.workspace_id // empty' <<<"$out")"
 seed="$(jq -r '.result.tab.tab_id // empty' <<<"$out")"
 [[ -n "$workspace" && -n "$seed" ]] || { echo "octo-lite-start: workspace create returned no space or tab" >&2; exit 1; }
-spawned="$("$root/skills/herdr-comms/assets/herdr-spawn" --workspace "$workspace" --name "$name" \
+spawned="$("$comms/herdr-spawn" --workspace "$workspace" --name "$name" \
   --label "$label" --cwd "$cwd" --role orchestrator "${model[@]}" "${resume[@]}" -- "$runtime")" || {
   rc=$?; herdr workspace close "$workspace" >/dev/null 2>&1 || true; exit "$rc"; }
 # The space's seed tab is a bare shell; the owner's tab is the only one left.
