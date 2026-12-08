@@ -94,8 +94,8 @@ named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
 before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief, then `/goal`, in the
-[spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
+(`-- claude`, CLI default model; brief, then `/goal` ending with the wait
+clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
 explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and only one integrator writes the integration branch.
 

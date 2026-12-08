@@ -248,7 +248,8 @@ line, and the signers file, and keeps the sign-in.
 `x-search '<query>'`, also on `PATH`, is the one X API v2 recent search
 researchers run: it reads the X token from `~/.config/workbench/x.env` itself
 before each search, so no command an agent runs names the file or holds the
-token, and prints X's answer, up to 100 posts with their dates and authors.
+token, and prints X's answer, up to 100 posts, each whole in its `text`, with
+their dates and authors.
 When it cannot search, its error line and exit status say why
 ([scripts/x-search](scripts/x-search)).
 
