@@ -271,11 +271,6 @@ idea or rough Linear/GitHub issue
   -> merge: a fix or QA-skipped PR at once, any other on the human's QA approval
 ```
 
-Fix rounds have no cap ([review](spec/domains/octo-lite.spec.html#delivery-review));
-a fix or QA-skipped PR merges with no human step
-([fix PR](spec/domains/octo-lite.spec.html#gates-fix)), and no message asks the
-human to review a PR ([human gates](spec/domains/octo-lite.spec.html#gates-list)).
-
 Linear remains current for issue and ticket identity, scope, dependencies, and
 state. Specs own detailed behavior.
 
