@@ -67,7 +67,9 @@ class OnboardingTest(unittest.TestCase):
         self.assertEqual(state["status"], "done")
         kept = {"push": True, "pull_request": False, "issues": False}
         self.assertEqual(state["consent"], kept)
-        self.assertEqual(list(self.onboarding.parent.iterdir()), [self.onboarding])
+        # beside it only the Aside rails give_keys set up (install.spec.html#install-aside)
+        self.assertEqual(sorted(p.name for p in self.onboarding.parent.iterdir()),
+                         ["browser-job", "decision-signers", "onboarding.toml"])
         # kept: a second onboarding does not ask again or change the answers
         self.assertEqual(self.install("--onboard", answers="n\ny\ny\n")["consent"], kept)
         # a plain install keeps the answers and the done status
@@ -96,7 +98,10 @@ class OnboardingTest(unittest.TestCase):
     def test_check_writes_no_state(self):
         self.install()
         self.onboarding.unlink()
-        self.run_installer("--check")
+        r = subprocess.run([str(self.installer), "--prefix", str(self.prefix), "--check"],
+                           capture_output=True, text=True, env=self.env)
+        # the onboarding file gone, Aside's Mac is no longer recorded
+        self.assertEqual([line.split(":")[0] for line in problems(r)], ["no Mac picked for Aside"])
         self.assertFalse(self.onboarding.exists())
 
     def test_every_run_records_the_clone_commit(self):
@@ -352,6 +357,7 @@ class OnboardingTest(unittest.TestCase):
         self.installer = shutil.copy2(INSTALLER, root / "scripts/install-octo-lite")
         shutil.copy2(ROOT / "scripts/x-search", root / "scripts/x-search")  # the X token's check
         shutil.copy2(ROOT / "scripts/octo-lite-state", root / "scripts/octo-lite-state")  # a repository's key
+        shutil.copy2(ROOT / "scripts/octo-lite-aside-route", root / "scripts/octo-lite-aside-route")  # the route it links
         (twin / "agents/skills/tdd").mkdir(parents=True)
         for clone in (root, twin):
             subprocess.run(["git", "init", "-q", str(clone)], check=True)
@@ -468,6 +474,7 @@ class AfterPullTest(unittest.TestCase):
         shutil.copy2(INSTALLER, self.upstream / "scripts/install-octo-lite")
         shutil.copy2(ROOT / "scripts/x-search", self.upstream / "scripts/x-search")  # the X token's check
         shutil.copy2(ROOT / "scripts/octo-lite-state", self.upstream / "scripts/octo-lite-state")  # a repository's key
+        shutil.copy2(ROOT / "scripts/octo-lite-aside-route", self.upstream / "scripts/octo-lite-aside-route")  # the route it links
         self.git(self.upstream, "init", "-q")
         self.commit("installer")
         self.clone = base / "clone"

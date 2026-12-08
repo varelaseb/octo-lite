@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Aside's door into this box (spec/domains/aside.spec.html#aside-door): the one
+# command the box's authorized keys run for Aside's door key, whatever command a
+# connection asks for (install.spec.html#install-aside-door). It takes the
+# message on its standard input and hands it to the default Herdr session's
+# fleet operator by herdr-say, opening with a stamp naming Aside and the door,
+# and ends once the fleet operator has taken it in: exit 0, a line saying it
+# landed. A message it cannot hand over ends it non-zero, one line on standard
+# error saying why: a command asked for, which it never runs; an empty message;
+# no fleet operator; or herdr-say's own reason.
+# sshd runs it with a bare environment: no HERDR_SESSION, so the default
+# session's state (octo-lite-state); a search path without ~/.local/bin, where
+# herdr-say and Herdr are linked, so it looks there last. It reads no file but
+# operator.toml and writes none.
+set -uo pipefail
+export PATH="$PATH:$HOME/.local/bin"
+unset HERDR_SESSION
+fail() { echo "octo-lite door: $*" >&2; exit 1; }
+[[ -z "${SSH_ORIGINAL_COMMAND+set}" ]] ||
+  fail "runs no command, so nothing ran and nothing was handed over; connect with no command and the message on standard input"
+message="$(cat)"
+[[ -n "${message//[[:space:]]/}" ]] || fail "empty message; nothing handed over"
+state="$("$(dirname "$(readlink -f "$0")")/octo-lite-state")"
+operator="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml" 2>/dev/null)"
+[[ -n "$operator" ]] || fail "no fleet operator on this box ($state/operator.toml names none); message not handed over"
+said="$(herdr-say "$operator" "From Aside, through this box's door ($(date -u '+%Y-%m-%d %H:%M') UTC):
+$message" 2>&1 >/dev/null)" ||
+  fail "message not handed to the fleet operator ($operator): ${said//$'\n'/ }"
+echo "octo-lite door: landed with the fleet operator ($operator)"

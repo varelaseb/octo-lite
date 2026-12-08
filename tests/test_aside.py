@@ -1,0 +1,533 @@
+"""The box side of Aside's rails (spec/domains/aside.spec.html): the route a box
+sends Aside a job or a message through, the door Aside sends the box a message
+through, the check of a decision Aside signed, and the install that sets them
+up, checks them, and undoes them (spec/domains/install.spec.html#install-aside
+to #install-aside-keep). Aside is tests/floor-bin/aside and herdr-say a stub:
+no test reaches Aside, the human's Mac, a real ~/.ssh, or a Herdr pane."""
+
+from __future__ import annotations
+
+import json
+import os
+import pty
+import socket
+import subprocess
+import tempfile
+import time
+import tomllib
+import unittest
+from pathlib import Path
+
+from tests.test_install_keys import (CONSENT, DOOR_KEY, INSTALLER, OFFLINE, door_line, give_aside, give_keys,
+                                     install_command, problems)
+
+ROOT = Path(__file__).resolve().parents[1]
+ROUTE = ROOT / "scripts/octo-lite-aside-route"
+DOOR = ROOT / "scripts/octo-lite-aside-door"
+CHECK = ROOT / "scripts/octo-lite-decision-check"
+# The human's own key, already in the box's authorized keys: kept byte for byte.
+HUMAN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGh1bWFuLW93bi1rZXktb24tdGhlLWJveC14eHh4eHg human@mac\n"
+ASIDE_VARIABLES = ("ASIDE_STUB", "ASIDE_EMAIL", "ASIDE_DOOR", "XDG_STATE_HOME", "HERDR_SESSION")
+
+
+class StubCase(unittest.TestCase):
+    """A temp folder with Aside's stub state, ASIDE_STUB, beside it."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.stub = self.tmp / "aside"
+        self.stub.mkdir()
+        self.env = {k: v for k, v in os.environ.items() if k not in ASIDE_VARIABLES}
+        self.env.update(PATH=OFFLINE, ASIDE_STUB=str(self.stub))
+
+    def stub_file(self, name: str, text: str) -> None:
+        (self.stub / name).write_text(text)
+
+    def tasks(self) -> list[str]:
+        """Each task Aside was given, in order."""
+        tasks = self.stub / "tasks"
+        return [(tasks / str(n)).read_text() for n in range(1, len(list(tasks.glob("*"))) // 2 + 1)] \
+            if tasks.exists() else []
+
+
+class RouteTest(StubCase):
+    """spec/domains/aside.spec.html#aside-route."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        state = self.tmp / "state"
+        (state / "octo-lite").mkdir(parents=True)
+        (state / "octo-lite/onboarding.toml").write_text(
+            'status = "done"\n\n[aside]\nhost = "stub-mac"\ndoor = "agent@box.example"\n')
+        self.env["XDG_STATE_HOME"] = str(state)
+
+    def route(self, message: str, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(ROUTE), *args], input=message, capture_output=True, text=True,
+                              env=self.env, timeout=60)
+
+    def test_a_step_aside_takes_prints_its_report_and_exits_zero(self) -> None:
+        # #acceptance-aside-job; the route prints the session once the task starts
+        self.stub_file("answer", "Added the fixture `staging-db` on the dashboard.\n\n**Done.**")
+        r = self.route("Add the fixture staging-db on the vendor dashboard.")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "Added the fixture `staging-db` on the dashboard.\n\n**Done.**\n")
+        self.assertEqual(r.stderr, "aside session ses_stub1\n")
+
+    def test_a_step_aside_cannot_take_prints_why_and_exits_non_zero(self) -> None:
+        # #acceptance-aside-job-not-done; an answer with no verdict is not done either
+        for answer in ("The dashboard asks for a sign-in code.\nNot done: it needs the human's sign-in code",
+                       "I looked at the dashboard."):
+            with self.subTest(answer):
+                self.stub_file("answer", answer)
+                r = self.route("Add the fixture staging-db on the vendor dashboard.")
+                self.assertEqual((r.returncode, r.stdout), (1, answer + "\n"))
+
+    def test_the_task_names_the_box_and_its_door_with_the_door_key_alone(self) -> None:
+        # #acceptance-aside-job-names-box, #aside-route-names: the door
+        # instruction offers the door key only (IdentitiesOnly), never the
+        # human's own key, which reaches the box unrestricted
+        self.route("Add the fixture staging-db.")
+        [task] = self.tasks()
+        box = socket.gethostname()
+        self.assertTrue(task.startswith(f"From the box {box} (agent@box.example), through octo-lite's Aside route"))
+        self.assertIn("\n\nAdd the fixture staging-db.\n\n", task)
+        self.assertIn("`ssh -i ~/.ssh/octo-lite-door -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+                      " agent@box.example` with no command and your message on its standard input", task)
+        self.assertIn("ssh-keygen -Y sign -f ~/.ssh/octo-lite-door -n octo-lite-decision", task)
+        self.assertTrue(task.endswith("`Done` once what this task asks is done, else `Not done: <why>`."))
+        args = json.loads((self.stub / "tasks/1.args").read_text())
+        self.assertEqual(args[:5], ["exec", "--host", "stub-mac", "--title", f"{box}: Add the fixture staging-db."[:48]])
+
+    def test_a_mac_asleep_holds_the_message_until_it_wakes(self) -> None:
+        # #acceptance-aside-asleep, #aside-route-asleep: offline for three looks,
+        # then the task starts and the route prints its report
+        self.stub_file("offline", "3")
+        r = self.route("Add the fixture staging-db.", "--bound", "20")
+        self.assertEqual((r.returncode, r.stdout), (0, "Done\n"), r.stderr)
+        self.assertEqual((self.stub / "offline").read_text(), "0")
+        self.assertEqual(len(self.tasks()), 1)
+
+    def test_a_mac_asleep_past_the_bound_is_not_reached_and_nothing_is_sent(self) -> None:
+        # #acceptance-aside-unreached
+        self.stub_file("offline", "1000")
+        started = time.monotonic()
+        r = self.route("Add the fixture staging-db.", "--bound", "1")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("Aside could not be reached: its Mac stub-mac stayed offline"), r.stdout)
+        self.assertEqual(self.tasks(), [])
+
+    def test_a_task_its_exec_lost_is_watched_until_it_ends(self) -> None:
+        # #aside-route-asleep: the Mac's sleep breaks the exec off; the route
+        # watches the session until it ends, then reports
+        self.stub_file("broken", "3")
+        self.stub_file("answer", "Added it.\nDone")
+        r = self.route("Add the fixture staging-db.", "--bound", "20")
+        self.assertEqual((r.returncode, r.stdout), (0, "Added it.\nDone\n"), r.stderr)
+        self.assertEqual(r.stderr, "aside session ses_stub1\n")
+
+    def test_a_task_unended_by_the_bound_is_stopped_and_not_reached(self) -> None:
+        # #aside-route-asleep: past the bound the route stops its task, so a
+        # message its sender sends again runs once
+        self.stub_file("never-ends", "")
+        r = self.route("Add the fixture staging-db.", "--bound", "2")
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertIn("Aside could not be reached: its task ses_stub1 had not ended", r.stdout)
+        self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
+
+    def test_a_box_not_set_up_or_refused_by_aside_names_the_fix(self) -> None:
+        self.stub_file("signed-out", "")
+        r = self.route("Add the fixture staging-db.")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stdout.startswith("Aside refused this box: Error: Aside isn't running"), r.stdout)
+        self.assertTrue(r.stdout.rstrip().endswith("fix: install-octo-lite --onboard"))
+        (self.tmp / "state/octo-lite/onboarding.toml").write_text('status = "done"\n')
+        r = self.route("Add the fixture staging-db.")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not set up for Aside", r.stdout)
+
+
+class DoorTest(unittest.TestCase):
+    """spec/domains/aside.spec.html#aside-door, run as sshd runs it: a bare
+    environment, HOME the box user's, a search path without ~/.local/bin."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.state = self.home / ".local/state/octo-lite"
+        self.state.mkdir(parents=True)
+        (self.state / "operator.toml").write_text('pane = "w1:p1"\n')
+        # herdr-say where Herdr links it, which sshd's search path lacks
+        bin = self.home / ".local/bin"
+        bin.mkdir(parents=True)
+        self.said = self.home / "said"
+        (bin / "herdr-say").write_text(f"""#!/bin/sh
+[ ! -e {self.home}/refuse ] || {{ cat {self.home}/refuse >&2; exit 1; }}
+printf '%s\\n' "$@" > {self.said}
+""")
+        (bin / "herdr-say").chmod(0o755)
+        self.env = {"HOME": str(self.home), "USER": "agent", "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}
+
+    def door(self, message: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(DOOR)], input=message, capture_output=True, text=True,
+                              env={**self.env, **env}, timeout=30)
+
+    def test_a_message_lands_with_the_fleet_operator_stamped_as_asides(self) -> None:
+        # #acceptance-aside-door, #aside-door-message: herdr-say found in
+        # ~/.local/bin, and the default session's operator reached
+        r = self.door("Merge PR #7 when it is green.\n", HERDR_SESSION="other")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "octo-lite door: landed with the fleet operator (w1:p1)\n")
+        pane, stamp, message = self.said.read_text().split("\n", 2)
+        self.assertEqual(pane, "w1:p1")
+        self.assertRegex(stamp, r"^From Aside, through this box's door \(\d{4}-\d\d-\d\d \d\d:\d\d UTC\):$")
+        self.assertEqual(message, "Merge PR #7 when it is green.\n")
+
+    def test_a_command_asked_for_runs_nothing_and_hands_nothing_over(self) -> None:
+        # #acceptance-aside-door-only: the authorized keys run the door whatever
+        # command a connection asks (InstallTest proves the line); the door
+        # runs none of it
+        ran = self.home / "ran"
+        r = self.door("Merge PR #7.\n", SSH_ORIGINAL_COMMAND=f"touch {ran}; bash -i")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("octo-lite door: runs no command", r.stderr)
+        self.assertFalse(ran.exists())
+        self.assertFalse(self.said.exists())
+
+    def test_a_message_that_cannot_land_ends_failed_saying_why(self) -> None:
+        # #acceptance-aside-door-down, #aside-door-fail
+        r = self.door(" \n\n")
+        self.assertEqual((r.returncode, r.stderr), (1, "octo-lite door: empty message; nothing handed over\n"))
+        (self.home / "refuse").write_text('{"error":{"code":"agent_not_found","message":"no agent w1:p1"}}\n')
+        r = self.door("Merge PR #7.\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, 'octo-lite door: message not handed to the fleet operator (w1:p1):'
+                                   ' {"error":{"code":"agent_not_found","message":"no agent w1:p1"}}\n')
+        (self.state / "operator.toml").unlink()
+        r = self.door("Merge PR #7.\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, f"octo-lite door: no fleet operator on this box ({self.state}/operator.toml"
+                                   " names none); message not handed over\n")
+        self.assertFalse(self.said.exists())
+
+
+class DecisionCheckTest(unittest.TestCase):
+    """spec/domains/aside.spec.html#aside-signed: octo-lite-decision-check, the
+    one check every agent runs before acting on a decision Aside relayed."""
+
+    COMMIT = "9be60f6" + "0" * 33
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.key = self.key_pair("door")
+        state = self.tmp / "state"
+        (state / "octo-lite").mkdir(parents=True)
+        self.signers = state / "octo-lite/decision-signers"
+        pub = Path(f"{self.key}.pub").read_text().split()
+        self.signers.write_text(f'aside namespaces="octo-lite-decision" {pub[0]} {pub[1]}\n')
+        self.repo = self.tmp / "clone"
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", "git@github.com:Owner/Repo.git"],
+                       check=True)
+        self.env = {k: v for k, v in os.environ.items() if k not in ASIDE_VARIABLES}
+        self.env["XDG_STATE_HOME"] = str(state)
+
+    def key_pair(self, name: str) -> Path:
+        key = self.tmp / name
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(key)], check=True)
+        return key
+
+    def signed(self, line: str, key: Path | None = None) -> str:
+        """LINE and Aside's signature of it, as Aside signs it: the line and
+        one newline, with its door key, in octo-lite's namespace."""
+        file = self.tmp / "decision.txt"
+        file.write_text(line + "\n")
+        Path(f"{file}.sig").unlink(missing_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key or self.key), "-n", "octo-lite-decision",
+                        str(file)], check=True, capture_output=True)
+        return f"{line}\n{Path(f'{file}.sig').read_text()}"
+
+    def check(self, text: str, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(CHECK), *args], input=text, capture_output=True, text=True,
+                              env=self.env, cwd=self.repo)
+
+    def pr_line(self, pr: int = 7, words: str = "merge #7") -> str:
+        return f'octo-lite decision: owner/repo PR #{pr} at {self.COMMIT}: "{words}" (2026-12-08)'
+
+    def test_a_receipt_quoting_a_signed_decision_checks_and_names_its_commit(self) -> None:
+        # #aside-signed-receipt, #acceptance-aside-merge: the receipt quotes
+        # the decision and its signature, here as a quote
+        quoted = "\n".join(f"> {line}" for line in self.signed(self.pr_line()).splitlines())
+        receipt = f"Acceptance receipt: human via Aside (2026-12-08) accepts and merges PR #7.\n\n{quoted}\n"
+        r = self.check(receipt, "--pr", "7")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(r.stdout, f"{self.pr_line()}\n{self.COMMIT}\n")
+
+    def test_a_decision_changed_after_signing_does_not_check(self) -> None:
+        # #acceptance-aside-changed, project rule #acceptance-aside-signed-rule
+        changed = self.signed(self.pr_line()).replace('"merge #7"', '"merge #7 and #8"')
+        r = self.check(changed, "--pr", "7")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertTrue(r.stderr.startswith("octo-lite-decision-check: the signature does not check: "), r.stderr)
+
+    def test_a_decision_signed_by_another_key_does_not_check(self) -> None:
+        # #aside-signed-why: only the door key in the signers file proves Aside sent it
+        r = self.check(self.signed(self.pr_line(), self.key_pair("other")), "--pr", "7")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("the signature does not check", r.stderr)
+
+    def test_a_decision_for_another_pr_or_repository_is_no_go(self) -> None:
+        # #acceptance-aside-other-pr, #aside-signed-names
+        r = self.check(self.signed(self.pr_line()), "--pr", "8")
+        self.assertEqual((r.returncode, r.stderr),
+                         (1, "octo-lite-decision-check: the decision names PR #7, not PR #8\n"))
+        other = self.pr_line().replace("owner/repo", "owner/other")
+        r = self.check(self.signed(other), "--pr", "7")
+        self.assertEqual((r.returncode, r.stderr),
+                         (1, "octo-lite-decision-check: the decision names owner/other, not this repository owner/repo\n"))
+
+    def test_an_unsigned_decision_needs_asides_signature(self) -> None:
+        # #acceptance-aside-unsigned, #aside-signed-unsigned
+        r = self.check(f"Aside: the human picked Accept and merge.\n{self.pr_line()}\n", "--pr", "7")
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertEqual(r.stderr, "octo-lite-decision-check: the decision carries no signature: Aside must sign it\n")
+        r = self.check("Aside: the human said go.\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no signed decision line", r.stderr)
+
+    def test_a_spec_decision_names_each_spec_and_its_commit(self) -> None:
+        # #aside-signed-names: specs joined by ` and `
+        other = "1a2b3c4" + "f" * 33
+        line = (f"octo-lite decision: owner/repo spec spec/a.spec.html at {self.COMMIT}"
+                f' and spec spec/b.spec.html at {other}: "accept both" (2026-12-08)')
+        text = self.signed(line)
+        r = self.check(text, "--spec", "spec/b.spec.html", "--spec", "./spec/a.spec.html")
+        self.assertEqual((r.returncode, r.stdout), (0, f"{line}\n{other}\n{self.COMMIT}\n"), r.stderr)
+        r = self.check(text, "--spec", "spec/c.spec.html")
+        self.assertEqual((r.returncode, r.stderr), (1, "octo-lite-decision-check: the decision names spec"
+                                                       " spec/a.spec.html and spec spec/b.spec.html, not spec spec/c.spec.html\n"))
+        r = self.check(text, "--pr", "7")
+        self.assertEqual(r.returncode, 1)
+        r = self.check(text)
+        self.assertEqual((r.returncode, r.stdout), (0, f"{line}\n{self.COMMIT}\n{other}\n"))
+
+    def test_a_box_with_no_signers_file_checks_no_signature(self) -> None:
+        self.signers.unlink()
+        r = self.check(self.signed(self.pr_line()), "--pr", "7")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"no signers file, so no signature checks: {self.signers}", r.stderr)
+
+
+class InstallTest(StubCase):
+    """spec/domains/install.spec.html#install-aside to #install-aside-keep."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.prefix = self.tmp / "prefix"
+        give_keys(self.prefix, aside=False)
+        self.state = self.prefix / ".local/state/octo-lite"
+        self.route_link = self.state / "browser-job"
+        self.signers = self.state / "decision-signers"
+        self.authorized = self.prefix / ".ssh/authorized_keys"
+        self.authorized.parent.mkdir(mode=0o700)
+        self.authorized.write_text(HUMAN)
+        self.authorized.chmod(0o600)
+        self.env["ASIDE_DOOR"] = "agent@box.example"
+        # The Mac's door key, which the setup task answers with
+        self.stub_file("answer", f"Made the door key and turned on Save tasks.\n{DOOR_KEY} octo-lite-door\nDone")
+
+    def run_installer(self, *extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run([str(INSTALLER), "--prefix", str(self.prefix), *extra], capture_output=True,
+                              text=True, env=self.env, stdin=subprocess.DEVNULL)
+
+    def at_terminal(self, *typed: str) -> subprocess.CompletedProcess:
+        """Onboarding at a terminal, which the operator types each line at."""
+        terminal, stdin = pty.openpty()
+        self.addCleanup(os.close, terminal)
+        run = subprocess.Popen([str(INSTALLER), "--prefix", str(self.prefix), "--onboard"], stdin=stdin,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        os.close(stdin)
+        os.write(terminal, "".join(f"{line}\n" for line in typed).encode())
+        out, err = run.communicate(timeout=300)
+        return subprocess.CompletedProcess(run.args, run.returncode, out, err)
+
+    def aside_table(self) -> dict:
+        return tomllib.loads((self.state / "onboarding.toml").read_text()).get("aside", {})
+
+    def onboard_fix(self) -> str:
+        return install_command(INSTALLER, self.prefix, "--onboard")
+
+    def assert_set_up(self) -> None:
+        self.assertEqual(self.authorized.read_text(), HUMAN + door_line(self.prefix) + "\n")
+        self.assertEqual(self.authorized.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.signers.read_text(), f'aside namespaces="octo-lite-decision" {DOOR_KEY}\n')
+        self.assertEqual(self.route_link.readlink(), ROOT / "scripts/octo-lite-aside-route")
+        self.assertEqual(self.aside_table(), {"host": "stub-mac", "door": "agent@box.example"})
+
+    def test_onboarding_signs_in_with_one_confirmation_and_sets_up_the_rails(self) -> None:
+        # #acceptance-aside-onboard, project rule #acceptance-keys-rule: the
+        # email asked once, the sign-in kept by Aside, the check proving it;
+        # the authorized keys gain one line, the human's own key untouched
+        self.stub_file("signed-out", "")
+        r = self.at_terminal(*CONSENT, "human@example.com")
+        self.assertEqual(problems(r), [], r.stderr)
+        self.assertEqual(r.stderr.count("Aside account email, to sign this box in (Enter skips): "), 1, r.stderr)
+        self.assertIn("confirm the code STUB-CODE in Aside", r.stdout)
+        self.assertEqual((self.stub / "email").read_text(), "human@example.com")
+        self.assert_set_up()
+        [setup] = self.tasks()
+        self.assertIn("Set the Mac up for this box's rails (octo-lite onboarding)", setup)
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), [], r.stderr)
+        self.assertIn("Aside sign-in proved by Aside", r.stdout)
+        self.assertIn("Aside's Mac reachable: Stub-MacBook.local", r.stdout)
+
+    def test_onboarding_again_asks_nothing_and_keeps_one_door(self) -> None:
+        # #acceptance-aside-onboard-again, #acceptance-install-again
+        self.stub_file("signed-out", "")
+        self.at_terminal(*CONSENT, "human@example.com")
+        r = self.at_terminal(*CONSENT, "human@example.com")
+        self.assertNotIn("Aside account", r.stderr)
+        self.assertIn("Aside's door and signer kept", r.stdout)
+        self.assertEqual(len(self.tasks()), 1, "no second setup task")
+        self.assert_set_up()
+        for mode in ((), ("--after-pull",)):
+            self.assertEqual(problems(self.run_installer(*mode)), [])
+        self.assert_set_up()
+        self.assertEqual(problems(self.run_installer("--check")), [])
+
+    def test_an_update_sets_up_no_box_never_set_up_for_aside(self) -> None:
+        # #acceptance-aside-after-pull, project rule #acceptance-update-keeps-box
+        for mode in ((), ("--after-pull",)):
+            r = self.run_installer(*mode)
+            self.assertEqual(problems(r), [], r.stderr)
+            self.assertFalse(self.route_link.exists() or self.route_link.is_symlink())
+        self.assertEqual(self.authorized.read_text(), HUMAN)
+        self.assertFalse(self.signers.exists())
+        self.assertEqual(self.tasks(), [])
+
+    def test_the_check_names_each_missing_part_once_with_its_fix(self) -> None:
+        # #acceptance-aside-door-missing, #acceptance-check-lines, and a box
+        # signed in but never set up: one line, fixed by onboarding
+        self.run_installer()
+        r = self.run_installer("--check")
+        onboarding = self.state / "onboarding.toml"
+        self.assertEqual(problems(r), [f"no Mac picked for Aside: {onboarding}; fix: {self.onboard_fix()}"])
+        give_aside(self.prefix)
+        self.authorized.write_text(HUMAN)
+        self.route_link.unlink()
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), [f"Aside route missing: {self.route_link}; fix: {self.onboard_fix()}",
+                                       f"Aside's door missing: {self.authorized}; fix: {self.onboard_fix()}"])
+        self.signers.write_text('aside namespaces="octo-lite-decision" ssh-ed25519 AAAAother\n')
+        self.authorized.write_text(HUMAN + door_line(self.prefix) + "\n")
+        self.route_link.symlink_to(self.tmp / "gone-clone/scripts/octo-lite-aside-route")
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), [
+            f"Aside route dangling: {self.route_link} -> {self.tmp}/gone-clone/scripts/octo-lite-aside-route;"
+            f" fix: {install_command(INSTALLER, self.prefix)}",
+            f"Aside's door names another key than its signer: {self.authorized}, {self.signers};"
+            f" fix: {self.onboard_fix()}"])
+        # a plain install links the route into its clone again
+        self.run_installer()
+        self.assertEqual(self.route_link.readlink(), ROOT / "scripts/octo-lite-aside-route")
+
+    def test_the_check_names_aside_tool_missing_with_its_installer(self) -> None:
+        # #acceptance-aside-tool-missing: the floor tools but no aside
+        bin = self.tmp / "bin"
+        bin.mkdir()
+        for tool in (ROOT / "tests/floor-bin").iterdir():
+            if tool.name != "aside":
+                (bin / tool.name).symlink_to(tool)
+        self.env["PATH"] = f"{ROOT / 'tests/offline-bin'}:{bin}:/usr/local/bin:/usr/bin:/bin"
+        self.run_installer()
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), ["Aside's tool missing; fix: install it with"
+                                       " `curl -fsSL https://releases.aside.com/install.sh | bash`,"
+                                       f" then run {self.onboard_fix()}"])
+
+    def test_the_check_names_a_refused_sign_in(self) -> None:
+        # #acceptance-aside-signed-out
+        give_aside(self.prefix)
+        self.run_installer()
+        self.stub_file("signed-out", "")
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), ["Aside sign-in refused: Error: Aside isn't running on this machine. Ask the"
+                                       " user to open Aside, then retry the same command.; fix: "
+                                       + self.onboard_fix()])
+
+    def test_a_mac_asleep_is_no_problem(self) -> None:
+        # #acceptance-aside-mac-asleep
+        give_aside(self.prefix)
+        self.run_installer()
+        self.stub_file("offline", "1")
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), [], r.stderr)
+        self.assertIn("Aside's Mac not reachable now, asleep or with Aside closed: Stub-MacBook.local", r.stdout)
+
+    def test_another_browser_agents_route_stays(self) -> None:
+        # #acceptance-aside-other-route
+        self.state.mkdir(parents=True, exist_ok=True)
+        self.route_link.write_text("#!/bin/sh\n# another browser agent's route\n")
+        for run in (self.run_installer, lambda: self.at_terminal(*CONSENT, "human@example.com")):
+            r = run()
+            self.assertEqual(problems(r), [], r.stderr)
+            self.assertIn(f"browser-job route is another browser agent's, kept: {self.route_link}", r.stdout)
+        self.assertEqual(self.route_link.read_text(), "#!/bin/sh\n# another browser agent's route\n")
+        self.assertEqual((self.authorized.read_text(), self.tasks()), (HUMAN, []))
+        r = self.run_installer("--check")
+        self.assertEqual(problems(r), [])
+        self.assertIn("Aside's rails not checked", r.stdout)
+
+    def test_undo_removes_the_rails_and_keeps_the_sign_in(self) -> None:
+        # #acceptance-aside-undo; a last line with no newline ends before the door's
+        self.authorized.write_text(HUMAN.rstrip("\n"))
+        self.at_terminal(*CONSENT, "human@example.com")
+        self.assert_set_up()
+        r = self.run_installer("--undo")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.route_link.exists() or self.route_link.is_symlink())
+        self.assertEqual(self.authorized.read_text(), HUMAN)
+        self.assertFalse(self.signers.exists())
+        self.assertFalse((self.stub / "signed-out").exists())
+        self.assertIn("kept Aside sign-in", r.stdout)
+
+    def test_onboarding_picks_the_mac_the_human_names_among_several(self) -> None:
+        # #install-aside-sign-in: one Mac Aside lists is picked; of several,
+        # the one named at the terminal, and none when no terminal names one
+        macs = [{"id": f"mac-{n}", "deviceName": f"Mac {n}", "online": True, "remoteControlEnabled": True}
+                for n in (1, 2)]
+        self.stub_file("hosts.json", json.dumps({"hosts": macs}))
+        r = self.run_installer("--onboard")
+        self.assertIn("Aside not set up: no Mac picked from the 2 Aside lists", r.stdout)
+        self.assertEqual(self.aside_table(), {})
+        r = self.at_terminal("2")  # consent kept by the first run
+        self.assertIn(" 2. Mac 2", r.stdout)
+        self.assertEqual(self.aside_table()["host"], "mac-2")
+
+    def test_the_door_address_is_where_the_box_reaches_the_internet_from(self) -> None:
+        # #install-aside-sign-in: with no ASIDE_DOOR, the box user at the
+        # address its route out names; ASIDE_DOOR, when set, names it instead
+        bin = self.tmp / "ip-bin"
+        bin.mkdir()
+        (bin / "ip").write_text("#!/bin/sh\necho '1.1.1.1 via 203.0.113.1 dev eth0 src 203.0.113.7 uid 1000'\n")
+        (bin / "ip").chmod(0o755)
+        self.env["PATH"] = f"{bin}:{self.env['PATH']}"
+        del self.env["ASIDE_DOOR"]
+        self.run_installer("--onboard")
+        user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(self.aside_table()["door"], f"{user}@203.0.113.7")
+        self.run_installer("--onboard")
+        self.assertEqual(self.aside_table()["door"], f"{user}@203.0.113.7", "kept")
+        self.env["ASIDE_DOOR"] = "agent@door.example"
+        self.run_installer("--onboard")
+        self.assertEqual(self.aside_table()["door"], "agent@door.example")
+
+
+if __name__ == "__main__":
+    unittest.main()

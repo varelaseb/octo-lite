@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""octo-lite's Aside route (spec/domains/aside.spec.html#aside-route): the box's
+browser-job route (octo-lite.spec.html#gates-browser-job) on a box set up for
+Aside, linked at $XDG_STATE_HOME/octo-lite/browser-job by onboarding
+(install.spec.html#install-aside-route).
+
+  browser-job [--bound SECONDS] < message
+
+It starts one Aside task on the human's Mac through Aside's relay, Remote
+Control, with the message, prints `aside session <id>` on standard error once
+the task starts, and ends when the task does, printing Aside's answer, its
+report, on standard output. Each task names this box and how to answer it
+through its door, with the door key alone (IdentitiesOnly), so Aside remembers
+nothing of a box and never reaches it with another key; and asks Aside to end
+its answer with a verdict line, `Done` or `Not done: <why>`.
+
+The Mac and this box's door address are the [aside] table onboarding records in
+the onboarding file beside the route (install.spec.html#install-aside-sign-in).
+A Mac asleep, or with Aside closed, Aside lists offline: the route waits for it,
+then starts the task. A task an exec breaks off, by the Mac's sleep or a
+dropped connection, it watches with `aside session inspect` until it ends.
+--bound bounds the whole wait, 12 hours by default, so an overnight sleep holds
+the message: past it, the route stops a task it started and reports that Aside
+could not be reached.
+
+Exit: 0 done; 1 not done, the report saying why, or Aside refusing the task,
+its error the report; 2 bad usage; 75 Aside not reached within the bound.
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+from datetime import datetime, timezone
+
+KEY = "~/.ssh/octo-lite-door"  # Aside's door key on the Mac, one for every box
+RUNNING = ("running", "suspended")
+
+
+def say(report, code):
+    print(report)
+    sys.exit(code)
+
+
+def aside(*args):
+    return subprocess.run(["aside", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def first_line(text):
+    return next((line.strip() for line in text.splitlines() if line.strip()), "no answer")
+
+
+def prompt(message, box, door):
+    """The task: the message between the box it came from and how to answer it."""
+    door_ssh = f"ssh -i {KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new {door}"
+    return f"""From the box {box} ({door}), through octo-lite's Aside route, at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC. Your answer to this task goes back to the agent on the box that sent it.
+
+{message}
+
+---
+To send this box anything later, run `{door_ssh}` with no command and your message on its standard input: the box's door hands it to its fleet operator, and exit 0 means it landed, anything else says why not. Connect with that key alone, and ask the box to run no command.
+To relay a decision of the human's, his pick on an ask or a go he gives you himself, sign it: write its one decision line, `octo-lite decision: <owner/repo> PR #<n> at <full commit>: "<his words>" (<YYYY-MM-DD>)`, or with `spec <path> at <full commit>` in place of `PR #<n> at <full commit>`, to a file holding that line and one newline, run `ssh-keygen -Y sign -f {KEY} -n octo-lite-decision <file>`, and send the line, then the whole signature block from `<file>.sig`, each starting a line. Sign only the human's own pick or words, never a decision you infer.
+End your answer with a last line of its own: `Done` once what this task asks is done, else `Not done: <why>`."""
+
+
+def done(answer):
+    """The verdict: the answer's last line, markdown and a full stop aside, is Done."""
+    lines = [line for line in answer.splitlines() if line.strip()]
+    return bool(lines) and re.sub(r"[*_`.\s]", "", lines[-1]).lower() == "done"
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="browser-job", description="Send a job or a message to Aside.")
+    parser.add_argument("--bound", type=float, default=12 * 3600, help="seconds to wait in all")
+    bound = parser.parse_args().bound
+    message = sys.stdin.read().strip()
+    if not message:
+        parser.error("no message on standard input; nothing sent")
+    deadline = time.monotonic() + bound
+    poll = min(60.0, max(0.05, bound / 20))
+    state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "octo-lite")
+    try:
+        rails = tomllib.load(open(f"{state}/onboarding.toml", "rb")).get("aside", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        rails = {}
+    host, door = rails.get("host"), rails.get("door")
+    if not host or not door:
+        say(f"This box is not set up for Aside: no Mac and door in {state}/onboarding.toml;"
+            " fix: install-octo-lite --onboard", 1)
+    box = socket.gethostname()
+    unreached = lambda why: say(f"Aside could not be reached: {why} within the route's bound of {bound:g}s.", 75)
+
+    def online():
+        """True or False for the Mac; exits on a refusal or a Mac Aside no longer lists."""
+        listed = aside("host", "list", "--json")
+        if listed.returncode:
+            say(f"Aside refused this box: {first_line(listed.stderr)}; fix: install-octo-lite --onboard", 1)
+        for mac in json.loads(listed.stdout).get("hosts", []):
+            if mac.get("id") == host:
+                return bool(mac.get("online") and mac.get("remoteControlEnabled", True))
+        say(f"Aside lists no Mac {host}; fix: install-octo-lite --onboard", 1)
+
+    def start():
+        """Start the task, printing its session once it starts; its id, or Aside's error."""
+        remaining = max(1, int(deadline - time.monotonic()))
+        run = subprocess.Popen(["aside", "exec", "--host", host, "--title", f"{box}: {first_line(message)}"[:48],
+                                "--timeout", f"{remaining}s"], stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        run.stdin.write(prompt(message, box, door))
+        run.stdin.close()
+        id, said = None, []
+        for line in run.stderr:
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+            started = re.search(r"created new session: (\S+)", line)
+            if started and not id:
+                id = started[1]
+                print(f"aside session {id}", file=sys.stderr, flush=True)
+            elif line:
+                said.append(line)
+        run.wait()
+        return id, " ".join(said) or f"aside exec exited {run.returncode}"
+
+    while True:
+        if online():
+            id, said = start()
+            if id:
+                break
+            if online():
+                say(said, 1)
+        if time.monotonic() + poll > deadline:
+            unreached(f"its Mac {host} stayed offline, asleep or with Aside closed, and the message was not sent")
+        time.sleep(poll)
+    # The task ends when Aside says so; an inspect the Mac's sleep fails is no end.
+    while True:
+        seen = aside("session", "inspect", "--host", host, "--json", id)
+        if not seen.returncode:
+            task = json.loads(seen.stdout)
+            if task["session"].get("status") not in RUNNING:
+                break
+        if time.monotonic() + poll > deadline:
+            aside("session", "stop", "--host", host, id)
+            unreached(f"its task {id} had not ended, so the route stopped it")
+        time.sleep(poll)
+    answer = (task.get("answer") or "").strip()
+    if task.get("error"):
+        answer += f"\n\nAside's error: {task['error']}"
+    say(answer.strip() or f"Aside's task {id} ended {task['session'].get('status')} with no answer", 0 if done(answer) else 1)
+
+
+if __name__ == "__main__":
+    main()

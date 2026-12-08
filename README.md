@@ -67,6 +67,13 @@ on `PATH`; without it Stageshow is not installed. Install it with:
 curl -fsSL https://github.com/eljulians/skillfile/releases/latest/download/install.sh | sh
 ```
 
+Prerequisite for [Aside's rails](#aside): Aside's command-line tool, `aside`,
+on `PATH`; the installer never installs it. Install it with:
+
+```bash
+curl -fsSL https://releases.aside.com/install.sh | bash
+```
+
 Install or verify all links:
 
 ```bash
@@ -79,8 +86,9 @@ scripts/install-octo-lite --move-aside PATH
 `--check` reads the box, changes nothing, and names every problem it finds,
 never stopping at the first: a link missing or wrong, a leftover link of an
 earlier install, a pinned skill not installed or linked from two clones,
-missing hook entries, a version floor not met, a stale project skill link, or a
-[key](#onboarding) missing or refused. Each is one stderr line, the
+missing hook entries, a version floor not met, a stale project skill link, a
+[key](#onboarding) missing or refused, or a part of [Aside's rails](#aside)
+missing. Each is one stderr line, the
 problem then `; fix: ` and the step that fixes it, and the check exits non-zero
 when it finds any. Where one command fixes it, the step is that command alone,
 between backticks, quoted so a host can run it with no shell; any other step is
@@ -189,6 +197,49 @@ as a key; skipping writes nothing. `--check` proves each key with the cheapest
 call that uses it, for X one recent search through `x-search`: a missing or
 refused key is a problem, X's 429 or X not answering a stdout line. `--undo`
 leaves each key's file: the box owner deletes it.
+
+### Aside
+
+On a box with Aside's tool, `--onboard` sets the box up for the human's
+browser agent Aside ([Aside](spec/domains/aside.spec.html),
+[install](spec/domains/install.spec.html#install-aside)). Unless the box is
+signed in, it asks for the Aside account's email (`ASIDE_EMAIL` when set, else
+only at a terminal) and runs `aside login`, whose code the human confirms in
+Aside on the Mac: Settings > Account > Devices. It picks the Mac the route
+reaches, the one Aside lists or, of several, the one named at the terminal,
+and records it with this box's door address (`ASIDE_DOOR` when set, else the
+box user at the address the box reaches the internet from) as the `[aside]`
+table of the onboarding file. It links the route,
+[`octo-lite-aside-route`](scripts/octo-lite-aside-route), at the browser-job
+path, `${XDG_STATE_HOME:-~/.local/state}/octo-lite/browser-job`, unless another
+browser agent's route is there, then sends Aside a setup task that makes the
+door key on the Mac, `~/.ssh/octo-lite-door`, one for every box, and answers
+with its public half. That key goes into `~/.ssh/authorized_keys` as one line
+octo-lite adds, `restrict,command="<home>/.local/bin/octo-lite-aside-door"`,
+beside every other line, unchanged, and into the signers file,
+`decision-signers` beside the onboarding file. A box set up already is asked
+nothing and sends no task.
+
+The Mac needs Aside on a plan with Remote Control, Allow remote sessions on,
+and Aside open while it is awake; nothing else runs there.
+
+A lane owner or the fleet operator sends Aside a job or a message with the job
+on the route's standard input. It prints `aside session <id>` on stderr once
+the task starts, and Aside's answer on stdout once it ends, exiting 0 when
+Aside's last line is `Done`, 1 when not, and 75 when Aside was not reached
+within its bound, 12 hours, a sleeping Mac included. Aside answers a box
+through its door, [`octo-lite-aside-door`](scripts/octo-lite-aside-door): the
+message on the connection's input, handed to the fleet operator stamped
+`From Aside, through this box's door (<UTC time>):`. Before acting on a
+decision Aside relayed, an agent checks its signature with
+[`octo-lite-decision-check`](scripts/octo-lite-decision-check)
+`[--pr N | --spec PATH]` on the receipt or answer.
+
+`--check` proves the sign-in with `aside host list` and names each part of the
+rails missing with its fix; a Mac asleep is a stdout line. `--after-pull` and a
+plain install set up nothing for Aside and verify none of it, so an update
+leaves a box never set up as it was. `--undo` removes the route, the door
+line, and the signers file, and keeps the sign-in.
 
 `x-search '<query>'`, also on `PATH`, is the one X API v2 recent search
 researchers run: it reads the X token from `~/.config/workbench/x.env` itself
