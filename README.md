@@ -217,6 +217,7 @@ box's, while other heavy jobs hold CPUs, prints its wait on a line of its own,
 names the commit its folder is at as it starts, runs the job on those CPUs
 only, telling it their count in `BOX_HEAVY_CORES`, and ends as the job did.
 The job runs held to a [memory limit](spec/domains/box-lock.spec.html#lock-limit).
+A [stop](spec/domains/box-lock.spec.html#lock-stop) sent to it once the job runs is the job's.
 While it waits it names its place in line, the jobs ahead of it, and what it
 waits on. A short job, such as one test file, a browser check, a recording, an
 install, or a build of one package, asks `--short` and never lines up: it runs

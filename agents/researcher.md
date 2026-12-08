@@ -44,7 +44,6 @@ Answer one research question for a human who decides, such as the current best p
 - No X token, as when its file is missing or its line holds no value, or a token X refuses: X search goes unread. Read only the posts you find linked elsewhere, name X search in the findings' gaps, with no token as the reason or X's own answer to the refusal quoted, and name it in your last report. A 429, a rate limit or a spent monthly cap, also leaves X search unread, the gap quoting X's own answer, but is no refusal: the token is good, so ask for no new one.
 - A later round (spec `#roles-research-round`): read the round before's findings first, its dead ends before all, and retry none of them. Answer each comment's point, rewrite both pages for what the round settles, and keep the round before one link from the summary, as `report` says.
 - Write temporary files under `$TMPDIR`, never at a `/tmp` path of your own, and keep there what you can make again, such as frames, covers, or recordings made only to read them, never in lane notes (disk spec `#scratch-write`). It goes when you are closed: what must outlive you goes in the report folder.
-- Start any server or background process as `setsid sh -c 'echo $$ > "$TMPDIR/pids/<name>"; exec cmd' &` (mkdir that `pids` dir first) and stop it before reporting, only via that file: `kill -- -<pid>`. Never `pkill -f` or `killall`.
 
 ## Never
 

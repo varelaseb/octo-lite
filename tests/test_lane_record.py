@@ -1229,7 +1229,6 @@ class LaneRecordTests(unittest.TestCase):
             "On a no, run nothing and record no result",
             # -experiment, #roles-load, #acceptance-self-improvement-(one-line, noise, tests-floor)
             "one `result` line, however many settings it sweeps",
-            "`octo-lite-lock CMD`",
             "beats the champion's by more than the noise",
             "every floor holds",
             "the tests of the code it touched",
@@ -1316,7 +1315,7 @@ class LaneRecordTests(unittest.TestCase):
         html = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
         order = re.findall(r'href="[^"]*#([\w-]+)"',
                            re.search(r'<p data-anchor="roles-every-role".*?</p>', html, flags=re.DOTALL).group(0)
-                           .split(" for an agent that installs them")[0])
+                           .split("\n")[0])  # its first sentence lists the rules
         rules = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8").split("\n\n")[1:]
         self.assertEqual([re.search(r"spec `#([\w-]+)`", rule).group(1) for rule in rules], order)
         self.assertEqual(order[1], "gates-list")

@@ -2,8 +2,9 @@
 in line, merge-path jobs first, short jobs beside them, while each one's
 share of memory is free, tells a waiting job its place, the jobs ahead of it,
 and what it waits on, tells a job the commit it starts on, pins each job to its
-CPUs and tells it their count, holds each job to its memory limit, runs a
-nested job at once on its outer job's CPUs under its limit, caps the jobs
+CPUs and tells it their count, holds each job to its memory limit, passes a
+stop on to its job, runs a nested job at once on its outer job's CPUs under
+its limit, caps the jobs
 naming a resource, keeps jobs of an earlier lock and a job that locks
 heavy.lock whole safe, and is also box-heavy. Spec:
 spec/domains/box-lock.spec.html, every criterion, one test each. Real flocks
@@ -83,6 +84,11 @@ SERVER = '(until [ -e "$0.end" ]; do sleep 0.02; done) & echo $! >"$0.server"; t
 # A heavy job that cleans up on Ctrl-C, taking a while, then exits 5.
 TRAP = ('trap \'sleep 1; touch "$0.cleaned"; exit 5\' INT; touch "$0.ran"; '
         'until [ -e "$0.end" ]; do sleep 0.02; done')
+# A heavy job holding a worker, which on a stop it ends and waits for, then
+# exits 6, as a test runner does; it records its own pid and the worker's, and
+# runs until the test ends it.
+STOPS = ('sleep 600 & echo "$$ $!" >"$0.pids"; trap \'kill $!; wait $!; exit 6\' TERM; '
+         f'touch "$0.ran"; {UNTIL_END}; kill $!')
 # A heavy job ending as a test runner does (annotateanything tests/suite.py):
 # it adopts what its own processes leave, and once the test ends it, ends
 # every child it holds, SIGKILL as a child outliving SIGTERM gets, then exits 3.
@@ -513,18 +519,43 @@ class LimitTest(BoxLockCase):
     def test_a_job_ends_when_its_lock_is_killed(self):
         self.ends_with_its_lock(["kill", "--kill-whom=main", "--signal=KILL"])
 
-    def test_a_job_ends_when_its_locks_process_group_hangs_up_or_is_ended(self):
-        # #lock-close: an ssh hangup, or kill -- -<pid> of the group the lock
-        # runs in, reaches the job's other processes too; the job outlives
-        # it, as a server it starts may
-        for sig in (signal.SIGHUP, signal.SIGTERM):
-            with self.subTest(sig.name):
-                name = f"mine-{sig.name}"
-                lock = self.spawn(name, self.boxed(name, job=f'trap "" HUP TERM; echo $$ >"$0.pid"; {JOB}'),
-                                  cwd=self.tmp, start_new_session=True)
-                self.wait_ran(name)
-                self.holds(name)
-                self.assert_ends(int(self.read(name, "pid")), lambda: os.killpg(lock.pid, sig))
+    def test_a_job_ends_when_its_locks_process_group_hangs_up(self):
+        # #lock-close: an ssh hangup of the group the lock runs in reaches the
+        # job's other processes too; the job outlives it, as a server it
+        # starts may. A stop is the job's to end on (#lock-stop).
+        lock = self.spawn("mine", self.boxed("mine", job=f'trap "" HUP; echo $$ >"$0.pid"; {JOB}'),
+                          cwd=self.tmp, start_new_session=True)
+        self.wait_ran("mine")
+        self.holds("mine")
+        self.assert_ends(int(self.read("mine", "pid")), lambda: os.killpg(lock.pid, signal.SIGHUP))
+
+    def stopped(self) -> str:
+        """Stop job mine's lock, as kill does by default, while job other of
+        the same command runs: every process of mine ends, its lock ends as
+        mine did, and other runs on (#lock-stop); mine's output."""
+        for name in ("mine", "other"):
+            self.start(name, job=STOPS)
+        self.wait_ran("mine", "other")
+        mine = [int(pid) for pid in self.read("mine", "pids").split()]
+        other = [int(pid) for pid in self.read("other", "pids").split()]
+        self.jobs["mine"].send_signal(signal.SIGTERM)
+        self.jobs["mine"].wait(30)
+        out = self.read("mine", "out") + "\n"
+        self.assertEqual(self.jobs["mine"].returncode, 6, out)  # as its job ended
+        self.assertEqual([pid for pid in mine if alive(pid)], [], "every process of the job ends")
+        self.assertEqual([pid for pid in other if alive(pid)], other, "the other job runs on")
+        self.assertIsNone(self.jobs["other"].poll(), "the other job's lock runs on")
+        return out
+
+    def test_a_stop_ends_the_job_held_to_a_limit_and_its_lock_as_it_did(self):
+        self.stopped()
+        self.holds("mine")
+
+    def test_a_stop_ends_the_job_held_to_no_limit_and_its_lock_as_it_did(self):
+        # #acceptance-lock-stop: no user service manager to reach, as
+        # #acceptance-lock-limit-none
+        self.env = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+        self.assertRegex(self.stopped(), UNHELD)
 
 
 class MergeTest(BoxLockCase):
