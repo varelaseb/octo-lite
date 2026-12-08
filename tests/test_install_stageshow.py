@@ -199,7 +199,9 @@ class PinnedInstallTest(CloneCase):
                 self.assertTrue((link / "node_modules/playwright-core").is_dir(), "no filming deps")
         status = run(["git", "-C", str(self.clone), "status", "--porcelain"], self.env)
         self.assertEqual(status.stdout, "", "the clone must hold no changed or untracked file")
+        ran = self.npm_log.read_text()
         self.install("--check")
+        self.assertEqual(self.npm_log.read_text(), ran, "the check must start no npm")
 
     def assert_skills_hold_only_tracked_files(self):
         status = run(["git", "-C", str(self.clone), "status", "--porcelain", "--ignored", "--", "skills"], self.env)
