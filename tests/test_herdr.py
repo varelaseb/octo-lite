@@ -414,9 +414,13 @@ class HerdrWrapperTest(unittest.TestCase):
         stub.chmod(0o755)
         # Nor a real claude: `claude stop JOB` logs and ends the stand-in
         # whose session record holds that jobId, removing its record, as
-        # Claude stops a background session.
+        # Claude stops a background session; it refuses under the env an
+        # agent's background-off settings give every command it runs, as
+        # Claude does.
         stub = bindir / "claude"
         stub.write_text('#!/usr/bin/env bash\necho "claude $*" >>"$FAKE_LOG"\n[[ "$1" == stop ]] || exit 0\n'
+                        'if [[ -n "$CLAUDE_CODE_DISABLE_AGENT_VIEW" ]]; then\n'
+                        '  echo "\'stop\' is disabled by CLAUDE_CODE_DISABLE_AGENT_VIEW." >&2; exit 1\nfi\n'
                         'for f in "$HOME"/.claude/sessions/*.json; do\n'
                         '  [[ "$(jq -r .jobId "$f")" == "$2" ]] && kill "$(jq -r .pid "$f")" && rm "$f"\n'
                         'done\nexit 0\n')
@@ -2516,7 +2520,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[:3], ["agent", "start", "orchestrator-worktree"])
         # spec/domains/herdr-transport.spec.html#acceptance-lane-claude-names:
         # the owner starts under the lane's name.
-        self.assertEqual(argv[-4:], ["--name", "orchestrator-worktree", "--agent", "orchestrator"])
+        self.assertEqual(self.claude_args()[-4:], ["--name", "orchestrator-worktree", "--agent", "orchestrator"])
 
     def test_start_codex_takes_the_orchestrator_contract(self):
         self.dialog.write_text("none\n")
@@ -2636,8 +2640,10 @@ class HerdrWrapperTest(unittest.TestCase):
         # conversation under job-1, a background session whose process carries
         # another pane's id. The reset stops it, ends the pane's Claude, and
         # resumes the conversation in the pane, so the hand-over and the goal
-        # carried come from it, and no copy of it runs elsewhere.
+        # carried come from it, and no copy of it runs elsewhere. Its caller
+        # runs under an agent's background-off env.
         p, pane, space, env = self.live_operator()
+        env["CLAUDE_CODE_DISABLE_AGENT_VIEW"] = "1"
         self.recorded(p, kind="interactive", parkedJobId="job-1")
         bg = self.claude(f"{space}:p9", f"{space}:t9", space, "s-bg", agent="meta-operator", name="ops-10")
         self.recorded(bg, kind="bg", jobId="job-1")
@@ -2704,6 +2710,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # pane, its role in its transcript, and a background one, its role
         # in its record, end, each named; the caller, a record left at a
         # reused pid, another role, and another Herdr session's operator stay.
+        # The caller runs under an agent's background-off env.
         p, pane, space, env = self.live_operator()
         claude = lambda n, sid, **kw: self.claude(f"{space}:p{n}", f"{space}:t{n}", space, sid, **kw)
         stray = claude(3, "s-stray", agent=None, name="ops-11")
@@ -2718,7 +2725,7 @@ class HerdrWrapperTest(unittest.TestCase):
             "bash", "-c", 'until [ -e "$GO" ]; do "$REAL_SLEEP" 0.05; done; "$0" --reload-operator --now >"$OUT";'
             ' echo $? >"$RC"; exec "$REAL_SLEEP" 600', str(ROOT / "scripts/octo-lite-start")),
             **{**self.reset_env(f"{space}:t4", **env), "GO": str(go), "OUT": str(out), "RC": str(rc),
-               "REAL_SLEEP": shutil.which("sleep")})
+               "REAL_SLEEP": shutil.which("sleep"), "CLAUDE_CODE_DISABLE_AGENT_VIEW": "1"})
         go.touch()
         self.assertTrue(self.until(rc.exists), "the reset never returned")
         self.assertTrue(self.until(lambda: not self.tagged_pids(f"{space}:t4", "--reload")), "the reload never ended")

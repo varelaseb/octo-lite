@@ -129,12 +129,13 @@ if [[ -n "$reload" ]]; then
   # the hand-over comes from the conversation that ran: that session's record,
   # of kind bg, holds the jobId the pane's record parked it under. Stopped, its
   # conversation kept, it resumes in the pane once the pane's Claude has ended.
+  # Claude refuses stop under the background-off env an agent caller passes on.
   session="$("$here/herdr-claude-session" "$pane")"
   job="$(jq -r '.parkedJobId // empty' <<<"$session")"
   bg="$([[ -z "$job" ]] || jq -c --arg j "$job" 'select(.kind == "bg" and .jobId == $j)' \
     "$HOME"/.claude/sessions/[0-9]*.json 2>/dev/null | head -1 || :)"
   if [[ -n "$bg" ]]; then
-    claude stop "$job" >/dev/null
+    env -u CLAUDE_CODE_DISABLE_AGENT_VIEW claude stop "$job" >/dev/null
     kill -TERM "$(jq -r .pid <<<"$session")"
     sid="$(jq -r .sessionId <<<"$bg")"
     transcript="$(printf '%s' "$HOME"/.claude/projects/*/"$sid".jsonl)"

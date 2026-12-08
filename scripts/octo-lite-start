@@ -67,7 +67,8 @@ if [[ "${1:-}" == --reload-operator ]]; then
   # operator's own, the one in its pane and the background session that one
   # parked its conversation under, which the reload brings home. They end
   # before the hand-over starts, so a caller that background session runs,
-  # which the bring-home stops, has ended them first.
+  # which the bring-home stops, has ended them first. Claude refuses stop under
+  # the background-off env an agent caller passes on.
   callers=" " p=$$
   while ((p > 1)); do callers+="$p "; s="$(<"/proc/$p/stat")"; read -r _ p _ <<<"${s##*) }"; done
   job="$(jq -r '.parkedJobId // empty' <<<"${session:-null}")"
@@ -86,7 +87,7 @@ if [[ "${1:-}" == --reload-operator ]]; then
     other="$(jq -r '.name // .sessionId' <<<"$rec")"
     if [[ "$(jq -r .kind <<<"$rec")" == bg ]]; then
       j="$(jq -r .jobId <<<"$rec")"
-      if [[ "$j" != "$job" ]] && claude stop "$j" >/dev/null; then echo "ended name=$other background=$j"; fi
+      if [[ "$j" != "$job" ]] && env -u CLAUDE_CODE_DISABLE_AGENT_VIEW claude stop "$j" >/dev/null; then echo "ended name=$other background=$j"; fi
     elif ! ours "/proc/$pid/environ" "HERDR_PANE_ID=$pane"; then
       at="$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^HERDR_PANE_ID=//p')"
       if kill -TERM "$pid"; then echo "ended name=$other pane=$at"; fi

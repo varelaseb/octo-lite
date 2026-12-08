@@ -234,20 +234,7 @@ ran.
 octo-lite-start --reload-operator [--now] [CHANGE]
 ```
 
-The operator reset, the one way the fleet operator changes hands
-(`spec/domains/herdr-transport.spec.html#transport-operator-reset`). It reloads
-the Claude in the pane the session's `operator.toml` names, never its caller's,
-LAST asking for the [operator brief](../../spec/domains/octo-lite.spec.html#roles-operator-brief)
-and FIRST pointing at it, each naming CHANGE, else a reset. A human resets the
-operator with `--now`, in a shell of the box or as a job for the box's browser
-agent; the fleet operator runs it on itself after a contract change, naming the
-change, without `--now`, as its turn's last step. With no Claude in that pane
-it starts a fresh operator there, or in a new tab of the operator's space when
-Herdr no longer has the pane, under the latest operator session's role, name,
-and goal; then it ends every other meta-operator Claude of the session, its
-caller's aside, naming each. A session with no `operator.toml` is refused, nothing
-ended. Start no fleet operator any other way, and tell no owner its pane: each
-reads it from `operator.toml` at each send (Send a report).
+The operator reset (`spec/domains/herdr-transport.spec.html#transport-operator-reset`).
 
 ## Find a pane's Claude session
 
@@ -373,12 +360,8 @@ out and never delivered, unread by a receiver that exits, or spent by a turn
 that dies on a rate limit), a lost result is read from the sender's pane when the owner's wait on it ends
 (`spec/domains/herdr-transport.spec.html#roles-goal`).
 
-So a brief names the agent its receiver reports to by pane and name, never by
-a messaging address, which goes stale once that agent is parked, resumed, or
-reloaded. A report to the fleet operator goes to `pane` in
-`$(octo-lite-state)/operator.toml`, read at each send, never from a brief, so an
-operator the reset started in a new pane is reached with no message announcing
-it (`spec/domains/herdr-transport.spec.html#transport-operator-reset`).
+Where a report to the fleet operator goes:
+`spec/domains/herdr-transport.spec.html#transport-operator-reset`.
 
 ## Wait on an agent
 

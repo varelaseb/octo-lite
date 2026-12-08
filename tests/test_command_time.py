@@ -99,7 +99,9 @@ class HookCase(unittest.TestCase):
 
     def operator(self, session: str | None = None, pane: str = "w9:p1") -> Path:
         """The operator of Herdr session session, else the caller's: its file."""
-        state = self.state / "octo-lite/sessions" / (session or self.env["HERDR_SESSION"])
+        env = {**self.env, "HERDR_SESSION": session or self.env["HERDR_SESSION"]}
+        state = Path(subprocess.run([ROOT / "scripts/octo-lite-state"], capture_output=True, text=True,
+                                    check=True, env=env).stdout.strip())
         state.mkdir(parents=True, exist_ok=True)
         (state / "operator.toml").write_text(f'pane = "{pane}"\n')
         return state / "operator.toml"
