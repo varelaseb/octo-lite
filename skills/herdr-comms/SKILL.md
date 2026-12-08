@@ -291,8 +291,10 @@ the line's name and role, none when it names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
-`pane=`. A resume that fails exits 1, its error output naming the target and
-the failed resume, never 69, so its sender sends it again. Every re-send does
+`pane=`; then the agent gets its goal back
+(`spec/domains/herdr-transport.spec.html#transport-wake-parked`). A resume
+that fails exits 1, its error output naming the target and the failed
+resume, never 69, so its sender sends it again. Every re-send does
 the same, so a target parked during a wait is resumed. `herdr-say --parked
 TARGET` prints that line, or exits 1. A log line that is not one JSON object
 is skipped and named once on stderr by its log and line number (spec
