@@ -1827,6 +1827,42 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr, r.stdout), (0, "", "pane=w1:p1\n"))
         self.assertEqual(self.calls().count("delivered w1:p1 PR merged: close out"), 1)
 
+    def say_to_resumed(self, *goals):
+        # herdr-say hi to a worker parked from pane w1:p7, which Herdr no longer
+        # has, so it resumes in pane w1:p1, replying ok to each send. Its
+        # session's transcript holds a goal_status for each of goals,
+        # (condition, end), the last its latest, ended as end names (met,
+        # failed) or not, compact as Claude writes it. Returns each message
+        # sent to w1:p1, in order.
+        self.log.unlink(missing_ok=True)
+        self.dialog.write_text("none\n")
+        self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role="implementer")
+        self.gone_file.write_text("w1:p7\nimplementer-ann-1\n")
+        project = Path(self.env["HOME"]) / ".claude/projects/-p-s-1"
+        project.mkdir(parents=True, exist_ok=True)
+        (project / "s-1.jsonl").write_text("".join(json.dumps({
+            "type": "attachment", "isSidechain": False, "attachment": {
+                "type": "goal_status", "met": end == "met", "condition": condition,
+                **({"failed": True} if end == "failed" else {})}}, separators=(",", ":")) + "\n"
+            for condition, end in goals))
+        r = self.say_to_claude("ok", "ok", target="w1:p7", message="hi", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual((r.returncode, r.stdout), (0, "pane=w1:p1\n"), r.stderr)
+        return re.findall(r"^agent prompt w1:p1 (.*) --wait ", self.calls(), re.M)
+
+    def test_say_gives_a_resumed_agent_its_latest_goal_after_the_message_met_or_not(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-goal-resume,
+        # transport-wake-parked: a goal its wait met is its outcome still.
+        for end in (None, "met"):
+            with self.subTest(end=end):
+                prompts = self.say_to_resumed(("an older goal", "failed"), ("ship ANN-1", end))
+                self.assertEqual(prompts, ["hi", "/goal ship ANN-1"])
+
+    def test_say_resumes_an_agent_with_no_goal_when_claude_judged_its_goal_failed_or_it_had_none(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-goal-resume-failed.
+        for goals in ([("an older goal", None), ("ship ANN-1", "failed")], []):
+            with self.subTest(goals=goals):
+                self.assertEqual(self.say_to_resumed(*goals), ["hi"])
+
     def test_a_second_message_to_a_resumed_owner_starts_no_second_copy(self):
         # spec/domains/herdr-transport.spec.html#acceptance-park-wake-once: the
         # old pane is gone, its name is live.
