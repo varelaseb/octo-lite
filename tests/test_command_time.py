@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -83,10 +84,18 @@ class HookCase(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "seed"], check=True)
         self.calls = 0
+        self.script = HOOK
 
     def hook(self, payload: dict | str) -> subprocess.CompletedProcess:
         text = payload if isinstance(payload, str) else json.dumps(payload)
-        return subprocess.run([str(HOOK)], input=text, capture_output=True, text=True, env=self.env)
+        return subprocess.run([str(self.script)], input=text, capture_output=True, text=True, env=self.env)
+
+    def session(self, session: str, name: str, source: str = "user", **record) -> None:
+        """Claude's own record of a session: herdr-spawn's --name is a user name."""
+        records = self.tmp / ".claude/sessions"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / f"{100 + len(list(records.iterdir()))}.json").write_text(json.dumps(
+            {"sessionId": session, "kind": "interactive", "name": name, "nameSource": source, **record}))
 
     def operator(self, session: str | None = None, pane: str = "w9:p1") -> Path:
         """The operator of Herdr session session, else the caller's: its file."""
@@ -473,13 +482,6 @@ class StallReportTests(HookCase):
         self.env["HERDR_PANE_ID"] = self.PANE
         self.session("s-owner", self.NAME)
 
-    def session(self, session: str, name: str, source: str = "user") -> None:
-        """Claude's own record of a session: herdr-spawn's --name is a user name."""
-        records = self.tmp / ".claude/sessions"
-        records.mkdir(parents=True, exist_ok=True)
-        (records / f"{100 + len(list(records.iterdir()))}.json").write_text(json.dumps(
-            {"sessionId": session, "kind": "interactive", "name": name, "nameSource": source}))
-
     def stop(self, session: str = "s-owner", **env: str | None) -> None:
         """The agent's turn ends on a dropped connection; the hook tells it nothing."""
         payload = {"session_id": session, "transcript_path": "/dev/null", "cwd": str(self.repo),
@@ -527,6 +529,90 @@ class StallReportTests(HookCase):
         self.stop(HERDR_SESSION="s3")
         self.stop()
         self.assertEqual([["w9:p1", self.TOLD]], self.messages(2, within=1.5))
+
+
+class ChangeNoticeTests(HookCase):
+    """spec/domains/octo-lite.spec.html#roles-contract-notice, criteria
+    #acceptance-contract-notice-once and #acceptance-contract-notice-owner:
+    the fixture is an octo-lite clone the hook runs from, the box's onboarding
+    file keeping two operating models, and Claude's record of each session,
+    started a minute ago; each file last changed an hour ago, until a test
+    changes it as a pull would."""
+
+    OPERATOR, OWNER = "w9:p1", "w9:p5"
+    TOOK = "octo-lite: this command took 1.2s."
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.clone = self.tmp / "octo-lite"
+        (self.clone / "scripts").mkdir(parents=True)
+        self.script = self.clone / "scripts" / HOOK.name
+        shutil.copy2(HOOK, self.script)
+        self.contract, self.part = self.clone / "agents/meta-operator.md", self.clone / "agents/parts/every-role.md"
+        self.models = [self.tmp / "aa/AGENTS.md", self.tmp / "bb/AGENTS.md"]
+        hour_ago = time.time() - 3600
+        for path in (self.contract, self.part, self.clone / "agents/orchestrator.md", *self.models):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("v1\n")
+            os.utime(path, (hour_ago, hour_ago))
+        self.operator(pane=self.OPERATOR)
+        (self.state / "octo-lite/onboarding.toml").write_text(
+            f'status = "done"\noperating_model = "{self.models[0]}"\n\n[operating_models]\n'
+            f'"owner/aa" = "{self.models[0]}"\n"owner/bb" = "{self.models[1]}"\n')
+        started = round((time.time() - 60) * 1000)
+        self.session("s-op", "ops-1", startedAt=started)
+        self.session("s-owner", "ann1-owner", startedAt=started)
+
+    def change(self, path: Path) -> None:
+        time.sleep(0.05)  # past the file clock's tick of the last command's record
+        path.write_text(path.read_text() + "v2\n")
+
+    def run_in(self, pane: str, session: str) -> str:
+        self.env["HERDR_PANE_ID"] = pane
+        return self.told(self.claude("git pull", 1234, session=session))
+
+    def notice(self, *named: str) -> str:
+        return (f"{self.TOOK} octo-lite change notice: since your session started,"
+                f" the box took a change to {', '.join(named)}.")
+
+    def test_operator_is_told_a_change_once(self) -> None:
+        # acceptance-contract-notice-once; it writes nothing into the clone.
+        self.change(self.contract)
+        clone = sorted(self.clone.rglob("*"))
+        self.assertEqual(self.notice(f"the meta-operator contract ({self.contract})"),
+                         self.run_in(self.OPERATOR, "s-op"))
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+        self.assertEqual(clone, sorted(self.clone.rglob("*")))
+
+    def test_each_later_change_is_named_at_the_next_command(self) -> None:
+        # roles-contract-notice: each file it or owners load, each operating
+        # model the box keeps, one gone as a torn-down worktree's is, skipped.
+        self.models[0].unlink()
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+        self.change(self.part)
+        self.change(self.models[1])
+        self.assertEqual(self.notice(f"the every-role part ({self.part})", f"the operating model ({self.models[1]})"),
+                         self.run_in(self.OPERATOR, "s-op"))
+        self.change(self.part)
+        self.assertEqual(self.notice(f"the every-role part ({self.part})"), self.run_in(self.OPERATOR, "s-op"))
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_lane_owner_is_told_nothing(self) -> None:
+        # acceptance-contract-notice-owner, the last pane one the operator's
+        # file names in part; the check starts no process, as it runs after
+        # every command of every agent.
+        self.change(self.clone / "agents/orchestrator.md")
+        spawns = self.tmp / "spawns.log"
+        self.env["FAKE_SPAWNS"] = str(spawns)
+        for pane in (self.OWNER, "w9:p"):
+            self.assertEqual(self.TOOK, self.run_in(pane, "s-owner"))
+        self.assertFalse(spawns.exists(), spawns.read_text() if spawns.exists() else "")
+
+    def test_a_failed_notice_adds_nothing(self) -> None:
+        # time-row-contract-notice, acceptance-hooks-inform-rule.
+        self.change(self.contract)
+        (self.state / "octo-lite/onboarding.toml").write_text("not [toml")
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
 
 
 class HooksInformRuleTests(HookCase):
