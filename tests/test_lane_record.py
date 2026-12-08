@@ -538,12 +538,19 @@ class LaneRecordTests(unittest.TestCase):
     def test_operator_reloads_itself_from_its_brief(self) -> None:
         # spec #roles-contract-change, #roles-operator-brief, #roles-standing-rule,
         # #acceptance-contract-change-operator(-dialogue, -brief),
-        # herdr-transport spec #transport-reload: a merged change to its own contract
-        # or the operating model reaches the fleet operator by a reload it starts on
-        # itself, handing over through its brief.
+        # herdr-transport spec #transport-reload, #transport-operator-reset,
+        # #roles-contract-notice: a change to its own contract or the operating
+        # model, however the box pulled it, reaches the fleet operator once the
+        # change notice names it, by the operator reset it runs on itself,
+        # handing over through its brief.
         text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
-        self.assertIn("run `herdr-spawn --reload \"$HERDR_PANE_ID\" '<last message>' '<first message>'` "
-                      "as your turn's last step", text)
+        self.assertIn("The change notice, after a shell command you run, names it, once (spec "
+                      "`#roles-contract-notice`): act on that notice, never on who pulled.", text)
+        self.assertIn("run `octo-lite-start --reload-operator '<change>'` as your turn's last step", text)
+        self.assertNotIn("herdr-spawn --reload", text)
+        # A fresh operator tells no owner its pane (#acceptance-operator-takeover).
+        self.assertNotIn("Operator is now", text)
+        self.assertIn("Message no owner: each reads your pane from `operator.toml` at each send.", text)
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)
         self.assertIn("asks the human again none of the asks its queue holds (Writing to the human): your reply to an "
@@ -933,7 +940,8 @@ class LaneRecordTests(unittest.TestCase):
                 "to the owner pane your brief names as a [report](../skills/herdr-comms/SKILL.md#send-a-report), "
                 "natively when you run on Claude and that pane has a live Claude session, else with `herdr-say`. "
                 + REPORT_ADDRESS + " " + REPORT_CONFIRM + " If none is confirmed, send it once, "
-                "naming the owner pane, as a report to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`). "
+                "naming the owner pane, as a report to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`, "
+                "read at that send, herdr-transport spec `#transport-operator-reset`). "
                 "Then stop, whatever the last result.",
                 output,
                 role,
@@ -957,6 +965,9 @@ class LaneRecordTests(unittest.TestCase):
             "Claude and the recipient's pane has a live Claude session, else with `herdr-say`. " + REPORT_ADDRESS + " "
             + REPORT_CONFIRM,
             output)
+        # #transport-operator-reset: the operator's pane is read at each send, never from a brief.
+        self.assertIn("The operator's pane is `pane` in `$(octo-lite-state)/operator.toml`, read at each send, never "
+                      "from your brief (herdr-transport spec `#transport-operator-reset`).", output)
         self.assertIn(
             "Send an owner your own reports the same way, natively when you run on Claude and that owner's pane has a "
             "live Claude session, else with `herdr-say`. " + REPORT_ADDRESS + " " + REPORT_CONFIRM,
@@ -1113,7 +1124,7 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("when its change alters a behavior or value a spec of the goal's repository states, "
                       "amend its commit with that spec's edit, written by you", scientist)
         # Each scientist is briefed with the spawn name its log lines, ids, and lookup key on.
-        self.assertIn("your pane, and its own spawn name.", bullet("Team"))
+        self.assertIn("you by pane and name, and its own spawn name.", bullet("Team"))
         inputs = scientist.split("## Required inputs", 1)[1].split("## Rules", 1)[0]
         self.assertIn("your spawn name, which your log lines' `by`, your ids, and your teammate lookup key on", inputs)
 

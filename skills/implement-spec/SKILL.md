@@ -158,7 +158,8 @@ when they do not install dependencies, change branches or generate files there.
 
 Consume completed results at the next owner wake, before optional status work,
 and continue integration or the next ready task in that turn. Keep one integrator
-owner for the lane's integration branch. Every worker brief names the owner pane.
+owner for the lane's integration branch. Every worker brief names the owner by pane and name,
+never by a messaging address ([Send a report](../herdr-comms/SKILL.md#send-a-report)).
 The owner waits for the worker's result message, or for its one wait on that
 worker to end (`agents/orchestrator.md`).
 Record one truthful current state, next action and dependency.

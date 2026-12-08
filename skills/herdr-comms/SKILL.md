@@ -193,13 +193,13 @@ installs its own, as the every-role part's packages rule says
 ## Reload an agent
 
 ```
-herdr-spawn --reload "$HERDR_PANE_ID" LAST FIRST
+herdr-spawn --reload [--now] PANE LAST FIRST
 ```
 
 Replaces a running Claude agent with a fresh session in its own pane
-(`spec/domains/herdr-transport.spec.html#transport-reload`), as the fleet
-operator takes a changed contract. Run it on your own pane as the last step of
-a turn: it returns at once and goes on in a session of its own, so it outlives
+(`spec/domains/herdr-transport.spec.html#transport-reload`), as the operator
+reset (below) does for the fleet operator. An agent runs it on its own pane,
+`"$HERDR_PANE_ID"`, as the last step of a turn: it returns at once and goes on in a session of its own, so it outlives
 the Claude it ends. Once the agent has gone quiet, idle for ten minutes at one
 Herdr state with nothing typed into its prompt, it sends LAST, which asks for
 the hand-over, by `herdr-say`. Any message the agent is sent, or text typed into
@@ -221,6 +221,33 @@ background tasks, its waits included, end with it, and its conversation stays
 in its transcript, unread by the fresh session. A pane with no Claude session
 (Codex, pi) is refused with exit 65, nothing ended. A LAST send that does not
 exit 0 ends the reload, the agent kept as it was.
+
+`--now` is for a reload a human asks for, run from any shell of the box: it
+waits only until the agent is idle with nothing typed into its prompt, never
+the ten quiet minutes. A pane whose Claude sent its conversation to a
+background session is brought home first: the reload stops that background
+session, its conversation kept, ends the pane's Claude, and resumes that
+conversation in the pane, so the hand-over comes from the conversation that
+ran.
+
+```
+octo-lite-start --reload-operator [--now] [CHANGE]
+```
+
+The operator reset, the one way the fleet operator changes hands
+(`spec/domains/herdr-transport.spec.html#transport-operator-reset`). It reloads
+the Claude in the pane the session's `operator.toml` names, never its caller's,
+LAST asking for the [operator brief](../../spec/domains/octo-lite.spec.html#roles-operator-brief)
+and FIRST pointing at it, each naming CHANGE, else a reset. A human resets the
+operator with `--now`, in a shell of the box or as a job for the box's browser
+agent; the fleet operator runs it on itself after a contract change, naming the
+change, without `--now`, as its turn's last step. With no Claude in that pane
+it starts a fresh operator there, or in a new tab of the operator's space when
+Herdr no longer has the pane, under the latest operator session's role, name,
+and goal; then it ends every other meta-operator Claude of the session, its
+caller's aside, naming each. A session with no `operator.toml` is refused, nothing
+ended. Start no fleet operator any other way, and tell no owner its pane: each
+reads it from `operator.toml` at each send (Send a report).
 
 ## Find a pane's Claude session
 
@@ -345,6 +372,13 @@ such a later notice, so no report arrives twice. If it is lost anyway (timed
 out and never delivered, unread by a receiver that exits, or spent by a turn
 that dies on a rate limit), a lost result is read from the sender's pane when the owner's wait on it ends
 (`spec/domains/herdr-transport.spec.html#roles-goal`).
+
+So a brief names the agent its receiver reports to by pane and name, never by
+a messaging address, which goes stale once that agent is parked, resumed, or
+reloaded. A report to the fleet operator goes to `pane` in
+`$(octo-lite-state)/operator.toml`, read at each send, never from a brief, so an
+operator the reset started in a new pane is reached with no message announcing
+it (`spec/domains/herdr-transport.spec.html#transport-operator-reset`).
 
 ## Wait on an agent
 
