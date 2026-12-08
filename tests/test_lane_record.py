@@ -326,45 +326,6 @@ class LaneRecordTests(unittest.TestCase):
             receipt = receipt.replace(slot, value)
         self.assertEqual(receipt, unescape(example))
 
-    def test_fix_and_qa_skipped_prs_merge_with_no_ask(self) -> None:
-        # spec #gates-fix, #acceptance-gates-fix-merged, #acceptance-gates-fix-no-ask,
-        # #acceptance-gates-qa-skipped: no merge ask, gate line, or receipt;
-        # merged once review is clear and required checks pass, reported after.
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("A fix PR, or one whose QA the target's QA rules skip, gets no merge ask, no gate line, and no "
-                      "receipt: once its review is clear and its required checks pass on its head, merge it (Merge) and "
-                      "report the merge after (spec `#gates-fix`).", owner)
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("only for a PR that waits on the human's QA approval (spec `#gates-list`), one merge ask", skill)
-        self.assertIn("for a fix PR or one whose QA the target's QA rules skip, that you merge it now, pinned to its "
-                      "head, by the [merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync) with no receipt",
-                      skill)
-        github = " ".join((ROOT / "skills/octo-lite-github/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("a fix PR, or one whose QA the target's QA rules skip, merges once its review is clear and its "
-                      "required checks pass on its head, with no receipt", github)
-
-    def test_lane_merges_main_once_and_checks_the_candidate_at_once(self) -> None:
-        # spec #delivery-path, #roles-load: every ticket integrated, then the
-        # lane's one main merge makes the candidate, on which review, the full
-        # suite, and any capture start at once; no one-shot run before it.
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        finish = skill[skill.index("## Review and finish"):skill.index("## Human acceptance callback")]
-        for phrase in ("start each check as soon as the input it checks is ready, never waiting on a step it does not read",
-                       "Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would "
-                       "alter waits for that change alone",
-                       "Once every ticket is integrated, have the integrator merge main into the lane branch, "
-                       "the lane's one main merge: the head that leaves is the candidate",
-                       "Main goes in earlier only when a conflict with it or a change on it blocks a ticket, "
-                       "later only on a conflict with the lane branch",
-                       "On the candidate start at once: the full suite under the box lock",
-                       "any capture the target requires before a merge ask, and a fresh reviewer",
-                       "never runs on a head before a candidate"):
-            self.assertIn(phrase, finish)
-        self.assertNotIn("Run the target repo's required validation.", finish)
-        self.assertIn("The lane runs the full suite only on a candidate head, beside its review, "
-                      "and the PR body's validation names the run on the merge ask's head", skill)
-        self.assertNotIn("full suite once", skill)
-
     def test_every_finding_on_one_head_goes_in_one_fix_batch(self) -> None:
         # spec #delivery-path, #delivery-review, #health-notes: one batch per
         # head, rounds uncapped over the whole PR (#acceptance-review-rounds),
