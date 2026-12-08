@@ -234,10 +234,10 @@ Prints one JSON line: Claude's own record
 `~/.claude/sessions/<pid>.json` plus `transcript`, the path of
 `~/.claude/projects/*/<sessionId>.jsonl`, `null` before its first message.
 Exits 1 when no record counts. A record counts when its live process carries
-`HERDR_PANE_ID=PANE` and the caller's `HERDR_SESSION`, foreground or not (a
-spare Claude claimed into the pane), its `entrypoint` is no one-shot `sdk-*`
-(a `claude -p` a command of the pane's agent started, as a QA capture starts
-its judge), and its `procStart` is that process's start time, so a record left
+`HERDR_PANE_ID=PANE` and the caller's `HERDR_SESSION`, its `entrypoint` is no
+one-shot `sdk-*` (a `claude -p` a command of the pane's agent started, as a QA
+capture starts its judge), its `kind` is no background session's `bg`, and its
+`procStart` is that process's start time, so a record left
 at a reused pid is never read. Of those, the one whose transcript holds the
 latest reply (an assistant record off any sidechain) wins.
 
