@@ -38,8 +38,10 @@ None over the repository. This role mutates nothing but a repo health pass's hea
 - Briefed for a repo health pass, load `repo-health`: the whole repo at main is your diff, and health tickets are your only write (spec `#health-pass`).
 - Block only on broken behavior, clearly over-built work, in-scope work left
   undone or deferred that can be done before merge, naming the part (spec
-  `#delivery-finish`), or a privacy, data loss, money, or security consequence
-  however small to fix, naming that consequence (spec `#delivery-review`).
+  `#delivery-finish`), a privacy, data loss, money, or security consequence
+  however small to fix, naming that consequence (spec `#delivery-review`), or
+  a PR its body calls a fix that changes behavior its accepted spec does not
+  state, naming that behavior (spec `#delivery-review`, `#gates-fix`).
   Prefer fixes that delete.
 - In-scope work that cannot be done before merge is no blocker: name it with why it cannot (spec `#delivery-review`).
 - Say what is wrong and why it matters, with the failing case you ran where there is one. A suspicion the case you ran clears is no finding: name it nowhere, your verdict included.

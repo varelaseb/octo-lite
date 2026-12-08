@@ -28,10 +28,11 @@ Without consent, keep work in local commits and report where it is.
   key and treat GitHub issues as read-only context unless the operator
   explicitly asks for a GitHub issue operation.
 - During Linear-first shaping, `.octo-lite/drafts/<slug>.md` is only a local
-  working artifact until the operator approves mutation to Linear/specs.
+  working artifact until its final text goes to Linear and specs, as
+  [consent](#consent) allows.
 - In GitHub-first target repos, `.octo-lite/drafts/<slug>.md` is canonical until
-  the operator approves GitHub mutation; after finalization, the GitHub issue
-  body and `octo-lite:ready` label are the issue source of truth.
+  its final text goes to GitHub, as [consent](#consent) allows; after that, the
+  GitHub issue body and `octo-lite:ready` label are the issue source of truth.
 - The evolving draft PR is the durable shaping and delivery surface.
 - Specs under `spec/` own behavior and ADRs under `spec/adr/` own decisions;
   both outrank stale Linear, GitHub issue, or PR text.
@@ -58,8 +59,9 @@ For Linear-first work, do not create, update, close, label, or comment on GitHub
 issues unless the operator explicitly asks for that exact GitHub issue mutation.
 Update Linear and specs instead.
 
-For GitHub-first work, do not mutate GitHub during shaping until the operator
-approves the final mutation. After approval:
+For GitHub-first work, mutate GitHub during shaping only once the draft is
+final, and only as [consent](#consent) allows, with no ask of the human
+(octo-lite spec `#gates-list`). Then:
 
 1. Create or update exactly one GitHub issue with the approved draft body.
 2. Create `octo-lite:ready` if missing.
@@ -96,41 +98,47 @@ Do not create extra workflow labels unless the operator explicitly asks.
 
 ## Merge And Linear Sync
 
-- Merge to the main branch is the active owning agent's mechanical execution of
-  an accepted PR, bound to explicit human instruction. Acceptance follows the
-  worklane. An explicit instruction to merge a named PR accepts that exact head
-  unless the human says otherwise. A mechanical update onto accepted main made
-  before the human's go (merge main in, never rebase or force-push) does not
-  require renewed acceptance when behavior and scope are unchanged. After the
-  go the head changes only when the merge or queue refuses it, for a conflict
-  (main goes in) or a failure on the combined build (a fix batch); that update
-  moves the head, so the pinned merge stops and the new head needs a fresh go. A
-  human statement assigning the current lane ownership is sufficient for this
-  action. No worker merges, no agent decides acceptance, and no agent merges
-  unaccepted work. Required failed checks remain blockers until fixed or
+- Merging to the main branch is the lane owner's step; no worker and no fleet
+  operator merges, no agent decides acceptance, and no agent merges unaccepted
+  work. Which PRs wait on the human is octo-lite spec `#gates-list` alone: a
+  fix PR, or one whose QA the target's QA rules skip, merges once its review is
+  clear and its required checks pass on its head, with no receipt, and you
+  report the merge after (spec `#gates-fix`); every other PR merges only on its
+  delivered-work receipt on the PR, never on a message's words (spec
+  `#acceptance-receipt`). Required failed checks remain blockers until fixed or
   durably waived through a repository-approved path.
-- At the go, check the PR head is the accepted commit and required checks
-  pass, then record acceptance as the receipt comment on the PR (octo-lite spec
-  `#acceptance-receipt`) and merge pinned to that commit at once, never merging
-  main first (spec `#gates-merge-check`, `#delivery-path`); a repo with a merge
-  queue takes the merge as a queue entry. Every receipt the merge needs, an
-  addendum receipt included, is on the PR first. Run them as one chain, so a
-  receipt that cannot be recorded, or a head that moved, means no merge;
-  report why. Write the receipt first with your file tool to
-  `<receipt file>` in your scratch folder:
+- The receipt: for an Accept and merge hand-off on its QA evidence you record
+  it, written first with your file tool to `<receipt file>` in your scratch
+  folder, `<accepted sha>` the head the merge ask named; a go the fleet operator
+  relays it records and names to you (spec `#gates-chat-acceptance`):
 
 ```text
 Acceptance receipt: human "<words>" (<date>) accepts and merges PR #<pr> at <accepted sha>. Recorded by <agent name>.
 ```
 
+- Merge check (spec `#gates-merge-check`): the PR head is the accepted
+  commit, or adds to it only main merges, commits that only rename or
+  renumber, and fix batches whose review is clear; required checks pass on that
+  head; every receipt the merge needs, an addendum receipt included, is on the
+  PR. Then merge pinned to that head at once, never merging main first (spec
+  `#delivery-path`); a repo with a merge queue takes the merge as a queue entry.
+  A receipt you record runs in one chain before it, so a receipt that cannot
+  be recorded means no merge; report why:
+
 ```sh
-gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --match-head-commit <accepted sha>
+gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --match-head-commit <head sha>
 ```
 
-- `<accepted sha>` is the full sha. A merge set to run once checks pass is
-  that chain after `gh pr checks <pr> --watch --fail-fast &&`, never `--auto`,
-  so a head pushed after the human's go is never merged. On Claude, run it as a
-  background task of your own.
+- The go covers the PR, not one head: the head changes only when the merge or
+  queue refuses it, for a conflict (main goes in) or a failure on the combined
+  build (a fix batch), and the head that leaves merges under the same go, with
+  no fresh ask. A mechanical update onto main (merge main in, never rebase or
+  force-push) changes no behavior or scope.
+- `<head sha>` is the full sha of the head you checked. A merge set to run once
+  checks pass is that merge after `gh pr checks <pr> --watch --fail-fast &&`,
+  never `--auto`, so a commit the go does not cover, pushed after it, is never
+  merged; a pinned merge that finds a moved head does not happen, and you
+  report it. On Claude, run it as a background task of your own.
 - The merge completes the worklane only once `gh pr view <pr> --json state`
   reads `MERGED`, a queue entry watched until it merges or the queue refuses
   it (the head then changes, as above). Move the primary Linear issue to Done, the
@@ -150,6 +158,4 @@ gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --matc
   unless the operator explicitly asks.
 - Do not create extra PRs for the same issue.
 - No worker or reviewer role merges or approves as the human reviewer.
-- Only the active owning agent receiving explicit human acceptance and merge
-  instruction executes the merge, per Merge And Linear Sync above; no agent
-  merges unaccepted work or decides acceptance itself.
+- Only the lane owner merges, per Merge And Linear Sync above.

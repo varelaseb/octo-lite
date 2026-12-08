@@ -1,5 +1,5 @@
 // spec-chat runtime v0.1 — hydrates semantic islands and mounts the annotation layer.
-// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept typed-kept-mounted video-moment wake-reason
+// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus jev-pending-any keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept typed-kept-mounted video-moment wake-reason
 // Transports: FSA (file://, primary) | HTTP review-serve (http(s)://, secondary).
 // Same spools, same event schema either way. See DESIGN.md.
 // Classic script, NOT a module: browsers CORS-block module scripts on file:// pages,
@@ -90,8 +90,10 @@ const state = {
   openReplies: new Set(), // thread ids whose replies are open in place in the conversation (threads #replies-collapse)
   commentMode: false,
   panelOpen: false,
+  waking: '',            // the wake state's text while a hand-off waits, as its last events read told (wakeText)
   activeThread: null,
   composer: null,        // {anchorId, target, quote, holder}
+  saved: null,           // the id of a comment just saved, its thread shown in the conversation once drawn (threads #stream-new)
   charts: new Map(),     // sectionAnchor -> {chart, config, el}
   specMtime: null,
   loopsStarted: false,
@@ -197,7 +199,7 @@ const ui = {
   gone: new Set(),       // thread ids whose quote the page's text no longer holds, as it answered
   sent: '',              // the marks last sent to that frame
   lastTbd: null,         // the question Next TBD last showed
-  picked: null,          // the thread a pin picked before its page's threads were read, focused once they are
+  picked: null,          // a pick waiting on its page's next read, taken once it is in (takePick)
   base: null,            // {page, base}: the base a held spec page at that address reads, once resolved (heldBase)
 };
 const SHELL_PAGE = { hello: (origin, data) => shellHello(origin, data), message: data => shellMessage(data) };
@@ -869,11 +871,17 @@ function coveragePair(item) {
   return null;
 }
 
+// jev-suggestions #pending-any, project-rules #pending: an item whose question waits on the general LLM, the one
+// pending item that shows, as the wheel; a plain Jev pending item shows nothing.
+function jevWaits(item) {
+  return item.state === 'pending' && item.escalated === true;
+}
+
 function coverageGapFlags(items) {
   const values = new Map();
   const ensure = (anchor, side) => {
     const key = side + ':' + anchor;
-    if (!values.has(key)) values.set(key, { anchor, side, verifies: false, unavailable: false, pending: false });
+    if (!values.has(key)) values.set(key, { anchor, side, verifies: false, unavailable: false, pending: false, waiting: false });
     return values.get(key);
   };
   for (const item of Array.isArray(items) ? items : []) {
@@ -889,11 +897,13 @@ function coverageGapFlags(items) {
       value.verifies ||= verifies;
       value.unavailable ||= unavailable;
       value.pending ||= pending;
+      value.waiting ||= jevWaits(item);
     }
   }
   return [...values.values()].flatMap(value => {
-    if (!value.anchor) return [];
-    if (value.verifies || value.pending) return [];
+    if (!value.anchor || value.verifies) return [];
+    if (value.waiting) return [{ anchor: value.anchor, side: value.side, state: 'pending' }];
+    if (value.pending) return [];
     if (value.unavailable) return [{ anchor: value.anchor, side: value.side, state: 'unavailable', label: 'Jev unavailable' }];
     return [{ anchor: value.anchor, side: value.side, state: 'gap',
       label: value.side === 'story' ? 'No criterion covers this' : 'No story backs this' }];
@@ -1817,15 +1827,21 @@ function handoffObservation(events, nowMs) {
   return Number.isFinite(createdAt) && nowMs - createdAt >= 30000 ? 'queued' : 'waiting';
 }
 
-// wake is the X-Spec-Chat-Wake value: the host's wake state, and for failed "; " and its URI-encoded reason (host-wake #wake-states).
-function handoffAgentText(observation, wake, last) {
+// The wake state's text while a hand-off waits, else none (host-wake #wake-states). wake is the X-Spec-Chat-Wake value:
+// the host's wake state, and for failed "; " and its URI-encoded reason.
+function wakeText(observation, wake) {
+  if (!observation) return '';
   const cut = wake ? wake.indexOf('; ') : -1;
   const state = cut < 0 ? wake : wake.slice(0, cut);
   const reason = cut < 0 ? '' : decodeURIComponent(wake.slice(cut + 2));
-  if (observation && state === 'failed') return '· wake failed' + (reason ? ': ' + reason : '') + '; send a new chat message to resume';
-  if (observation === 'waiting' || (observation === 'queued' && (state === 'deferred' || state === 'retrying'))) return '· handed off, waiting for agent';
-  if (observation === 'queued') return '· automatic wake did not occur; send a new chat message to resume';
-  return last ? '· agent last event ' + new Date(last.body.createdAt).toLocaleTimeString() : '· no agent events yet';
+  if (state === 'failed') return '· wake failed' + (reason ? ': ' + reason : '') + '; send a new chat message to resume';
+  if (observation === 'waiting' || state === 'deferred' || state === 'retrying') return '· handed off, waiting for agent';
+  return '· automatic wake did not occur; send a new chat message to resume';
+}
+
+// The review sidebar's head after its thread count: the wake state while a hand-off waits, else the agent's last event.
+function handoffAgentText(observation, wake, last) {
+  return wakeText(observation, wake) || (last ? '· agent last event ' + new Date(last.body.createdAt).toLocaleTimeString() : '· no agent events yet');
 }
 
 function ingest(events, force = false) {
@@ -1868,6 +1884,10 @@ function corpusFlags(items) {
   for (const item of Array.isArray(items) ? items : []) {
     if (!item || item.kind !== 'corpus' || !item.id) continue;
     const anchor = String(item.id);
+    if (jevWaits(item)) {
+      result.push({ anchor, state: 'pending' });
+      continue;
+    }
     if (item.state === 'unavailable') {
       if (seenUnavailable.has(anchor)) continue;
       seenUnavailable.add(anchor);
@@ -1894,6 +1914,7 @@ function corpusTargetLink(target) {
 }
 
 function goToJevTarget(target) {
+  if (NARROW.matches) openPanel(false); // #markers-arrival: a phone's open sidebar covers the page, so it goes away first
   const value = String(target || '');
   const hash = value.indexOf('#');
   const path = hash < 0 ? '' : value.slice(0, hash);
@@ -1923,7 +1944,7 @@ function followLink(href) {
  */
 const JEV_NOTE_GROUPS = ['evidence', 'conflict', 'coverage', 'rule', 'type', 'neutral'];
 const JEV_RECONCILE_LABELS = new Set(['Contradicts', 'Oversteps', 'Overstepped by']);
-// Cross-lane labels (#cross-lane-finding); a pending lane item is an unanswered question and never a note.
+// Cross-lane labels (#cross-lane-finding); a pending lane item is a checking line only while it waits on the LLM.
 const JEV_LANE_LABELS = { contradicts: 'Contradicts', oversteps: 'Oversteps', 'overstepped by': 'Overstepped by' };
 const jevNoteSources = [jevSuggestionNotes, evidenceNotes];
 const jevPopoverState = { element: null, marker: null, closeTimer: 0, wired: false };
@@ -1974,6 +1995,12 @@ const JEV_QUESTIONS = {
 };
 function jevNeutralNote(anchor, question) {
   return { anchor, group: 'neutral', state: 'unavailable', text: 'Jev unavailable', sentence: 'Jev could not check ' + JEV_QUESTIONS[question], level: null };
+}
+
+// project-rules #pending: a question waiting on the general LLM (jevWaits) is one checking line where its answer will
+// show, in its answer's group, so the answer takes its place; what names the check. Its marker is the wheel.
+function jevCheckingNote(anchor, group, what) {
+  return { anchor, group, state: 'pending', text: 'checking ' + what + '…', level: null };
 }
 
 // project-rules #dismiss: one click that Jev is wrong about the item a card shows. Drops that item at once, ends any
@@ -2073,16 +2100,14 @@ function jevCardNote(anchor, group, level, sentence, card) {
 
 // project-rules #marks, #card-variants: a marked rule the spec misses is the missed-rule card on the Acceptance
 // criteria heading; a candidate on its own criterion is the candidate card, its anchor in place of a name; a check
-// escalated to the LLM and still unanswered is a wheel in the marker's place; a failed LLM fallback is the neutral
+// escalated to the LLM and still unanswered is its checking line, naming it; a failed LLM fallback is the neutral
 // Jev unavailable note naming the rule (#q-fallback); anything else, a candidate elsewhere included, shows nothing.
 function jevRuleNote(item) {
   if (!item.id || !item.text || !item.target) return null;
   const rule = { target: item.target, text: item.text, name: item.name, home: item.home, served: item.served };
   const candidate = item.kind === 'candidate';
   const title = candidate ? '#' + item.id : jevRuleTitle(rule);
-  if (item.state === 'pending') {
-    return item.escalated ? { anchor: item.id, group: 'rule', state: 'pending', text: 'checking ' + title + '…' } : null;
-  }
+  if (item.state === 'pending') return jevWaits(item) ? jevCheckingNote(item.id, 'rule', title) : null;
   if (candidate) {
     if (item.state !== 'label') return null;
     // Mark as rule is a hand-off: a draft asking the criterion's owner to mark it (#card-mark-as-rule).
@@ -2112,6 +2137,7 @@ function jevSuggestionNotes() {
     if (note) notes.push(note);
   }
   for (const flag of coverageGapFlags(state.jev.items)) {
+    if (flag.state === 'pending') { notes.push(jevCheckingNote(flag.anchor, 'coverage', JEV_QUESTIONS[flag.side])); continue; }
     if (flag.state !== 'gap') { notes.push(jevNeutralNote(flag.anchor, flag.side)); continue; }
     const note = { anchor: flag.anchor, group: 'coverage', state: 'label', text: flag.label,
       level: markLevel(state.jev, flag.side === 'story' ? 'no-criterion' : 'no-story'),
@@ -2124,7 +2150,9 @@ function jevSuggestionNotes() {
   jevBatch(gaps, 'Ask about all gaps', 'Add a criterion for each story, or name the story for each criterion:');
   if (state.readingView) {
     for (const item of state.jev.items) {
-      if (item.kind === 'audience' && item.id && item.state === 'unavailable') notes.push(jevNeutralNote(item.id, 'audience'));
+      if (item.kind !== 'audience' || !item.id) continue;
+      if (item.state === 'unavailable') notes.push(jevNeutralNote(item.id, 'audience'));
+      else if (jevWaits(item)) notes.push(jevCheckingNote(item.id, 'neutral', JEV_QUESTIONS.audience));
     }
     return notes;
   }
@@ -2140,6 +2168,10 @@ function jevSuggestionNotes() {
   };
   // Cross-lane marks compare against target main, not the Git focus base, so they show in either view (#cross-lane-finding).
   for (const item of state.jev.items) {
+    if (item && item.kind === 'lane' && item.id && jevWaits(item)) {
+      notes.push(jevCheckingNote(String(item.id), 'conflict', JEV_QUESTIONS.corpus));
+      continue;
+    }
     const label = item && item.kind === 'lane' && item.state === 'label' && item.id ? JEV_LANE_LABELS[item.label] : null;
     const link = label ? corpusTargetLink(item.target) : null;
     if (!link) continue;
@@ -2148,6 +2180,7 @@ function jevSuggestionNotes() {
   }
   const gitFocus = jevGitFocus();
   for (const flag of gitFocus ? corpusFlags(state.jev.items) : []) {
+    if (flag.state === 'pending') { notes.push(jevCheckingNote(flag.anchor, 'conflict', JEV_QUESTIONS.corpus)); continue; }
     if (flag.state !== 'label') { notes.push(jevNeutralNote(flag.anchor, 'corpus')); continue; }
     if (flag.rule) {
       // project-rules #card-variants: a mark whose other clause is a marked rule is that rule's card, in its place.
@@ -2165,6 +2198,7 @@ function jevSuggestionNotes() {
   for (const item of state.jev.items) {
     if (item.kind !== 'type' || !item.id) continue;
     if (item.state === 'unavailable') notes.push(jevNeutralNote(item.id, 'type'));
+    else if (jevWaits(item)) notes.push(jevCheckingNote(item.id, 'type', JEV_QUESTIONS.type));
     else if (item.state === 'label' && JEV_TYPE_LABELS[item.label]) {
       const text = JEV_TYPE_LABELS[item.label];
       notes.push({ anchor: item.id, group: 'type', state: 'label', text, level: null,
@@ -2342,7 +2376,9 @@ function jevNotesByAnchor() {
       if (!note || !note.anchor || !note.text || !JEV_NOTE_GROUPS.includes(note.group)) continue;
       const anchor = String(note.anchor);
       const notes = byAnchor.get(anchor) || [];
-      if (note.group === 'neutral' && notes.some(other => other.group === 'neutral' && other.sentence === note.sentence)) continue;
+      // A neutral or checking line that says what one already there says shows once, as for one check of many pairs.
+      const words = other => other.group + ' ' + other.state + ' ' + (other.sentence || other.text);
+      if ((note.group === 'neutral' || note.state === 'pending') && notes.some(other => words(other) === words(note))) continue;
       notes.push(note);
       byAnchor.set(anchor, notes);
     }
@@ -2355,16 +2391,19 @@ function mountJevMarker(holder, notes) {
   const marker = document.createElement('button');
   marker.type = 'button';
   marker.className = 'hx-jev-marker';
-  const attention = notes.some(note => note.level === 'important');
+  // project-rules #pending: while any of its checks waits on the LLM the marker is the wheel, in its place and calm
+  // neutral color, its answered notes in its popover; the answers swap in once none waits.
+  const pending = notes.some(note => note.state === 'pending');
+  marker.dataset.pending = String(pending);
+  const attention = !pending && notes.some(note => note.level === 'important');
   marker.dataset.attention = String(attention);
-  const passed = !attention && notes.some(note => note.group === 'evidence' && note.passed);
+  const passed = !pending && !attention && notes.some(note => note.group === 'evidence' && note.passed);
   marker.dataset.passed = String(passed);
   // #markers-color: a light red dot when any note is Warning at the human level, below ! and the green check.
-  marker.dataset.warning = String(!attention && !passed && notes.some(note => note.level === 'warning'));
-  // Only escalated checks here: the marker is the pending wheel, its hover sentence its name (project-rules #pending).
-  const pending = notes.every(note => note.state === 'pending');
-  marker.dataset.pending = String(pending);
-  marker.setAttribute('aria-label', (pending ? '' : 'Jev notes: ') + notes.map(note => note.sentence || note.text).join('; '));
+  marker.dataset.warning = String(!pending && !attention && !passed && notes.some(note => note.level === 'warning'));
+  // A wheel alone is named by its hover sentence (#pending-motion).
+  const checking = notes.every(note => note.state === 'pending');
+  marker.setAttribute('aria-label', (checking ? '' : 'Jev notes: ') + notes.map(note => note.sentence || note.text).join('; '));
   marker.setAttribute('aria-haspopup', 'dialog');
   marker.setAttribute('aria-expanded', 'false');
   marker.jevNotes = notes;
@@ -2373,11 +2412,20 @@ function mountJevMarker(holder, notes) {
   marker.addEventListener('focus', () => openJevPopover(marker));
   marker.addEventListener('blur', event => { if (!jevPopoverKeeps(event.relatedTarget)) closeJevPopover(); });
   marker.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openJevPopover(marker); });
-  // Rows cannot hold a positioned child; the marker sits inside the row's last cell (a cell, never a pin).
-  (holder.tagName === 'TR' ? holder.cells[holder.cells.length - 1] || holder : holder).appendChild(marker);
+  // Rows cannot hold a positioned child; the marker sits inside the row's last cell (a cell, never a pin). It goes before
+  // the block's pins, which a redraw keeps, so it leads them in keyboard order too (threads #pin-clear).
+  const parent = holder.tagName === 'TR' ? holder.cells[holder.cells.length - 1] || holder : holder;
+  parent.insertBefore(marker, parent.querySelector(':scope > .hx-pin'));
   placeJevMarker(marker);
   wireJevPopover();
   return marker;
+}
+
+// The right edge of the room the page leaves on screen: the body's content edge, left of the thread dock's column or
+// the open panel (CSS), and never past the screen's.
+function pageEdge() {
+  const body = document.body;
+  return Math.min(document.documentElement.clientWidth, body.getBoundingClientRect().right - parseFloat(getComputedStyle(body).paddingRight));
 }
 
 // Center the marker on the first rendered line of its anchor, without moving any text. It sits in
@@ -2387,7 +2435,7 @@ function placeJevMarker(marker) {
   const parent = marker.offsetParent;
   if (!holder || !parent || !document.createTreeWalker) return;
   marker.dataset.inset = String(holder.tagName === 'TR');
-  if (marker.getBoundingClientRect().right > document.documentElement.clientWidth) marker.dataset.inset = 'true';
+  if (marker.getBoundingClientRect().right > pageEdge()) marker.dataset.inset = 'true';
   const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT, {
     acceptNode: node => node.nodeValue.trim() && !node.parentElement.closest(UNREAD) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
   });
@@ -2696,7 +2744,7 @@ const DOC_CSS = `
 /* document presentation: the spec file stays lean; the dialect's look lives here, every value from the design set the
    chrome CSS opens with (spec-page-design #document) */
 :where(:root){color-scheme:light dark;--spec-paper:var(--ui-page);--spec-ink:var(--ui-ink);--spec-muted:var(--ui-muted);--spec-hairline:var(--ui-border);--spec-link:var(--ui-link);--spec-soft:var(--ui-surface-soft)}
-:where(body){margin:0;background:var(--spec-paper);color:var(--spec-ink);padding-bottom:100px}
+:where(body){margin:0;background:var(--spec-paper);color:var(--spec-ink)}
 article.spec{max-width:720px;margin:0 auto;padding:40px 24px;font:var(--ui-weight-regular) 15px/1.6 var(--ui-font)}
 article.spec header{margin-bottom:28px}
 article.spec h1{font-size:var(--ui-text-2xl);font-weight:var(--ui-weight-semibold);line-height:1.2;margin:6px 0 8px;letter-spacing:-.01em}
@@ -2707,7 +2755,6 @@ article.spec pre{white-space:pre-wrap;overflow-wrap:anywhere}
 article.spec a{color:var(--spec-link)}
 [data-render-target]{border:1px solid var(--spec-hairline);border-radius:var(--ui-radius);background:var(--spec-soft);margin:6px 0 10px}
 @media(max-width:640px){
-:where(body){padding-bottom:calc(112px + env(safe-area-inset-bottom))}
 article.spec{padding:24px 16px}
 article.spec h1{font-size:var(--ui-text-xl)}
 }`;
@@ -2912,10 +2959,20 @@ body > .hx-steps{position:sticky;top:0;z-index:860;margin:0;background:var(--ui-
 /* toolbar */
 .hx-toolbar{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);display:flex;gap:var(--ui-space-1);align-items:center;background:var(--ui-page);border:1px solid var(--ui-border);border-radius:var(--ui-radius);box-shadow:0 8px 28px var(--ui-shadow);padding:var(--ui-space-1);z-index:900;font:var(--ui-text-sm) var(--ui-font)}
 .hx-toolbar button{font:var(--ui-weight-semibold) var(--ui-text-xs) var(--ui-font);border:none;background:transparent;border-radius:var(--ui-radius-sm);padding:var(--ui-space-2) var(--ui-space-3);min-height:var(--ui-space-6);cursor:pointer;color:var(--ui-ink)}
-.hx-toolbar button:disabled{cursor:default;opacity:.45}
+/* a disabled toolbar control dims; so does Hand off with nothing to hand off on the comment UI page and in a layer's box,
+   as on a phone's toolbar, which holds the spec page's (shell #shell-ui-page, comment-layer #ui-same) */
+.hx-toolbar button:disabled,:is(.hx-comment-ui,.hx-layer-box) #hx-handoff:disabled{cursor:default;opacity:.45}
 .hx-toolbar button[aria-pressed=true]{background:var(--ui-draft-soft);color:var(--ui-draft)}
 .hx-toolbar .hx-status{color:var(--ui-muted);font-size:var(--ui-text-xs);padding:0 var(--ui-space-2)}
 .hx-toolbar .hx-offline{font-size:var(--ui-text-xs);font-weight:var(--ui-weight-semibold);padding:0 var(--ui-space-2)}
+/* the page ends clear of the toolbar, at the height it measures (--hx-dock-space), whatever the document's own
+   stylesheet: at full scroll its last block, answer buttons and pins included, sits above it. A held page draws no
+   toolbar; a mockup page's stage and rounds keep their own room. */
+body:has(> .hx-toolbar):where(:not(:has(.hx-mockup))){padding-bottom:calc(var(--hx-dock-space,0px) + 2 * var(--ui-space-6))}
+/* and ends left of the thread dock's column, as wide as it measures with its inset (--hx-thread-dock-space): at every
+   width and scroll no pin, marker, or answer button lies under the dock (threads #pin-clear). The open panel's room
+   takes its place on a desktop. */
+body:has(> .hx-thread-dock):where(:not(:has(.hx-mockup))){padding-right:var(--hx-thread-dock-space,0px)}
 /* panel */
 .hx-panel{position:fixed;top:0;right:0;width:330px;height:100vh;background:var(--ui-page);color:var(--ui-ink);border-left:1px solid var(--ui-border);z-index:800;display:none;flex-direction:column;font:var(--ui-text-sm) var(--ui-font);box-shadow:none}
 .hx-panel.open{display:flex}
@@ -2926,6 +2983,9 @@ body.hx-panel-open{padding-right:330px}
    fit beside Conversation and its count, and wraps only when longer than that line. */
 .hx-panel-head{--hx-head-control:var(--ui-space-6);--hx-head-gap:var(--ui-space-2);--hx-gear-inset:var(--ui-space-2);--hx-toggle-inset:var(--ui-space-2);position:relative;min-height:44px;padding:var(--ui-space-3) calc(var(--hx-gear-inset) + var(--hx-head-control) + var(--hx-head-gap)) var(--ui-space-3) calc(var(--hx-toggle-inset) + var(--hx-head-control) + var(--hx-head-gap));box-sizing:border-box;border-bottom:1px solid var(--ui-border);font-weight:var(--ui-weight-semibold);overflow-wrap:anywhere}
 .hx-panel-head :is(.hx-sub,.hx-count){display:inline-block;font-weight:var(--ui-weight-regular);font-size:var(--ui-text-xs);color:var(--ui-muted)}
+/* the head's wake state on the toolbar's status line too, on a phone while the sidebar is closed, whole (host-wake #wake-states-where) */
+.hx-status-wake{display:none}
+@media(max-width:640px){body:not(.hx-panel-open) .hx-status-wake{display:inline}body:not(.hx-panel-open) .hx-toolbar .hx-status:has(.hx-status-wake){white-space:normal;overflow-wrap:anywhere}}
 .hx-panel-toggle{position:absolute;top:var(--ui-space-2);left:var(--hx-toggle-inset);width:var(--hx-head-control);height:var(--hx-head-control);border:1px solid var(--ui-border);background:var(--ui-surface);border-radius:var(--ui-radius-sm);color:var(--ui-muted);cursor:pointer;display:grid;place-items:center;padding:0}
 .hx-panel-toggle:hover{background:var(--ui-page);color:var(--ui-ink)}
 .hx-panel-gear{position:absolute;top:var(--ui-space-2);right:var(--hx-gear-inset);width:var(--hx-head-control);height:var(--hx-head-control);border:1px solid var(--ui-border);background:var(--ui-surface);border-radius:var(--ui-radius-sm);color:var(--ui-muted);cursor:pointer;display:grid;place-items:center;padding:0}
@@ -3036,10 +3096,13 @@ body.hx-panel-open .hx-thread-dock{opacity:0;transform:translateX(10px);pointer-
 .hx-pin[data-s=resolved]{background:var(--ui-surface)!important;color:var(--ui-resolved)!important;border:2px solid var(--ui-resolved)!important}
 .hx-pin.active{box-shadow:0 0 0 3px var(--ui-pin-ring),0 2px 8px var(--ui-shadow)!important}
 [data-anchor]:where(:not(.hx-mockup-fit *)){position:relative}
-/* A block with a marker and a corner pin reserves a right column: marker on the first line, pin below it. */
-[data-anchor]:has(> .hx-pin[data-column]){padding-right:var(--ui-space-6);min-height:calc(.5lh + 42px)}
+/* A block holding pins reserves a right column for them, as tall as its lowest pin (placePins): its marker beside its
+   first line, its pins below it; a row's in its last cell. */
+[data-anchor]:has(> .hx-pin[data-column]){padding-right:var(--ui-space-6);min-height:var(--hx-pins-end)}
 [data-anchor]:has(> .hx-pin[data-column]) > .hx-jev-marker,.hx-pin[data-column]{left:auto;right:0}
-tr[data-anchor]:has(> .hx-pin[data-column]) > :has(> .hx-jev-marker){box-sizing:content-box;padding-right:var(--ui-space-6);height:calc(.5lh + 42px)}
+tr[data-anchor]:has(> .hx-pin[data-column]) > :is(td,th):not(:has(~ :is(td,th))){box-sizing:content-box;padding-right:var(--ui-space-6);height:var(--hx-pins-end)}
+[data-anchor]:has(> .hx-pin[data-column][data-tag=below]){padding-right:calc(var(--hx-pins-width) + var(--ui-space-2))}
+tr[data-anchor]:has(> .hx-pin[data-column][data-tag=below]) > :is(td,th):not(:has(~ :is(td,th))){padding-right:calc(var(--hx-pins-width) + var(--ui-space-2))}
 body.hx-comment [data-anchor]{cursor:copy}
 body.hx-comment [data-anchor]:hover:not(:has(:is(h1,h2,h3,h4,h5,h6,p,li,ul,ol,table,tr,td,th,blockquote,pre,code,nav,figcaption,button,input,select,textarea,label,a,output,summary,video,svg,[data-render-target]):hover)){outline:2px dashed var(--ui-draft);outline-offset:6px}
 body.hx-comment [data-anchor] :is(h1,h2,h3,h4,h5,h6,p,li,td,th,blockquote,pre,code,nav,figcaption,button,label,a,output,summary,video):hover{outline:1.5px dashed var(--ui-draft);outline-offset:4px;border-radius:var(--ui-radius-sm)}
@@ -3239,6 +3302,7 @@ a.hx-jev-pop-text{text-decoration:underline;text-underline-offset:2px}
 .hx-place-notice{margin:var(--ui-space-2) 0;padding:var(--ui-space-2);border-left:3px solid var(--ui-draft);background:var(--ui-draft-soft);color:var(--ui-draft);font-size:var(--ui-text-xs);line-height:1.35}
 .hx-orphan-hint .hx-btn{margin:0}
 .hx-pin-jev{position:absolute;left:calc(100% + 4px);top:50%;transform:translateY(-50%);width:max-content;max-width:120px;color:var(--ui-resolved);background:var(--ui-resolved-soft);border:1px solid var(--ui-resolved);border-radius:var(--ui-radius-pill);padding:0 var(--ui-space-1);font:var(--ui-weight-semibold) var(--ui-text-xs)/1.4 var(--ui-font);white-space:nowrap;pointer-events:none}
+.hx-pin[data-tag=below] > .hx-pin-jev{left:auto;right:0;top:calc(100% + 4px);transform:none;width:min-content;max-width:none;white-space:normal;text-align:center}
 /* banner */
 .hx-banner{position:fixed;top:0;left:0;right:0;background:var(--ui-pass);color:var(--ui-page);font:var(--ui-weight-semibold) var(--ui-text-sm) var(--ui-font);padding:var(--ui-space-2) var(--ui-space-4);z-index:950;display:flex;gap:var(--ui-space-3);align-items:center;justify-content:center}
 /* error overlay (#error-overlay): under the top line, at most a fifth of the screen, its lines scrolling within it */
@@ -3297,8 +3361,10 @@ a.hx-jev-pop-text{text-decoration:underline;text-underline-offset:2px}
 .hx-toolbar button{min-height:44px;flex:1 1 auto;padding:var(--ui-space-2) var(--ui-space-3);touch-action:manipulation}
 .hx-toolbar .hx-handoff{display:contents}
 .hx-toolbar .hx-status{flex:1 0 100%;min-width:0;padding:0 var(--ui-space-2) var(--ui-space-1);overflow:hidden;text-align:center;text-overflow:ellipsis;white-space:nowrap}
+body:has(> .hx-toolbar):where(:not(:has(.hx-mockup))){padding-bottom:calc(var(--hx-dock-space,0px) + var(--ui-space-5) + env(safe-area-inset-bottom))}
 .hx-panel{width:100vw;height:100dvh;max-height:100dvh;border-left:0;box-sizing:border-box;padding-bottom:calc(var(--hx-dock-space,0px) + var(--ui-space-3) + env(safe-area-inset-bottom))}
 body.hx-panel-open{padding-right:0;overflow:hidden}
+body:has(> .hx-thread-dock):where(:not(:has(.hx-mockup))){padding-right:var(--hx-thread-dock-space,0px)} /* kept under the open panel, so the page holds still */
 .hx-mockup{flex-direction:column;gap:var(--ui-space-4);padding:var(--ui-space-3) var(--ui-space-3) calc(var(--hx-dock-space,112px) + var(--ui-space-5) + env(safe-area-inset-bottom))}
 .hx-mockup-slot{flex:none;width:100%}
 .hx-dir-row{display:flex;flex-direction:column;gap:var(--ui-space-6)}
@@ -3336,8 +3402,8 @@ body.hx-focused-sheet .hx-thread-ring{z-index:870;box-shadow:0 0 0 3px var(--ui-
 .hx-handoff .hx-btn{flex:1 1 auto;margin:0}
 .hx-pin{width:44px!important;height:44px!important;touch-action:manipulation}
 .hx-qmark{width:44px!important;height:44px!important;top:-16px!important;right:-16px!important;touch-action:manipulation}
-[data-anchor]:has(> .hx-pin[data-column]){padding-right:calc(var(--ui-space-6) + var(--ui-space-4));min-height:calc(.5lh + 66px)}
-tr[data-anchor]:has(> .hx-pin[data-column]) > :has(> .hx-jev-marker){padding-right:calc(var(--ui-space-6) + var(--ui-space-4));height:calc(.5lh + 66px)}
+[data-anchor]:has(> .hx-pin[data-column]){padding-right:calc(var(--ui-space-6) + var(--ui-space-4))}
+tr[data-anchor]:has(> .hx-pin[data-column]) > :is(td,th):not(:has(~ :is(td,th))){padding-right:calc(var(--ui-space-6) + var(--ui-space-4))}
 .hx-pin-jev{left:auto;right:calc(100% + 4px);max-width:110px;text-align:right}
 .hx-jev-note{margin:var(--ui-space-2) var(--ui-space-4) 0}
 .hx-jev-marker::before{inset:-14px 0 -14px -28px}
@@ -3350,9 +3416,9 @@ tr[data-anchor]:has(> .hx-pin[data-column]) > :has(> .hx-jev-marker){padding-rig
 .hx-toast{bottom:calc(112px + env(safe-area-inset-bottom));max-width:calc(100vw - 24px);box-sizing:border-box;text-align:center}
 .hx-layer-control{width:44px;height:44px;touch-action:manipulation}
 .hx-layer-close{width:44px;height:44px;touch-action:manipulation}
-.hx-layer-box{width:auto;max-width:none;max-height:75dvh}
+.hx-layer-box{inset:auto 8px 8px;width:auto;max-width:none;max-height:75dvh}
 .hx-layer .hx-toast{bottom:calc(18px + env(safe-area-inset-bottom))}
-.hx-comment-ui .hx-panel{width:auto;height:auto;max-height:none}
+.hx-comment-ui .hx-panel{width:auto;height:auto;max-height:none;padding:0}
 .hx-comment-ui .hx-panel-close{top:var(--ui-space-1);touch-action:manipulation}
 .hx-comment-ui .hx-handoff .hx-btn{flex:1 1 auto}
 .hx-comment-ui .hx-toast{bottom:calc(72px + env(safe-area-inset-bottom))}
@@ -3494,6 +3560,13 @@ function mountUI() {
   dock.setAttribute('aria-label', 'Review conversations');
   dock.innerHTML = '<button class="hx-dock-open" id="hx-dock-open" type="button" aria-label="Open review sidebar">' + ICONS.threads + '<span class="hx-unread-badge" id="hx-unread-badge" aria-hidden="true" hidden></span></button><div class="hx-dock-threads" id="hx-dock-threads"></div>';
   document.body.appendChild(dock);
+  // The page ends left of the dock's column (CSS --hx-thread-dock-space): measured as it mounts, so the page is laid out
+  // beside it before its kept place is restored, then in the frame after each resize (measureTopNext). Hidden under a
+  // phone's sheet, the dock keeps its room, so the page under the sheet holds still.
+  const dockRoom = () => dock.offsetWidth && document.documentElement.style.setProperty('--hx-thread-dock-space',
+    dock.offsetWidth + parseFloat(getComputedStyle(dock).right) + 'px');
+  dockRoom();
+  new ResizeObserver(() => requestAnimationFrame(dockRoom)).observe(dock);
 
   const panel = document.createElement('aside');
   panel.className = 'hx-panel';
@@ -3644,7 +3717,14 @@ function openPanel(open) {
   dock.toggleAttribute('inert', state.panelOpen);
   dock.setAttribute('aria-hidden', String(state.panelOpen));
 }
-function status(msg) { const el = document.getElementById('hx-status'); if (el) el.textContent = msg; }
+// The toolbar's status line, and after it the wake state the head shows, which only a phone with the sidebar closed
+// shows there (host-wake #wake-states-where; the CSS).
+function status(msg) {
+  const el = document.getElementById('hx-status');
+  if (!el) return;
+  el.textContent = msg;
+  if (state.waking) el.append(Object.assign(document.createElement('span'), { className: 'hx-status-wake', textContent: ' ' + state.waking }));
+}
 
 // `spot`: the step, moment, and box the comment carries (review-state #model-fields-spot).
 function openComposer(anchorId, target, quote, text = '', spot = {}) {
@@ -3734,6 +3814,7 @@ function saveMessage(c, text) {
     if (lane && c.kind === 'comment') body.lane = lane;
     if (stage) body.stage = stage;
   }
+  if (c.kind === 'comment') state.saved = body.id;
   save(body, c.route);
   toast((c.kind === 'edit' ? 'Edit' : c.kind === 'reply' ? 'Reply' : 'Comment') + ' saved as draft — hand off when ready');
   refresh();
@@ -3796,6 +3877,8 @@ function renderThreadDock() {
 }
 
 function renderPanel() {
+  const saved = state.saved;
+  state.saved = null;
   if (LAYER_SERVICE) return renderLayer(true);
   const wrap = document.getElementById('hx-threads');
   if (!wrap) return;
@@ -3844,7 +3927,6 @@ function renderPanel() {
     nodes.push(composerCard(c, host ? 'New comment' : label({ anchorId: c.anchorId, target: c.target })));
   }
   drawChildren(wrap, nodes);
-  if (open) wrap.scrollTop = stick || (state.composer && state.composer.kind === 'comment') ? wrap.scrollHeight : top;
   // On the comment UI page the head also names the page, or the host page's open item (shell #shell-ui-page).
   const named = COMMENT_UI ? contextName() : '';
   document.getElementById('hx-count').textContent = (named ? named + ' · ' : '') + conversationCount(shown.size, questions.length);
@@ -3857,12 +3939,28 @@ function renderPanel() {
   const nextButton = document.getElementById('hx-next-tbd');
   nextButton.hidden = !handoffState.nextTbd;
   nextButton.textContent = tbdCountLabel('Next TBD', handoffState.openTbds);
+  // Scrolled once the head and the hand-off bar have their heights, which the stream's own follows.
+  if (open) {
+    wrap.scrollTop = stick || (state.composer && state.composer.kind === 'comment') ? wrap.scrollHeight : top;
+    threadInView(wrap, saved);
+  }
   // threads #focus: on a desktop the focused thread fills the panel over the conversation dimmed; on a phone it is a sheet.
   renderFocus(document.getElementById('hx-stream'), document.querySelector('.hx-panel'), NARROW.matches && !COMMENT_UI);
   renderThreadDock();
   renderThreadHighlight();
   scheduleVideos(); // the box of a comment being written, or of one no longer written (threads #video-rail)
   if (MOCKUP_SPEC) updateStepBar();
+}
+
+// threads #stream-new: a comment just saved shows its new thread, which unanswered questions may close below, so the
+// stream at its bottom can hold it out of view.
+function threadInView(list, id) {
+  const entry = id && [...list.querySelectorAll('[data-thread]')].find(e => e.dataset.thread === id);
+  if (!entry) return;
+  const shown = list.getBoundingClientRect(), at = entry.getBoundingClientRect();
+  const top = shown.top + (parseFloat(getComputedStyle(list).paddingTop) || 0);
+  if (at.top < top) list.scrollTop -= top - at.top;
+  else if (at.bottom > shown.bottom) list.scrollTop += Math.min(at.bottom - shown.bottom, at.top - top);
 }
 
 // threads #questions: each open TBD question of the page, in page order: its block, its words, and its answer buttons;
@@ -4715,11 +4813,13 @@ function renderThreadHighlight() {
   ring.style.height = (Math.max(rect.height, 8) + 8) + 'px';
 }
 
-function pinPos(b, holder) {
+// Where a pin sits in its block: a chart's on the point it marks; in the block's column (pinColumn), at the top of what
+// it marks, never above the marker's tap pad; else at the top right of what it marks.
+function pinPos(b, holder, column) {
   const t = b.target;
-  if (!t) return cornerPos(holder);
-  const info = chartInfoFor(b);
-  if (info && ['datum', 'axis-x', 'axis-y', 'target'].includes(t.type)) {
+  if (!t) return cornerPos(holder, column);
+  const info = chartSpot(b);
+  if (info) {
     try {
       const hR = holder.getBoundingClientRect(), cR = info.el.getBoundingClientRect();
       if (t.type === 'datum') {
@@ -4745,9 +4845,9 @@ function pinPos(b, holder) {
     } catch { /* fall through */ }
   }
   if (t.type === 'text') {
-    // beside the text's first line, in the block's pin corner or column, so it covers no text
+    // beside the text's first line, in the block's pin corner or column
     const r = textTargetRect(holder, t.key || b.quote);
-    const corner = cornerPos(holder);
+    const corner = cornerPos(holder, column);
     if (r) {
       const top = Math.round(r.top - holder.getBoundingClientRect().top - holder.clientTop);
       return corner.column ? { column: true, top: Math.max(corner.top, top) } : { top, left: corner.left };
@@ -4758,10 +4858,31 @@ function pinPos(b, holder) {
     const el = resolveElement(holder, t.key);
     if (el) {
       const hR = holder.getBoundingClientRect(), eR = el.getBoundingClientRect();
+      if (column) return { column: true, top: Math.max(cornerPos(holder, column).top, Math.round(eR.top - hR.top - holder.clientTop)) };
       return { top: eR.top - hR.top - 4, left: Math.min(shownWidth(holder) - 28, eR.right - hR.left - 12) };
     }
   }
-  return cornerPos(holder); // orphan/text fallback
+  return cornerPos(holder, column); // orphan/text fallback
+}
+
+// The chart a thread marks a point of, or null.
+function chartSpot(b) {
+  const t = b.target;
+  return (t && ['datum', 'axis-x', 'axis-y', 'target'].includes(t.type) && chartInfoFor(b)) || null;
+}
+
+// jev-suggestions #markers-pin-clear: a spec page's block holds its pins in a right column it reserves, so at every
+// width no pin covers its text, an element such as an answer button, its marker, or another pin. A chart's pin marks
+// its point on the chart; a mockup frame and an embedding app keep their own layout, each pin at the top right of what
+// it marks, unless the block has a marker.
+function pinColumn(b, holder) {
+  if (chartSpot(b)) return false;
+  return !(MOCKUP_SPEC || EMBED_REVIEW_DIR) || Boolean(blockMarker(holder));
+}
+
+// A block's Jev marker: a row's sits in its last cell (mountJevMarker).
+function blockMarker(holder) {
+  return holder.querySelector(holder.tagName === 'TR' ? ':scope > :is(td,th) > .hx-jev-marker' : ':scope > .hx-jev-marker');
 }
 
 // A pin's place is in screen pixels: in a zoomed mockup frame the pin keeps its own size (mockups #review-fit), so a
@@ -4770,22 +4891,61 @@ function shownWidth(holder) {
   return holder.clientWidth * (holder.currentCSSZoom || 1);
 }
 
-// Block corner, or, when the block has its own Jev marker, the block's reserved right column
-// directly below the marker's tap pad (its ::before), so the pin covers neither the marker nor text.
-function cornerPos(holder) {
-  const marker = holder.querySelector(holder.tagName === 'TR' ? ':scope > :is(td,th) > .hx-jev-marker' : ':scope > .hx-jev-marker');
-  if (!marker) return { top: 4, left: shownWidth(holder) - 30 };
+// The top of a block's column, directly below its marker's tap pad (its ::before) when it has one, so a pin covers
+// neither the marker nor text; else the block's top right corner.
+function cornerPos(holder, column) {
+  if (!column) return { top: 4, left: shownWidth(holder) - 30 };
+  const marker = blockMarker(holder);
+  if (!marker) return { column: true, top: 0 };
   const pad = parseFloat(getComputedStyle(marker, '::before').bottom) || 0;
   const top = marker.getBoundingClientRect().bottom - pad - holder.getBoundingClientRect().top - holder.clientTop;
   return { column: true, top: Math.ceil(top) }; // right edge by CSS, so a table's later reflow keeps it
 }
 
+// A column pin's Looks resolved tag (jev-suggestions #feature-resolved) shows beside it, right of its block, where the
+// page leaves it room on screen; else, as on a phone, under the pin in the column, which widens to hold it (CSS
+// --hx-pins-width), set before any pin's place is measured, so the block's text is laid out beside it and no tag covers
+// it (threads #pin-clear). Each pin's `below` is how far its tag reaches under it.
+function tagPins(placed) {
+  const edge = pageEdge();
+  const widths = new Map();
+  for (const p of placed) {
+    const tag = 'column' in p.pin.dataset && p.pin.querySelector(':scope > .hx-pin-jev');
+    p.below = 0;
+    if (!tag || p.holder.getBoundingClientRect().right + 4 + tag.offsetWidth <= edge) continue;
+    p.pin.dataset.tag = 'below';
+    p.below = 4 + tag.offsetHeight;
+    widths.set(p.holder, Math.max(widths.get(p.holder) || 0, p.pin.offsetWidth, tag.offsetWidth));
+  }
+  for (const [holder, width] of widths) holder.style.setProperty('--hx-pins-width', width + 'px');
+}
+
+// Each pin's place, measured once every pin is in its block, so each block's column is reserved and its text laid out
+// beside it. A column's pins stack down in the order of what they mark, none over another, and its block is at least
+// as tall as the lowest, so none reaches the next block (CSS --hx-pins-end).
+function placePins(placed) {
+  const size = NARROW.matches ? 44 : 24;
+  tagPins(placed);
+  for (const p of placed) p.pos = pinPos(p.b, p.holder, 'column' in p.pin.dataset);
+  const ends = new Map();
+  for (const { pin, holder, pos, below } of placed.sort((a, b) => a.pos.top - b.pos.top)) {
+    const top = pos.column && ends.has(holder) ? Math.max(pos.top, ends.get(holder) + 4) : pos.top;
+    pin.style.top = top + 'px';
+    if (pos.column) ends.set(holder, top + size + below);
+    else pin.style.left = Math.max(0, Math.min(pos.left, shownWidth(holder) - size)) + 'px';
+  }
+  for (const [holder, end] of ends) holder.style.setProperty('--hx-pins-end', end + 2 * holder.clientTop + 'px'); // its borders too
+}
+
+// threads #root-chip-same: a redraw (on a change, a resize, and every 2 s) keeps each pin whose thread still stands on
+// the same block, the same element shown as its thread now folds, so a press split by a redraw still opens it and a
+// focused pin keeps focus; it drops only the pin of a thread gone or moved to another block.
 function renderPins() {
-  document.querySelectorAll('.hx-pin').forEach(p => p.remove());
-  renderVideos(); // threads #video-rail: a video's threads mark its rail
-  if (PROTOTYPE_ROUTE) return prototypeMarks(); // its held frames draw them in their own content (#prototype-route)
+  const standing = new Map([...document.querySelectorAll('.hx-pin')].map(pin => [pin.dataset.thread, pin]));
+  const placed = [];
   let n = 0;
-  for (const th of state.threads.values()) {
+  // a prototype route's held frames draw its pins in their own content (#prototype-route)
+  for (const th of PROTOTYPE_ROUTE ? [] : state.threads.values()) {
     n++;
     const b = placedMark(th.ev);
     const holder = findAnchor(b.anchorId);
@@ -4793,37 +4953,46 @@ function renderPins() {
     // mockups #step-threads-pin: on a mockup page a pin shows only while its thread's step shows, and only on a shown part
     // (an answer's block sits in the page's questions, which show in the conversation).
     if (MOCKUP_SPEC && (!showsAtStep(th) || !holder.getClientRects().length)) continue;
-    const pos = pinPos(b, holder);
-    const pin = document.createElement('button');
+    let pin = standing.get(th.id);
+    if (pin && pin.parentNode === holder) standing.delete(th.id);
+    else {
+      // before a question mark on its part, which a redraw keeps, so pins lead it in keyboard order
+      pin = holder.insertBefore(document.createElement('button'), holder.querySelector(':scope > .hx-qmark'));
+      pin.addEventListener('click', e => { e.stopPropagation(); selectThread(pin.thread, true); });
+    }
+    pin.thread = th;
+    // as a new pin: placePins sets its place and tag afresh
+    for (const name of [...pin.getAttributeNames()]) pin.removeAttribute(name);
     pin.className = 'hx-pin' + (state.activeThread === th.id ? ' active' : '');
     pin.dataset.s = th.status;
     pin.dataset.thread = th.id;
     const hinted = looksResolved(th);
-    pin.textContent = '';
     const number = document.createElement('span');
     number.className = 'hx-pin-number';
     number.textContent = th.number || n; // a held page's numbers are the comment UI page's (#shell-msg-marks)
-    pin.appendChild(number);
+    const parts = [number];
     if (hinted) {
       pin.dataset.jev = 'resolved';
       const marker = document.createElement('span');
       marker.className = 'hx-pin-jev';
       marker.textContent = 'Looks resolved';
-      pin.appendChild(marker);
+      parts.push(marker);
     }
     if (waitsOnReviewer(th)) { // threads #unread
       pin.dataset.waiting = '';
-      pin.appendChild(waitingDot());
+      parts.push(waitingDot());
     }
+    // its parts change only when what they show does, so the part a press went down on stays for its release
+    if (parts.length !== pin.childNodes.length || parts.some((part, i) => !part.isEqualNode(pin.childNodes[i]))) pin.replaceChildren(...parts);
     pin.title = (hinted ? 'Looks resolved · ' : '') + label(b);
     pin.setAttribute('aria-label', (hinted ? 'Looks resolved: ' : '') + label(b));
-    pin.style.top = pos.top + 'px';
-    if (pos.column) pin.dataset.column = '';
-    const pinSize = NARROW.matches ? 44 : 24;
-    if (!pos.column) pin.style.left = Math.max(0, Math.min(pos.left, shownWidth(holder) - pinSize)) + 'px';
-    pin.addEventListener('click', e => { e.stopPropagation(); selectThread(th, true); });
-    holder.appendChild(pin);
+    if (pinColumn(b, holder)) pin.dataset.column = '';
+    placed.push({ pin, b, holder });
   }
+  standing.forEach(pin => pin.remove());
+  renderVideos(); // threads #video-rail: a video's threads mark its rail
+  if (PROTOTYPE_ROUTE) return prototypeMarks();
+  placePins(placed);
   renderQuestionMarks();
 }
 
@@ -5159,6 +5328,7 @@ function toast(msg) {
   }
   el.textContent = msg;
   el.classList.add('show');
+  if (LAYER_SERVICE) placeLayerToast();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
@@ -5358,9 +5528,10 @@ async function refresh() {
     state.lanes = (!Array.isArray(listed) && listed.stages) || { lane: null, stages: {} };
     if (!COMMENT_UI) keepLoaded(events);
     ingest(events.concat(outboxEvents()));
-    if (COMMENT_UI) { focusPicked(); sendMarks(); }
+    if (COMMENT_UI) { takePicked(); sendMarks(); }
     const agentEvents = state.events.filter(e => e.actor === 'agent');
     const observation = handoffObservation(state.events, Date.now());
+    state.waking = wakeText(observation, wake);
     document.getElementById('hx-agent').textContent = handoffAgentText(observation, wake, agentEvents[agentEvents.length - 1]);
     status('connected · ' + state.transport.label + ' · ' + state.threads.size + ' threads');
     if (location.hash.includes('hxdebug') && !state._beaconed) {
@@ -5453,6 +5624,10 @@ function addressPlace() {
 
 function keepPlace() {
   if (EMBED_REVIEW_DIR) return () => {};
+  // reading-place #place-restore: the page's own restore is its one restore. The browser's own, on a reload, lands before
+  // the page is laid out under its top line and settles after the page's, moving the reader off the kept place; with no
+  // record, the page stays at the top.
+  history.scrollRestoration = 'manual';
   let storage = null;
   try { storage = window.localStorage; } catch (_) { /* sandboxed frame */ }
   let moved = false;
@@ -6340,25 +6515,34 @@ function questionSpot(q) {
 }
 
 // #mockup-questions-show: while its step shows, a question mark on each part an open question is about, pressing it
-// opens the question focused; the focused question's parts ringed (#mockup-questions-next).
+// opens the question focused; the focused question's parts ringed (#mockup-questions-next). A redraw (on a change, a
+// resize, and every 2 s) keeps each mark whose question still stands on the same part, so a press split by a redraw
+// still opens it and a focused mark keeps focus; it drops only the mark of a question gone, or of a part or step not shown.
 function renderQuestionMarks() {
-  document.querySelectorAll('.hx-qmark').forEach(mark => mark.remove());
-  document.querySelectorAll('.hx-asked').forEach(part => part.classList.remove('hx-asked'));
-  if (!MOCKUP_SPEC || mockup.before || PROTOTYPE_ROUTE) return; // a prototype's frames draw its question marks
-  for (const q of pageQuestions()) {
+  const standing = new Set(document.querySelectorAll('.hx-qmark'));
+  const asked = new Set();
+  // a prototype's frames draw its question marks
+  for (const q of MOCKUP_SPEC && !mockup.before && !PROTOTYPE_ROUTE ? pageQuestions() : []) {
     if (!askedNow(q)) continue;
     for (const part of questionParts(q)) {
-      if (q.anchor === state.focusQuestion) part.classList.add('hx-asked');
-      const mark = part.appendChild(document.createElement('button'));
-      mark.type = 'button';
-      mark.className = 'hx-qmark';
-      mark.dataset.question = q.anchor;
-      mark.textContent = '?';
+      if (q.anchor === state.focusQuestion) asked.add(part);
+      let mark = [...part.children].find(el => standing.has(el) && el.dataset.question === q.anchor);
+      if (mark) standing.delete(mark);
+      else {
+        mark = part.appendChild(document.createElement('button'));
+        mark.type = 'button';
+        mark.className = 'hx-qmark';
+        mark.dataset.question = q.anchor;
+        mark.textContent = '?';
+        mark.addEventListener('click', e => { e.stopPropagation(); focusQuestion(mark.dataset.question); });
+      }
       mark.title = q.text;
       mark.setAttribute('aria-label', 'Question: ' + q.text);
-      mark.addEventListener('click', e => { e.stopPropagation(); focusQuestion(q.anchor); });
     }
   }
+  standing.forEach(mark => mark.remove());
+  document.querySelectorAll('.hx-asked').forEach(part => { if (!asked.has(part)) part.classList.remove('hx-asked'); });
+  asked.forEach(part => part.classList.add('hx-asked'));
 }
 
 // #mockup-questions-show: a question opens focused: on a desktop alone in the panel, on a phone as a sheet under its part.
@@ -7484,14 +7668,17 @@ function placeRing(ring, rect, zoom) {
 }
 
 // The marks its page sent, placed where the route shows their spots now: a pin per thread, a question mark per region
-// an open question is about, and the ring.
+// an open question is about, and the ring. A placement (on each scroll, each change to the route, and each marks message)
+// keeps each mark whose spot still shows and only moves it, so a press split by a placement still lands and a focused
+// mark keeps focus (threads #root-chip-same); it drops only the mark of a thread or question gone, or of a spot not shown.
+// Held, the overlay's placed nodes are these marks alone (shell #shell-roles).
 function placePrototypeMarks() {
   const root = layerOverlay();
-  root.querySelectorAll('.hx-proto-mark').forEach(mark => mark.remove());
-  const data = protoHeld.marks;
-  if (!data) return;
+  const data = protoHeld.marks || {};
   const zoom = Number.isFinite(data.zoom) && data.zoom > 0 ? data.zoom : 1;
-  const add = (el, className) => { el.className = className + ' hx-proto-mark'; return root.appendChild(el); };
+  const used = new Set();
+  const place = (key, make, before) => { used.add(key); return placedNode(key, make, before); };
+  const ring = () => Object.assign(document.createElement('div'), { className: 'hx-thread-ring' });
   const spotRect = t => {
     const holder = prototypeHolder(str(t.anchor, 400));
     const target = holder && targetOf(t.target);
@@ -7504,40 +7691,52 @@ function placePrototypeMarks() {
   for (const t of (Array.isArray(data.threads) ? data.threads : []).filter(t => plainObject(t) && str(t.id, 200))) {
     const rect = spotRect(t);
     if (!rect) continue;
-    const pin = add(document.createElement('button'), 'hx-pin' + (data.active === t.id ? ' active' : ''));
-    pin.type = 'button';
+    // a new pin goes before the question marks standing, so pins lead them in keyboard order
+    const pin = place('pin:' + t.id, () => {
+      const pin = Object.assign(document.createElement('button'), { type: 'button' });
+      pin.addEventListener('click', e => { e.stopPropagation(); pickSpot(pin.spot); });
+      return pin;
+    }, root.querySelector(':scope > .hx-proto-box'));
+    pin.className = 'hx-pin' + (data.active === t.id ? ' active' : '');
     pin.dataset.s = MARK_STATUSES.includes(t.status) ? t.status : 'pending';
     pin.dataset.thread = t.id;
-    const number = pin.appendChild(document.createElement('span'));
+    const number = document.createElement('span');
     number.className = 'hx-pin-number';
     number.textContent = String(Number.isInteger(t.number) && t.number > 0 ? t.number : '');
-    if (t.state === 'waiting') { pin.dataset.waiting = ''; pin.appendChild(waitingDot()); }
+    const parts = [number];
+    pin.toggleAttribute('data-waiting', t.state === 'waiting');
+    if (t.state === 'waiting') parts.push(waitingDot());
+    // its parts change only when what they show does, so the part a press went down on stays for its release
+    if (parts.length !== pin.childNodes.length || parts.some((part, i) => !part.isEqualNode(pin.childNodes[i]))) pin.replaceChildren(...parts);
     const at = targetOf(t.target);
+    pin.spot = { thread: t.id, anchor: str(t.anchor, 400), target: at, quote: str(t.quote) || null };
     pin.setAttribute('aria-label', 'Thread ' + number.textContent + (at ? ': ' + (str(t.quote) || at.key) : ''));
     const left = Math.max(0, Math.min(rect.right - pinSize / 2, window.innerWidth - pinSize));
     Object.assign(pin.style, { zoom: String(1 / zoom), left: (left * zoom) + 'px', top: (Math.max(0, rect.top - pinSize / 4) * zoom) + 'px' });
     for (const name of ['width', 'height']) pin.style.setProperty(name, size + 'px', 'important'); // over the chrome's own
-    pin.addEventListener('click', e => { e.stopPropagation(); pickSpot({ thread: t.id, anchor: str(t.anchor, 400), target: at, quote: str(t.quote) || null }); });
-    if (data.active === t.id) placeRing(add(document.createElement('div'), 'hx-thread-ring'), rect, zoom);
+    if (data.active === t.id) placeRing(place('ring', ring), rect, zoom);
   }
   for (const q of (Array.isArray(data.questions) ? data.questions : []).filter(q => plainObject(q) && str(q.anchor, 400))) {
     for (const about of strList(q.about)) {
       const rect = spotRect({ anchor: about });
       if (!rect) continue;
-      const box = add(document.createElement('div'), 'hx-proto-box');
+      const key = JSON.stringify([q.anchor, about]);
+      const box = place('question:' + key, () => {
+        const box = Object.assign(document.createElement('div'), { className: 'hx-proto-box' });
+        const mark = box.appendChild(Object.assign(document.createElement('button'), { type: 'button', className: 'hx-qmark', textContent: '?' }));
+        mark.addEventListener('click', e => { e.stopPropagation(); pickSpot({ anchor: q.anchor }); });
+        return box;
+      });
       Object.assign(box.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' });
-      const mark = box.appendChild(document.createElement('button'));
-      mark.type = 'button';
-      mark.className = 'hx-qmark';
-      mark.textContent = '?';
+      const mark = box.firstChild;
       mark.title = str(q.text);
       mark.setAttribute('aria-label', 'Question: ' + str(q.text));
       mark.style.zoom = String(1 / zoom);
       for (const [name, value] of [['width', size], ['height', size], ['top', -size / 2], ['right', -size / 2]]) mark.style.setProperty(name, value + 'px', 'important');
-      mark.addEventListener('click', e => { e.stopPropagation(); pickSpot({ anchor: q.anchor }); });
-      if (data.asked === q.anchor) placeRing(add(document.createElement('div'), 'hx-thread-ring'), rect, zoom);
+      if (data.asked === q.anchor) placeRing(place('asked:' + key, ring), rect, zoom);
     }
   }
+  for (const [key, node] of layer.nodes) if (!used.has(key)) { node.remove(); layer.nodes.delete(key); }
 }
 
 /* ---------------- pages a shell holds (shell.spec.html#shell) ----------------
@@ -8051,25 +8250,22 @@ async function readPage(page) {
 // #shell-fields-pick: a spot on the held page: a thread's pin focuses its thread, an answer saves it, an open question's
 // block focuses the question, any other spot opens the composer on it; a host page's item opens its conversation, a
 // page's own or one a page speaking the messages natively names (#shell-native). A box's picture, when the page made one,
-// goes with the comment (threads #box-picture).
-function takePick(data) {
+// goes with the comment (threads #box-picture). A pick whose pin's thread or host page's item this page has not read yet,
+// as when the page has just published, published a new item, or the shell relayed another page last, waits for the next
+// read and is taken once it is in (takePicked); still unread then, it is gone, as an item no row has takes no comment.
+function takePick(data, read = false) {
   const page = ui.frames.get(data.frame);
   if (!page) return;
   ui.picked = null;
   if (page !== ui.page) showPage(page, true); // the human acts on another page the shell holds
   const id = str(data.thread, 200);
   const th = state.threads.get(id);
-  // A pin on a page whose threads are not read yet, as when the shell relayed another page last: its thread is focused
-  // once they are (focusPicked).
-  const pending = Boolean(id && !th && !state.eventsRendered);
-  if (pending) ui.picked = id;
   const spot = spotOf(data);
+  const item = page.items && liveItems().find(it => it.subject === (spot.subject || (th && th.ev.subject)));
+  if ((id && !th) || (page.items && !item)) return void (read || (ui.picked = data));
   if (page.items) {
-    const item = liveItems().find(it => it.subject === (spot.subject || (th && th.ev.subject)));
-    if (!item) return; // no row has its scope: it takes no comment
     layer.open = item;
     if (th) return selectThread(th, false);
-    if (pending) return renderPanel();
     state.focusThread = state.activeThread = null;
     state.composer = Object.assign({ kind: 'comment', target: spot.quote ? { type: 'text', key: spot.quote.slice(0, 40) } : null, quote: spot.quote, text: '',
       starters: item.starters, host: { subject: item.subject, kind: item.kind, label: item.label, from: item.from },
@@ -8077,7 +8273,7 @@ function takePick(data) {
     return renderPanel();
   }
   if (th) return selectThread(th, false);
-  if (pending || !spot.anchor) return;
+  if (!spot.anchor) return;
   const q = pageQuestions().find(question => question.anchor === spot.anchor);
   if (q && str(data.answer)) {
     const answer = q.buttons.find(a => a.choice === data.answer) || { anchor: q.anchor, choice: data.answer, key: null, quote: null };
@@ -8088,12 +8284,11 @@ function takePick(data) {
   Object.assign(state.composer, spotFields(spot), pickedPicture(data, spot));
 }
 
-// The thread a pin picked before its page's threads were read, focused once a read of them has: kept across that read,
-// gone when the read holds no such thread.
-function focusPicked() {
-  const th = ui.picked && state.threads.get(ui.picked);
+// The pick waiting on its page's next read (takePick), taken once that read is in.
+function takePicked() {
+  const data = ui.picked;
   ui.picked = null;
-  if (th) selectThread(th, false);
+  if (data) takePick(data, true);
 }
 
 // threads #box-picture-what: a pick's picture of its boxed spot, for its comment to carry; none for a spot with no box.
@@ -8350,7 +8545,7 @@ async function refreshLayer() {
   if (COMMENT_UI && subjects !== layer.subjects) return; // the shell relayed another page meanwhile
   ingest(read.concat(outboxEvents()), storesChanged || learned);
   renderOffline();
-  if (COMMENT_UI) { focusPicked(); return sendMarks(); }
+  if (COMMENT_UI) { takePicked(); return sendMarks(); }
   scheduleLayerPlace(); // a host's text may have moved under its marks since the last read
 }
 
@@ -8605,12 +8800,13 @@ function itemKey(el) {
   return layer.keys.get(el);
 }
 
-function placedNode(key, make) {
+// The overlay's node by its key, kept across placements; one made anew goes last, or before `before`.
+function placedNode(key, make, before = null) {
   let node = layer.nodes.get(key);
   if (!node || !node.isConnected) {
     node = make();
     layer.nodes.set(key, node);
-    layer.root.appendChild(node);
+    layer.root.insertBefore(node, before);
   }
   return node;
 }
@@ -8741,6 +8937,22 @@ function placeLayer() {
   }
   for (const [key, node] of layer.nodes) if (!used.has(key)) { node.remove(); layer.nodes.delete(key); }
   placeLayerBox(items);
+  placeLayerToast();
+}
+
+// The toast keeps clear of the open box, its draft count and Hand off as the comment UI page's keeps clear of its own,
+// and its composer: where it would cover the box, as on a phone's sheet, it shows just above the box, or, with no room
+// there, just above its hand-off bar; it follows the box as it moves.
+function placeLayerToast() {
+  const el = layer.root && layer.root.querySelector('#hx-toast');
+  if (!el) return;
+  el.style.bottom = '';
+  const box = layer.root.querySelector('.hx-layer-box');
+  if (!box) return;
+  const t = el.getBoundingClientRect(), b = box.getBoundingClientRect();
+  if (!(t.top < b.bottom && b.top < t.bottom && t.left < b.right && b.left < t.right)) return;
+  const above = b.top - 16 - t.height >= 0 ? b.top : box.querySelector(':scope > .hx-handoff').getBoundingClientRect().top;
+  el.style.bottom = Math.ceil(innerHeight - above) + 8 + 'px';
 }
 
 // Beside its item, below it or above it, on the screen; a sheet across a phone's width.
@@ -8752,8 +8964,9 @@ function placeLayerBox(items) {
     if (again) layer.open = again;
   }
   const style = box.style;
+  // A phone's sheet is placed by CSS, so its first layout is its last and its conversation opens at its end.
   if (NARROW.matches) {
-    Object.assign(style, { left: '8px', right: '8px', bottom: '8px', top: 'auto' });
+    Object.assign(style, { left: '', right: '', bottom: '', top: '' });
     return;
   }
   Object.assign(style, { right: 'auto', bottom: 'auto' });

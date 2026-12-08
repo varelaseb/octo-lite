@@ -22,5 +22,5 @@ Use this skill only when the repo already selects pnpm through `pnpm-lock.yaml`,
 - Preserve workspace boundaries and existing `.npmrc` behavior.
 - Record exact pnpm validation commands in the PR or handoff.
 
-Stop for clarification when the issue requires dependency or package-manager
-changes without an observable acceptance need.
+Stop for shaping (octo-lite spec `#gates-list`) when the issue requires
+dependency or package-manager changes without an observable acceptance need.
