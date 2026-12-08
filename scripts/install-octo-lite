@@ -176,6 +176,13 @@ RULES = {
     " which reads the box's X token from ~/.config/workbench/x.env itself before each search"
     " and sends it only to X's API, is allowed; printing, copying, or writing the token"
     " anywhere is not (octo-lite spec #roles-research-x).",
+    "browser job": "octo-lite: Browser job: a lane owner or the fleet operator running the box's"
+    " browser-job route, `$XDG_STATE_HOME/octo-lite/browser-job`, with a manual step, or the"
+    " fleet operator's message for the human, on its standard input, which on a box set up for"
+    " Aside starts a task in the human's browser agent Aside on his Mac and prints Aside's"
+    " answer, is allowed, as is the fleet operator stopping such a task it sent, by the"
+    " `aside session stop --host <host> <id>` of the session the route named"
+    " (octo-lite spec #gates-browser-job, aside spec #aside-route).",
 }
 marked = lambda r: isinstance(r, str) and r.startswith("octo-lite: ")
 
@@ -339,10 +346,185 @@ x_check() {
   esac
 }
 
+# Aside's rails (aside.spec.html; install.spec.html#install-aside to
+# #install-aside-keep). The Aside sign-in is Aside's own, which --onboard asks
+# for once and --check proves by its cheapest call, `aside host list`. The rest
+# is the install's: the Mac the route reaches and this box's door address,
+# recorded as the [aside] table of the onboarding file, which the route reads;
+# the route, linked at the browser-job path; the door, one line octo-lite adds
+# to the box's authorized keys, marked by its start, restrict and the door
+# command, which run nothing but the door; and the signers file, holding Aside's
+# door key alone. Only --onboard sets them up and only --undo removes them, so
+# an update sets up no box (#acceptance-update-keeps-box); every other run but
+# --check keeps the route linked into this clone, and --after-pull verifies
+# none of it.
+route_link="$state_home/octo-lite/browser-job"
+signers="$state_home/octo-lite/decision-signers"
+authorized="$prefix/.ssh/authorized_keys"
+# The door command is run by the box user's shell, so quoted for it, then its
+# quotes escaped for the authorized keys option.
+door_command="$(quote "$prefix/.local/bin/octo-lite-aside-door")"
+door_mark="restrict,command=\"${door_command//\"/\\\"}\" "
+aside_install="curl -fsSL https://releases.aside.com/install.sh | bash"
+# A link at the browser-job path to an Aside route of octo-lite, of any clone,
+# live or dangling, is octo-lite's; anything else there is another's.
+route_ours() { [[ -L "$route_link" && "$(readlink "$route_link")" == */scripts/octo-lite-aside-route ]]; }
+route_there() { [[ -e "$route_link" || -L "$route_link" ]]; }
+# The [aside] table's KEY; nothing for none.
+aside_get() {
+  python3 -c 'import sys, tomllib
+print(tomllib.load(open(sys.argv[1], "rb")).get("aside", {}).get(sys.argv[2], ""))' "$onboarding" "$1" 2>/dev/null || true
+}
+# The door's key and the signer's, each its type and base64, or nothing.
+door_key() { python3 -c 'import sys
+for line in open(sys.argv[1]):
+    if line.startswith(sys.argv[2]): print(*line[len(sys.argv[2]):].split()[:2]); break' "$authorized" "$door_mark" 2>/dev/null || true; }
+signer_key() { awk '{ print $(NF - 1), $NF; exit }' "$signers" 2>/dev/null || true; }
+# door add KEY | door remove: remove octo-lite's line from the authorized keys,
+# in place, every other line as it was; then, to add, append one line.
+door() {
+  python3 - "$authorized" "$door_mark" "$@" <<'PY'
+import os, sys
+path, mark, op, *key = sys.argv[1:]
+os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as f:
+    lines = f.readlines()
+    kept = [line for line in lines if not line.startswith(mark)]
+    if kept != lines:
+        f.seek(0)
+        f.writelines(kept)
+        f.truncate()
+    if op == "add":
+        f.seek(0, os.SEEK_END)
+        f.write(("\n" if kept and not kept[-1].endswith("\n") else "") + f"{mark}{key[0]} octo-lite-aside-door\n")
+PY
+}
+# The Aside account's hosts as JSON, or fail with Aside's own words.
+aside_hosts() { aside host list --json 2>&1 </dev/null; }
+first_line() { sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}' <<<"$1"; }
+# Each Mac those HOSTS list, or only the one with id ID: its id, name, and
+# whether Aside can reach it now, online or offline, tab-separated.
+aside_macs() {
+  python3 -c 'import json, sys
+for h in json.loads(sys.argv[1]).get("hosts", []):
+    if sys.argv[2:] in ([], [h.get("id")]):
+        print(h.get("id"), h.get("deviceName") or h.get("id"),
+              "online" if h.get("online") and h.get("remoteControlEnabled", True) else "offline", sep="\t")' "$@" 2>/dev/null || true
+}
+aside_record() {
+  python3 - "$onboarding" "$1" "$2" <<'PY'
+import json, re, sys
+path, host, door = sys.argv[1:]
+text = re.sub(r"(?ms)^\[aside\]\n.*?(?=^\[|\Z)", "", open(path).read()).rstrip("\n")
+open(path, "w").write(f"{text}\n\n[aside]\nhost = {json.dumps(host)}\ndoor = {json.dumps(door)}\n")
+PY
+}
+# The setup task (aside.spec.html#aside-mac-setup), sent through the route,
+# whose instructions name the door key.
+aside_setup="Set the Mac up for this box's rails (octo-lite onboarding):
+1. If the Mac has no door key at the path the instructions below name, make it, with no passphrase: \`ssh-keygen -t ed25519 -N '' -C octo-lite-door -f <that path>\`. It is the one door key for every box: never make a second, and never replace it.
+2. Turn on Save tasks in Aside's settings, so each box's tasks stay in the task list.
+3. Answer with the one line of that key's public half, its .pub file."
+
+# --onboard (install.spec.html#install-aside-sign-in, #install-aside-door,
+# #install-aside-route): sign in, unless signed in; pick the Mac, unless the
+# one picked is still listed; record it with the door address, ASIDE_DOOR, else
+# the one recorded, else the box user at the address the box reaches the
+# internet from; link the route; and, unless the door and the signer hold one
+# key already, send Aside the setup task and add the key its answer holds.
+# Anything that stops it leaves the box not set up for Aside, saying why.
+onboard_aside() {
+  local hosts email macs host n door_at key answer
+  if route_there && ! route_ours; then
+    echo "Aside not set up: the browser-job route is another browser agent's: $route_link"; return; fi
+  command -v aside >/dev/null ||
+    { echo "Aside not set up: Aside's tool not found; install it with \`$aside_install\`, then onboard again"; return; }
+  if ! hosts="$(aside_hosts)"; then
+    email="${ASIDE_EMAIL:-}"
+    if [[ -z "$email" && -t 0 ]]; then
+      read -r -p "Aside account email, to sign this box in (Enter skips): " email || email=""
+    fi
+    [[ -n "$email" ]] || { echo "Aside not set up: no Aside account email given"; return; }
+    aside login --email "$email" </dev/null || { echo "Aside not set up: Aside's sign-in failed"; return; }
+    hosts="$(aside_hosts)" || { echo "Aside not set up: $(first_line "$hosts")"; return; }
+  fi
+  host="$(aside_get host)"
+  if [[ -z "$host" || -z "$(aside_macs "$hosts" "$host")" ]]; then
+    macs="$(aside_macs "$hosts")" host=""
+    if [[ "$(grep -c . <<<"$macs")" == 1 ]]; then host="${macs%%$'\t'*}"
+    elif [[ -n "$macs" && -t 0 ]]; then
+      cut -f2 <<<"$macs" | nl -w2 -s'. '
+      read -r -p "Number of the Mac this box's route reaches: " n || n=""
+      [[ ! "$n" =~ ^[0-9]+$ ]] || host="$(sed -n "${n}{s/\t.*//;p;}" <<<"$macs")"
+    fi
+    [[ -n "$host" ]] || { echo "Aside not set up: no Mac picked from the $(grep -c . <<<"$macs") Aside lists"; return; }
+  fi
+  door_at="${ASIDE_DOOR:-$(aside_get door)}"
+  if [[ -z "$door_at" ]]; then
+    door_at="$(id -un)@$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p' || true)"
+    [[ "$door_at" != *@ ]] ||
+      { echo "Aside not set up: no address found for this box's door; onboard again with ASIDE_DOOR=<user@host>"; return; }
+  fi
+  if [[ "$host" != "$(aside_get host)" || "$door_at" != "$(aside_get door)" ]]; then
+    aside_record "$host" "$door_at"
+    echo "Aside's Mac $host and this box's door $door_at recorded: $onboarding"
+  fi
+  route_there || { ln -s "$root/scripts/octo-lite-aside-route" "$route_link"; echo "Aside route linked: $route_link"; }
+  key="$(signer_key)"
+  if [[ -n "$key" && "$(door_key)" == "$key" ]]; then
+    echo "Aside's door and signer kept: $authorized, $signers"; return; fi
+  echo "Aside's setup task sent to the Mac, which makes the door key there if it has none"
+  answer="$(XDG_STATE_HOME="$state_home" "$route_link" --bound 900 <<<"$aside_setup")" ||
+    { echo "Aside's door and signer not set: its setup task did not finish: $(first_line "$answer")"; return; }
+  key="$(grep -m1 -oE '(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) AAAA[A-Za-z0-9+/]+=*' <<<"$answer" | head -1 || true)"
+  [[ -n "$key" ]] || { echo "Aside's door and signer not set: its setup task's answer holds no public key"; return; }
+  [[ "$(door_key)" == "$key" ]] || { door add "$key"; echo "Aside's door added to: $authorized"; }
+  if [[ "$(signer_key)" != "$key" ]]; then
+    (umask 077 && printf 'aside namespaces="octo-lite-decision" %s\n' "$key" >"$signers")
+    echo "Aside's signer written: $signers"
+  fi
+}
+
+# --check (install.spec.html#install-aside-check): one problem line for each
+# part of the rails missing, each fixed by --onboard but a dangling route, which
+# any install links again; a Mac Aside cannot reach now is no problem. A route
+# another browser agent's setup put there leaves the rest unchecked.
+aside_check() {
+  local onboard_fix hosts host door_at mac key
+  if route_there && ! route_ours; then
+    echo "browser-job route is another browser agent's: $route_link; Aside's rails not checked"; return; fi
+  onboard_fix="$(one_command "${scope[@]}" --onboard)"
+  command -v aside >/dev/null || {
+    problem "Aside's tool missing" "install it with \`$aside_install\`, then run $onboard_fix"; return; }
+  hosts="$(aside_hosts)" || { problem "Aside sign-in refused: $(first_line "$hosts")" "$onboard_fix"; return; }
+  echo "Aside sign-in proved by Aside"
+  host="$(aside_get host)" door_at="$(aside_get door)"
+  [[ -n "$host" && -n "$door_at" ]] || { problem "no Mac picked for Aside: $onboarding" "$onboard_fix"; return; }
+  mac="$(aside_macs "$hosts" "$host")"
+  case "$mac" in
+    "") problem "Aside lists no Mac $host: $onboarding" "$onboard_fix" ;;
+    *online) echo "Aside's Mac reachable: $(cut -f2 <<<"$mac")" ;;
+    *) echo "Aside's Mac not reachable now, asleep or with Aside closed: $(cut -f2 <<<"$mac")" ;;
+  esac
+  if ! route_there; then problem "Aside route missing: $route_link" "$onboard_fix"
+  elif [[ ! -e "$route_link" ]]; then problem "Aside route dangling: $route_link -> $(readlink "$route_link")" "$fix"
+  fi
+  key="$(signer_key)"
+  if [[ -z "$(door_key)" ]]; then problem "Aside's door missing: $authorized" "$onboard_fix"
+  elif [[ -n "$key" && "$(door_key)" != "$key" ]]; then
+    problem "Aside's door names another key than its signer: $authorized, $signers" "$onboard_fix"
+  fi
+  [[ -n "$key" ]] || problem "Aside's signer missing: $signers" "$onboard_fix"
+}
+
 if [[ "$undo" == true ]]; then
   hook_settings undo
   [[ -f "$wake_file" ]] && echo "kept wake provider: $wake_file (spec-chat depends on it)"
   each_key keep_key
+  if route_ours; then rm -f "$route_link"; echo "Aside route removed: $route_link"; fi
+  if [[ -n "$(door_key)" ]]; then door remove; echo "Aside's door removed from: $authorized"; fi
+  if [[ -e "$signers" ]]; then rm -f "$signers"; echo "Aside's signer removed: $signers"; fi
+  ! command -v aside >/dev/null || echo "kept Aside sign-in (the box owner's: \`aside logout\` signs out)"
   exit 0
 fi
 
@@ -729,6 +911,18 @@ for path in ${aside[@]+"${aside[@]}"}; do
     problem "not a path octo-lite links, nothing moved: $path" "move aside only a path the check names"
 done
 
+# Aside's route stays linked into this clone; another's stays as found
+# (install.spec.html#install-aside-route). Only --onboard sets the rails up.
+if [[ "$check" != true ]]; then
+  if route_ours; then
+    [[ "$(readlink "$route_link")" == "$root/scripts/octo-lite-aside-route" ]] ||
+      { ln -sfn "$root/scripts/octo-lite-aside-route" "$route_link"; echo "Aside route linked: $route_link"; }
+  elif route_there; then
+    echo "browser-job route is another browser agent's, kept: $route_link"
+  fi
+  [[ "$onboard" != true ]] || onboard_aside
+fi
+
 # Version floors (install.spec.html#install-floors): each tool octo-lite uses
 # at runtime, with the minimum version it needs and where to get it. A
 # verifying run prints each version found that meets its floor, and names each
@@ -817,7 +1011,7 @@ if [[ "$verify" == true ]]; then
   echo "version floors:"
   check_floors
 fi
-[[ "$check" != true ]] || each_key check_key
+[[ "$check" != true ]] || { each_key check_key; aside_check; }
 # Last, so it is the line an operator sees: a pinned skill or the recorder not
 # installed fails every mode alike (install.spec.html#install-peers,
 # #install-recorder). Any problem this run named fails it.

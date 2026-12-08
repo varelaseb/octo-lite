@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""octo-lite-decision-check [--pr N | --spec PATH [--spec PATH]...] < receipt
+
+Checks a decision of the human's that Aside relayed before any agent acts on it
+(spec/domains/aside.spec.html#aside-signed-check). It reads a receipt, a route
+answer, or a door message on its standard input, finds the signed decision
+line, one line of its own (a quote's `>` aside),
+
+  octo-lite decision: <owner/repo> PR #<n> at <full commit>: "<words>" (<YYYY-MM-DD>)
+
+or with `spec <path> at <full commit>`, joined by ` and ` for several, in place
+of `PR #<n> at <full commit>`, and the SSH signature block after it, and checks
+that Aside signed that line and one newline, by OpenSSH against the box's
+signers file: ssh-keygen -Y verify -f $XDG_STATE_HOME/octo-lite/decision-signers
+-I aside -n octo-lite-decision. With --pr or --spec it also checks the line
+names this repository, the one whose clone holds the working directory
+(octo-lite-state --repo), and that PR or each spec.
+Out: the verified line, then the commit it names for the PR or each spec asked,
+else each commit it names, one a line; exit 0. Otherwise one line on standard
+error saying why, nothing on standard output, and exit 1; 2 for bad usage.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HEAD = "octo-lite decision: "
+COMMIT = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+FORM = re.compile(rf'{HEAD}(?P<repo>\S+) (?P<what>PR #\d+ at {COMMIT}|spec \S+ at {COMMIT}(?: and spec \S+ at {COMMIT})*)'
+                  r': "(?P<words>.*)" \((?P<date>\d{4}-\d{2}-\d{2})\)')
+
+
+def no(why):
+    print(f"octo-lite-decision-check: {why}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="octo-lite-decision-check")
+    asked = parser.add_mutually_exclusive_group()
+    asked.add_argument("--pr", type=int, help="the PR the decision must name")
+    asked.add_argument("--spec", action="append", help="a spec path the decision must name")
+    args = parser.parse_args()
+    lines = [re.sub(r"^[>\s]+", "", line).rstrip() for line in sys.stdin.read().splitlines()]
+    at = next((i for i, line in enumerate(lines) if line.startswith(HEAD)), None)
+    if at is None:
+        no("no signed decision line (octo-lite decision: ...) found")
+    line = lines[at]
+    begin = next((i for i in range(at + 1, len(lines)) if lines[i] == "-----BEGIN SSH SIGNATURE-----"), None)
+    end = next((i for i in range(begin or 0, len(lines)) if lines[i] == "-----END SSH SIGNATURE-----"), None)
+    if begin is None or end is None:
+        no("the decision carries no signature: Aside must sign it")
+    signers = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "octo-lite/decision-signers"
+    if not signers.is_file():
+        no(f"no signers file, so no signature checks: {signers}; fix: install-octo-lite --onboard")
+    with tempfile.TemporaryDirectory() as tmp:
+        signature = Path(tmp) / "decision.sig"
+        signature.write_text("\n".join(lines[begin:end + 1]) + "\n")
+        verified = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "aside",
+                                   "-n", "octo-lite-decision", "-s", str(signature)],
+                                  input=line + "\n", capture_output=True, text=True)
+    if verified.returncode:
+        said = (verified.stderr + verified.stdout).strip().splitlines() or [f"ssh-keygen exited {verified.returncode}"]
+        no(f"the signature does not check: {said[-1]}")
+    form = FORM.fullmatch(line)
+    if not form:
+        no(f"the signed line is not a decision octo-lite reads: {line}")
+    # What it decides, as `PR #<n>` or `spec <path>`, each to its commit.
+    named = {(f"PR #{int(n)}" if n else f"spec {os.path.normpath(path)}"): commit for n, path, commit
+             in re.findall(rf"(?:PR #(\d+)|spec (\S+)) at ({COMMIT})", form["what"])}
+    wanted = [f"PR #{args.pr}"] if args.pr is not None else [f"spec {os.path.normpath(p)}" for p in args.spec or []]
+    if wanted:
+        here = Path(__file__).resolve().parent / "octo-lite-state"
+        repo = subprocess.run([str(here), "--repo", "."], capture_output=True, text=True).stdout.strip()
+        if form["repo"].lower() != repo.lower():
+            no(f"the decision names {form['repo']}, not this repository{f' {repo}' if repo else ''}")
+        for want in wanted:
+            if want not in named:
+                no(f"the decision names {' and '.join(named)}, not {want}")
+    print(line)
+    for want in wanted or named:
+        print(named[want])
+
+
+if __name__ == "__main__":
+    main()

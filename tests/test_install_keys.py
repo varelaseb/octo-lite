@@ -4,7 +4,9 @@ Spec: spec/domains/install.spec.html#install-keys and #install-x-token;
 criteria #acceptance-keys-rule (project rule) and every #acceptance-x-token-*
 but -after-pull, which tests/test_onboarding.py's after-pull box proves. The
 check proves the X token through x-search (tests/test_x_search.py). X is
-tests/floor-bin/curl: no test calls X."""
+tests/floor-bin/curl: no test calls X. The Aside sign-in, the second such
+account, tests/test_aside.py proves; give_keys gives a box it too, set up for
+Aside, whose Aside is tests/floor-bin/aside."""
 
 from __future__ import annotations
 
@@ -27,13 +29,44 @@ OFFLINE = f"{ROOT / 'tests/offline-bin'}:{ROOT / 'tests/floor-bin'}:{os.environ[
 # need a key adds it here, and its service to tests/floor-bin.
 KEYS = [("X token", ".config/workbench/x.env", "X_BEARER_TOKEN", "proved-token", "refused-token")]
 CONSENT = ["y", "n", "y"]
+# The public half of a door key Aside keeps on the Mac; the stub Aside lists
+# one Mac, stub-mac.
+DOOR_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtkb29yLWtleS1vZi10aGUtc3R1Yi1hc2lkZS1tYWM"
 
 
-def give_keys(prefix: Path) -> None:
-    """A box holding every key, each one its service proves."""
+def door_line(prefix: Path, key: str = DOOR_KEY) -> str:
+    """octo-lite's line in the authorized keys of the box under PREFIX: KEY, run
+    only as the door, whose path is quoted for the box user's shell, then its
+    quotes escaped for the option (spec/domains/install.spec.html
+    #install-aside-door)."""
+    door = shlex.quote(f"{os.path.realpath(prefix)}/.local/bin/octo-lite-aside-door")
+    return 'restrict,command="' + door.replace('"', '\\"') + f'" {key} octo-lite-aside-door'
+
+
+def give_aside(prefix: Path) -> None:
+    """A box under PREFIX set up for Aside (spec/domains/install.spec.html
+    #install-aside): the stub's Mac and a door address recorded, the route
+    linked, and Aside's door and signer, one key."""
+    state = prefix / ".local/state/octo-lite"
+    state.mkdir(parents=True, exist_ok=True)
+    onboarding = state / "onboarding.toml"
+    held = onboarding.read_text() if onboarding.exists() else ""
+    onboarding.write_text(f'{held}\n[aside]\nhost = "stub-mac"\ndoor = "agent@box.example"\n')
+    (state / "browser-job").symlink_to(ROOT / "scripts/octo-lite-aside-route")
+    (state / "decision-signers").write_text(f'aside namespaces="octo-lite-decision" {DOOR_KEY}\n')
+    (prefix / ".ssh").mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(prefix / ".ssh/authorized_keys", "a") as keys:
+        keys.write(door_line(prefix) + "\n")
+
+
+def give_keys(prefix: Path, aside: bool = True) -> None:
+    """A box holding every key, each one its service proves, and, with ASIDE,
+    set up for Aside, whose stub proves its sign-in."""
     for _, rel, variable, proved, _ in KEYS:
         (prefix / rel).parent.mkdir(parents=True, exist_ok=True)
         (prefix / rel).write_text(f"{variable}={proved}\n")
+    if aside:
+        give_aside(prefix)
 
 
 def problems(run):
@@ -72,6 +105,7 @@ class KeysTest(unittest.TestCase):
         for _, _, variable, _, _ in KEYS:
             self.env.pop(variable, None)
         self.x_env = self.prefix / ".config/workbench/x.env"
+        give_aside(self.prefix)
 
     def run_installer(self, *extra: str, piped: str = "") -> subprocess.CompletedProcess:
         return subprocess.run([str(INSTALLER), "--prefix", str(self.prefix), *extra],
