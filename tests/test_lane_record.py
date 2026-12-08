@@ -216,7 +216,7 @@ class LaneRecordTests(unittest.TestCase):
         # #acceptance-addendum-line: the human gets no message for it.
         text = OPERATOR.read_text(encoding="utf-8")
         self.assertRegex(text, r"adds no behavior, value, or outcome that text does not already state, "
-                         r"record an addendum receipt the same way and tell the owner, sending the human nothing for it")
+                         r"record an addendum receipt the same way .*, sending the human nothing for it")
         body = re.search(r"\(spec `#gates-addendum`\)\. Its body:\n```text\n(.*?)\n```", text)
         self.assertIsNotNone(body, "addendum receipt body is missing")
         html = SPEC.read_text(encoding="utf-8")
@@ -272,40 +272,164 @@ class LaneRecordTests(unittest.TestCase):
         for text in (github, skill):
             self.assertNotIn("fresh go", text)
 
-    def run_chain(self, command: str, fill: dict[str, str], comment_rc: int) -> list[str]:
+    def run_chain(self, command: str, fill: dict[str, str], comment_rc: int, state: str = "") -> list[str]:
         # Runs a receipt chain as written, with gh's PR comment exiting
-        # comment_rc; returns each gh and herdr-say call it made.
+        # comment_rc and octo-lite-state printing state; returns each gh, git,
+        # and herdr-say call it made.
         for slot, value in fill.items():
             command = command.replace(slot, value)
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "log"
-            for name, rc in (("gh", '[ "$2" = comment ] && exit "$COMMENT_RC"; exit 0'), ("herdr-say", "exit 0")):
+            for name, rc in (("gh", '[ "$2" = comment ] && exit "$COMMENT_RC"; exit 0'), ("git", "exit 0"),
+                             ("herdr-say", "exit 0")):
                 tool = Path(tmp) / name
                 tool.write_text(f'#!/bin/sh\necho "{name} $*" >> "$LOG"\n{rc}\n', encoding="utf-8")
                 tool.chmod(0o755)
-            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": str(log), "COMMENT_RC": str(comment_rc)}
+            tool = Path(tmp) / "octo-lite-state"
+            tool.write_text('#!/bin/sh\necho "$STATE"\n', encoding="utf-8")
+            tool.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": str(log), "COMMENT_RC": str(comment_rc),
+                   "STATE": state}
             run = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
             self.assertEqual(run.returncode != 0, comment_rc != 0, run.stderr)
             return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
+    def operator_chain(self, first: str) -> str:
+        # The operator's receipt chain whose first line starts with first.
+        match = re.search(rf"```sh\n({re.escape(first)}.*?)\n```", OPERATOR.read_text(encoding="utf-8"), flags=re.DOTALL)
+        self.assertIsNotNone(match, f"the operator's chain from {first} is missing")
+        return match.group(1)
+
+    MERGE_GO = ("gh pr comment <pr> --body-file <receipt file> &&",
+                {"<pr>": "74", "<receipt file>": "/dev/null", "<lane name>": "ann74-notes", "<head>": "9be60f6"})
+    SPEC_GO = ("git fetch origin <branch> &&",
+               {"<branch>": "ann1527", "<commit>": "1a2b3c4", "<pr>": "208", "<receipt file>": "/dev/null",
+                "<lane name>": "ann1527-notes"})
+
+    def gate_answered_by(self, chain: tuple[str, dict[str, str]], gate: str) -> tuple[list[str], list[dict]]:
+        # Runs an operator receipt chain on a lane log holding the owner's
+        # asked line for gate: a failed comment leaves that line alone and wakes
+        # no one; a posted one appends to it, then wakes. Returns the posted
+        # run's calls and the log's lines.
+        first, fill = chain
+        command = self.operator_chain(first)
+        asked = json.dumps(self.gate_examples()[gate]) + "\n"
+        with tempfile.TemporaryDirectory() as state:
+            log = Path(state) / "lanes" / f"{fill['<lane name>']}.handoffs.jsonl"
+            log.parent.mkdir()
+            log.write_text(asked, encoding="utf-8")
+            calls = self.run_chain(command, fill, 1, state)
+            self.assertRegex(calls[-1], r"^gh pr comment ")
+            self.assertEqual(log.read_text(encoding="utf-8"), asked)
+            calls = self.run_chain(command, fill, 0, state)
+            return calls, [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def assert_answered(self, lines: list[dict], gate: str, answer: str) -> None:
+        # The log gained one answered line after the asked one: its time, the
+        # gate and answer named, and no link.
+        self.assertEqual([line["event"] for line in lines], ["asked", "answered"])
+        self.assertRegex(lines[1]["at"], UTC)
+        self.assertEqual({key: value for key, value in lines[1].items() if key != "at"},
+                         {"kind": "gate", "gate": gate, "event": "answered", "answer": answer})
+
     def test_operator_records_a_merge_go_and_wakes_the_owner_never_merging(self) -> None:
         # spec #gates-chat-acceptance, #acceptance-receipt, #acceptance-merge-go-relayed,
         # #acceptance-merge-receipt-fails: the fleet operator records a merge go
-        # as the PR's receipt, then wakes the owner naming it; a receipt that
-        # cannot be recorded wakes no merge; it never merges a lane's PR.
+        # as the PR's receipt, appends the lane's answered line, then wakes the
+        # owner naming it; a receipt that cannot be recorded writes no line and
+        # wakes no merge; it never merges a lane's PR.
         text = OPERATOR.read_text(encoding="utf-8")
         self.assertNotIn("gh pr merge", text)
-        command = re.search(r"```sh\n(gh pr comment <pr> --body-file <receipt file> && herdr-say [^\n]*)\n```", text)
-        self.assertIsNotNone(command, "the operator's merge go chain is missing")
-        fill = {"<pr>": "74", "<receipt file>": "/dev/null", "<lane name>": "ann74-notes", "<head>": "9be60f6"}
-        self.assertEqual(self.run_chain(command.group(1), fill, 1), ["gh pr comment 74 --body-file /dev/null"])
-        calls = self.run_chain(command.group(1), fill, 0)
+        calls, lines = self.gate_answered_by(self.MERGE_GO, "merge")
         self.assertEqual(calls[0], "gh pr comment 74 --body-file /dev/null")
         self.assertRegex(calls[1], r"^herdr-say ann74-notes .*PR #74 at 9be60f6")
         self.assertEqual(len(calls), 2)
+        self.assertEqual(len(lines), 2)
         # Its receipt body is the one the owner's merge reads, recorded by meta-operator.
         self.assertIn("its body the one [Merge](../skills/octo-lite-github/SKILL.md#merge-and-linear-sync) gives, "
                       "recorded by meta-operator", " ".join(text.split()))
+
+    def test_operator_go_in_chat_answers_the_merge_ask_line(self) -> None:
+        # spec #acceptance-gate-answered-go, #handoff-kind-gate: the go's chain
+        # appends one gate line answered after the merge ask's asked line,
+        # naming gate merge and answer Accept and merge, and no link.
+        self.assert_answered(self.gate_answered_by(self.MERGE_GO, "merge")[1], "merge", "Accept and merge")
+
+    def test_operator_spec_acceptance_in_chat_answers_the_review_line(self) -> None:
+        # spec #acceptance-gate-answered-spec, #handoff-kind-gate: the spec
+        # acceptance chain appends one gate line answered after the review
+        # link's asked line, naming gate spec review and answer Accept spec, and
+        # no link.
+        self.assert_answered(self.gate_answered_by(self.SPEC_GO, "spec review")[1], "spec review", "Accept spec")
+
+    def test_operator_spec_acceptance_wakes_the_owner_naming_the_receipt(self) -> None:
+        # spec #acceptance-receipt-wakes, #gates-chat-acceptance: once the receipt
+        # posts, the owner's pane gets a message naming it on the lane's PR.
+        calls = self.gate_answered_by(self.SPEC_GO, "spec review")[0]
+        self.assertEqual(calls[:3], ["git fetch origin ann1527", "git merge-base --is-ancestor 1a2b3c4 origin/ann1527",
+                                     "gh pr comment 208 --body-file /dev/null"])
+        self.assertRegex(calls[3], r"^herdr-say ann1527-notes .*receipt .*PR #208 at 1a2b3c4")
+        self.assertEqual(len(calls), 4)
+
+    def test_operator_addendum_receipt_wakes_the_owner_naming_it(self) -> None:
+        # spec #acceptance-addendum-wakes, #gates-chat-acceptance: an addendum
+        # receipt is recorded as a spec acceptance, with no answered line since
+        # no gate was asked, and its wake names that receipt on the lane's PR.
+        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
+        wake = re.search(r"record an addendum receipt the same way with no answered line, since no gate was asked, "
+                         r"its wake `(herdr-say <lane name> '[^']*')`", text)
+        self.assertIsNotNone(wake, "the addendum receipt's wake is missing")
+        self.assertRegex(wake.group(1), r"receipt .*PR #<pr> at <addendum commit>")
+
+    def test_operator_queues_a_closing_lanes_open_ask(self) -> None:
+        # spec #acceptance-close-open-ask, #roles-operator-records: at a lane's
+        # close the operator reads its log as it reads its complaints, and queues
+        # each gate line still open, naming the closed lane.
+        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
+        complaints = text[text.index("Complaints (spec `#roles-complaint`): when a lane closes"):]
+        self.assertIn("From that same log, queue each gate line still open whose ask still waits on the human, its "
+                      "`lane` the closed lane", complaints)
+
+    def test_operator_reads_what_needs_the_human_from_the_records(self) -> None:
+        # spec #acceptance-operator-reads-records, #roles-operator-records,
+        # #octo-lane-record-life-audit: before it says nothing needs the human,
+        # the operator reads its queue and each open lane's open gate lines, and
+        # queues one its queue lacks.
+        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
+        for phrase in (
+            "Records (spec `#roles-operator-records`): what needs the human you read from the records alone, never by "
+            "checking each lane by hand: your asks queue, and each open lane's gate lines still open (spec "
+            "`#handoff-kind-gate`) in `$(octo-lite-state)/lanes/<lane name>.handoffs.jsonl`.",
+            "Read them before you tell the human nothing needs them and as a fresh session of yours starts, and queue "
+            "each open line your queue lacks.",
+            "An ask an owner sends you whose lane's log holds no open gate line for it, queue all the same and tell "
+            "that owner to append the line.",
+        ):
+            self.assertIn(phrase, text)
+
+    def test_every_recorded_answer_lands_in_its_lane_log_and_wakes_it(self) -> None:
+        # spec #acceptance-answer-recorded-rule (a project rule), #handoff-kind-gate,
+        # #store-lane-log: every receipt the operator posts appends its gate's
+        # answered line, no link, then wakes the lane, all in one chain; a chat
+        # answer it relays is written first; the owner writes the line only for
+        # an answer it takes in itself.
+        text = OPERATOR.read_text(encoding="utf-8")
+        chains = [chain for chain in re.findall(r"```sh\n(.*?)\n```", text, flags=re.DOTALL) if "gh pr comment" in chain]
+        self.assertEqual(len(chains), 2, chains)
+        for chain in chains:
+            self.assertRegex(chain, r"gh pr comment <pr> --body-file <receipt file> &&\n"
+                                    r"printf '\{\"at\": \"%s\", \"kind\": \"gate\", [^']*\"event\": \"answered\"[^']*\}\\n' "
+                                    r"\"\$\(date -u \+%FT%TZ\)\" >> \"\$\(octo-lite-state\)/lanes/<lane name>\.handoffs\.jsonl\" &&\n"
+                                    r"herdr-say <lane name> '[^']*recorded on PR #<pr>[^']*'$")
+            self.assertNotIn("link", chain)
+        flat = " ".join(text.split())
+        self.assertIn("an answer to a lane's gate you relay, given you in chat, you first append as that gate's "
+                      "answered line", flat)
+        self.assertIn("taking in a gate's answer appends its answered line, to that lane's handoffs log", flat)
+        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
+        self.assertIn("For an answer you take in yourself, such as a page hand-off, append that gate's `answered` line, "
+                      "no `link`", owner)
+        self.assertIn("one the fleet operator takes in, in chat or by a standing acceptance, it writes", owner)
 
     def test_owner_merges_only_after_the_receipt_it_records(self) -> None:
         # spec #acceptance-receipt, #gates-merge-check, #acceptance-merge-receipt-fails:
@@ -722,7 +846,7 @@ class LaneRecordTests(unittest.TestCase):
         # decision context: every example uses only the gates, verbs, and
         # fields those declare, says why it asks, and gives each answer a line.
         html = unescape(SPEC.read_text(encoding="utf-8"))
-        row = re.search(r'<tr data-anchor="handoff-kind-gate">(.*?)</tr>', html)
+        row = re.search(r'<tr data-anchor="handoff-kind-gate">(.*?)</tr>', html, flags=re.DOTALL)
         self.assertIsNotNone(row, "gate row is missing")
         context = re.search(r'<p data-anchor="handoff-gate-context".*?</p>', html, flags=re.DOTALL)
         self.assertIsNotNone(context, "gate decision context is missing")
@@ -759,12 +883,21 @@ class LaneRecordTests(unittest.TestCase):
         self.assertRegex(
             (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"),
             r"Each ask you make of the human, at one of the two gates \(spec `#gates-list`\): .*a choice or pick to "
-            r"answer on a page while shaping.* is one gate line in that file, appended as the ask goes out: `link` "
+            r"answer on a page while shaping.* is one gate line in that file, appended before the ask goes out: `link` "
             r"where the human answers, never a PR \(a merge's is its QA bundle\), `verb` the one action",
         )
         answer = self.gate_examples()["answer"]
         self.assertEqual(answer["verb"], "Answer")
         self.assertNotIn("qa", answer)
+
+    def test_owner_appends_the_asked_line_before_the_ask_goes_out(self) -> None:
+        # spec #acceptance-gate-asked-first, #handoff-kind-gate: a spec review
+        # link reaches the operator only once its asked line is in the lane's
+        # log, so any answer lands after it.
+        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
+        self.assertIn("for shaping a spec review link", owner)
+        self.assertIn("is one gate line in that file, appended before the ask goes out:", owner)
+        self.assertNotIn("as the ask goes out", owner)
 
     def test_merge_ask_gate_line_carries_qa_bundle_and_qa_call(self) -> None:
         # spec #acceptance-lane-gate-merge, #handoff-kind-gate: a merge ask for a
