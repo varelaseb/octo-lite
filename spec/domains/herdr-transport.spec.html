@@ -276,6 +276,13 @@ The owner closes a worker once its result is consumed, before spawning the next 
 <p data-anchor="transport-in-pane" id="transport-in-pane">Every Claude agent <code>herdr-spawn</code> starts, resumes, or reloads runs with Claude's background sessions off, its session list, <code>--bg</code>, and <code>/background</code> included, so its conversation stays in its pane for as long as it runs.
 A conversation sent to the background would run in no pane, under the pane id of whichever pane started Claude's background service, so no <a href="#transport-claude-session">pane lookup</a> finds it, and the pane's Claude would stay behind showing its session list, where a typed message starts yet another background session, holding every report sent to it.
 A Claude started any other way keeps them, and a background session it starts may carry a lane agent's pane id, so the pane lookup passes every background session by.</p>
+<p data-anchor="transport-in-pane-operator-view" id="transport-in-pane-operator-view" data-spec-tbd>The human may talk to the fleet operator from a pane holding Claude's view of a background session, its parked Claude, rather than from a pane the operator runs in.
+Does the fleet operator come home to that pane, or stay a background session the human views?
+Home keeps the one rule above and changes no reader: the operator's conversation resumes in the human's pane, kept whole, and the human talks to it there as before, without the background session list.
+Background makes the fleet operator the one exception to that rule, so the operator record names its Claude session rather than a pane, every report to it is addressed to that session, a parked Claude whose background session runs is never ended or taken for a pane's agent, and a reset or reload never replaces it.
+<button type="button" data-spec-choice="Home">Home (recommended)</button>
+<button type="button" data-spec-choice="Background">Background</button>
+</p>
 <p data-anchor="transport-native" id="transport-native">A Claude agent sends a report, a status, result, or blocker, to a Claude agent by Claude's own messaging, addressed to the target pane's <a href="#transport-claude-session">Claude session</a>, so the receiver's conversation records it as a peer's message from the sender's name, never as the operator's input, and it never reaches an agent of another Herdr session.
 The sender looks that address up at each send, just before it: a resumed or reloaded Claude listens at a new address, and one kept from an earlier send reaches nothing.
 So a brief names the agent its receiver reports to by pane and name, never by a messaging address, which goes stale once that agent is parked, resumed, or reloaded while the receiver works.
