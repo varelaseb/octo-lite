@@ -18,8 +18,9 @@
 # as news of an agent spawned again under the same name.
 #
 # A close prints only its closed hand-off line ({at, kind, tab|space, close_rc,
-# killed}), which the owner closing a consumed worker appends to the lane's
-# hand-off log. A refusal or usage text is plain stderr.
+# killed, removed, kept}, the last two the worktrees it removed and kept),
+# which the owner closing a consumed worker appends to the lane's hand-off log.
+# A refusal or usage text is plain stderr.
 #
 # --park PANE (spec/domains/herdr-transport.spec.html#transport-park) reads the
 # pane's Claude session (herdr-claude-session), ends that Claude and every
@@ -41,8 +42,9 @@
 # TMPDIR its tab gave every process there, its pane's shell among them, read
 # before the close, only one in octo-lite's scratch folder or in the user's
 # cache folder, where an earlier octo-lite put it, and only while no live
-# process outside what it closed still has it, or a folder under it, for
-# TMPDIR. Herdr ids repeat across sessions and that read takes every
+# process outside what it closed still has it, or a folder under it, as its
+# working folder or TMPDIR, as a service the agent started there that outlives
+# the tab does. Herdr ids repeat across sessions and that read takes every
 # session's processes, so it also reads the folder of another session's agent
 # under the same ids, named for that session, and keeps it while that agent
 # runs. An agent spawned again
@@ -54,11 +56,56 @@
 # there needs, and removes the node_modules folders Git ignores in the parked
 # agent's own lane worktree (disk.spec.html#scratch-end, #scratch-old, #park,
 # #acceptance-disk-own-only-rule).
+#
+# A close then removes the worktree each pane in what it closed works in, a
+# parked agent's included, by the working folder Herdr gives the pane, read
+# before the close, with Git's worktree remove, never forced. Which worktrees it
+# keeps: disk.spec.html#close-worktree.
+#
+# A close or a park also starts, apart, so it returns as quickly and prints only
+# its line, the age-out of the caller's own scratch folder, its TMPDIR when that
+# is a scratch folder: each folder or file at its top in which nothing changed
+# for 2 days and that no live process has, or a folder under it, as its working
+# folder or TMPDIR, goes whole (disk.spec.html#scratch-age).
 set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 
 usage() { echo "usage: herdr-close TAB|SPACE | --park PANE" >&2; exit 64; }
 . "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE
+
+# Scratch folders are in the folder octo-lite-state gives them, or in the cache
+# one an earlier octo-lite used, each named as octo-lite-state names one.
+scratch="$("$here/../../../scripts/octo-lite-state" --scratch .)"
+roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
+scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:xdigit:]]) ]] || return 0; done; return 1; }
+
+# True when a live process that command $2 does not pick by its pid has folder
+# $1, or a folder under it, as its working folder or TMPDIR.
+used() {
+  local dir pid
+  while IFS=$'\t' read -r dir pid; do
+    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
+  done < <(find /proc/[0-9]* -maxdepth 1 -name cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
+           grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
+             sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')
+  return 1
+}
+# Folder or file $1 whole, folders made read-only included: each made writable
+# and enterable as find reaches it, never a file, whose mode every hard link to
+# it shares; find follows no symlink (disk.spec.html#scratch-end).
+wipe() {
+  find "$1" -type d ! -perm -u=rwx -exec chmod u+rwx {} \;
+  rm -rf -- "$1"
+}
+
+# The age-out, run apart (disk.spec.html#scratch-age).
+if [[ -n "${HERDR_CLOSE_AGEING:-}" ]]; then
+  while IFS= read -r -d '' entry; do
+    [[ -z "$(find "$entry" -mmin -2880 -print -quit 2>/dev/null)" ]] && ! used "$entry" false && wipe "$entry"
+  done < <(find "$TMPDIR" -mindepth 1 -maxdepth 1 -print0)
+  exit 0
+fi
+age() { ! scratched "${TMPDIR:-}" || HERDR_CLOSE_AGEING=1 setsid -f "$here/herdr-close" </dev/null >/dev/null 2>&1; }
 
 # True when process $1 is a herdr-await of the caller's pane on one of $agents,
 # names and pane ids one per line: it leads its process group and carries
@@ -91,25 +138,18 @@ exited() {
   done
 }
 
-# The parked agent's packages, in worktree $1 that it works in: only when that
-# is its own lane's, a Git linked worktree off its repository's main branch
-# (the one origin/HEAD names, else main) that no live process but the pane's
-# shell, process $2, works in, as another agent or a server the parked one
-# left running may. Its resume links main's again or installs its own.
-packages() {
-  local top main dir pid
-  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return 0
+# The top of the worktree holding folder $1 when that is its agent's own lane's:
+# a Git linked worktree off its repository's main branch, the one origin/HEAD
+# names, else main, so never a main checkout or an install clone
+# (disk.spec.html#park-own).
+lane() {
+  local top main
+  top="$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || return
   [[ "$(git -C "$top" rev-parse --path-format=absolute --git-dir)" != \
-     "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)" ]] || return 0
+     "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)" ]] || return
   main="$(git -C "$top" symbolic-ref -q --short refs/remotes/origin/HEAD)" || main=origin/main
-  [[ "$(git -C "$top" symbolic-ref -q --short HEAD)" != "${main#origin/}" ]] || return 0
-  while IFS=$'\t' read -r dir pid; do
-    [[ "$dir" != "$top" && "$dir" != "$top"/* || "$pid" == "/proc/$2" ]] || return 0
-  done < <(find /proc/[0-9]* -maxdepth 1 -name cwd -printf '%l\t%h\n' 2>/dev/null)
-  git -C "$top" ls-files -z --others --ignored --exclude-standard --directory |
-    while IFS= read -r -d '' dir; do
-      [[ "$dir" != @(node_modules|*/node_modules)/ ]] || rm -rf -- "$top/$dir"
-    done
+  [[ "$(git -C "$top" symbolic-ref -q --short HEAD)" != "${main#origin/}" ]] || return
+  printf '%s\n' "$top"
 }
 
 if [[ "${1:-}" == --park ]]; then
@@ -134,7 +174,17 @@ if [[ "${1:-}" == --park ]]; then
   ended+=("${run[@]}")
   exited
   freed "$pane"
-  packages "$(jq -r .cwd <<<"$line")" "$shell" 2>/dev/null
+  # Its own lane worktree's packages, unless a live process but the pane's
+  # shell works in it, as another agent or a server the parked one left
+  # running may. Its resume links main's again or installs its own.
+  pane_shell() { [[ "$1" == "$shell" ]]; }
+  if top="$(lane "$(jq -r .cwd <<<"$line")")" && ! used "$top" pane_shell; then
+    git -C "$top" ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null |
+      while IFS= read -r -d '' dir; do
+        [[ "$dir" != @(node_modules|*/node_modules)/ ]] || rm -rf -- "$top/$dir"
+      done
+  fi
+  age
   echo "$line"
   exit 0
 fi
@@ -151,15 +201,17 @@ agents="$(herdr agent list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
 tagged() { ours "/proc/$1/environ" "$tag=$id"; }
 
 # Each scratch folder in it, read before the close ends its panes' shells: the
-# TMPDIR of a process it tags, when that is a folder named as octo-lite-state
-# names one, in the folder octo-lite-state gives it or the cache one.
-scratch="$("$here/../../../scripts/octo-lite-state" --scratch .)"
-roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
+# TMPDIR of a process it tags, when that is a scratch folder.
 scratch=()
 while IFS= read -r -d '' dir; do
-  for root in "${roots[@]}"; do [[ "$dir" != "$root"/+([[:xdigit:]]) ]] || scratch+=("$dir"); done
+  ! scratched "$dir" || scratch+=("$dir")
 done < <(grep -lzxF "$tag=$id" /proc/[0-9]*/environ 2>/dev/null |
   xargs -r grep -hzx 'TMPDIR=.*' 2>/dev/null | sed -z 's/^TMPDIR=//' | sort -zu)
+# Each worktree of its own lane a pane in it works in, by the working folder
+# Herdr gives the pane, read before the close, one per line.
+trees="$(herdr pane list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
+  '.result.panes[]? | select(.[$f] == $id) | .cwd // empty' 2>/dev/null |
+  while IFS= read -r dir; do lane "$dir"; done 2>/dev/null | sort -u)"
 
 # Its own awaits end before the close, so none waits again on a closed agent.
 sweep awaits -
@@ -167,24 +219,27 @@ rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
 sweep tagged
 exited
-# True when a live process outside what it closed has folder $1 for TMPDIR, or
-# a folder under it: one inside it still running at 5s keeps none.
-used() {
-  local env
-  for env in $(grep -lzF "TMPDIR=$1" /proc/[0-9]*/environ 2>/dev/null); do
-    ours "$env" "$tag=$id" || return 0
-  done
-  return 1
-}
-# Whole, folders the agent made read-only included: each made writable and
-# enterable as find reaches it, never a file, whose mode every hard link to it
-# shares; find follows no symlink (disk.spec.html#scratch-end).
+# Each, unless a live process outside what it closed still uses it: one inside
+# it still running at 5s keeps none.
 for dir in "${scratch[@]}"; do
-  used "$dir" && continue
-  find "$dir" -type d ! -perm -u=rwx -exec chmod u+rwx {} \;
-  rm -rf -- "$dir"
+  used "$dir" tagged || wipe "$dir"
 done
+# Each, but one a live process still uses, or one on no branch, whose commits
+# only it holds.
+removed=() kept=()
+while IFS= read -r top; do
+  [[ -n "$top" ]] || continue
+  if ! used "$top" tagged && git -C "$top" symbolic-ref -q HEAD >/dev/null &&
+     git -C "$top" worktree remove "$top" >/dev/null 2>&1; then
+    removed+=("$top")
+  else
+    kept+=("$top")
+  fi
+done <<<"$trees"
+age
 
+list() { jq -nc '$ARGS.positional' --args "$@"; }
 jq -nc --arg at "$(date -u +%FT%TZ)" --arg kind "$kind" --arg id "$id" --argjson rc "$rc" \
-  --argjson killed "${#ended[@]}" '{at: $at, kind: "closed", ($kind): $id, close_rc: $rc, killed: $killed}'
+  --argjson killed "${#ended[@]}" --argjson removed "$(list "${removed[@]}")" --argjson kept "$(list "${kept[@]}")" \
+  '{at: $at, kind: "closed", ($kind): $id, close_rc: $rc, killed: $killed, removed: $removed, kept: $kept}'
 exit "$rc"

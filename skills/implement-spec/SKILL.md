@@ -146,10 +146,14 @@ When an implementer completes:
    conflicts, run proportionate validation, push the integration branch as
    the target's instructions allow, and send the
    resulting commit to the owner pane as a [report](../herdr-comms/SKILL.md#send-a-report).
-4. Mark the ticket Done only after its change is integrated (and pushed when
+4. In the turn the integrator reports the ticket's commit integrated, close the
+   ticket's implementer, and the integrator once its report is taken in, each with
+   `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
+   whose close removes its worktree (`spec/domains/disk.spec.html#close-worktree-consume`).
+5. Mark the ticket Done only after its change is integrated (and pushed when
    the lane may push). If the merge fails or validation is red, reflect that
    truth in Linear and return the ticket to active work.
-5. Recompute the frontier and immediately fill newly available capacity.
+6. Recompute the frontier and immediately fill newly available capacity.
 
 One integrator writes the integration branch at a time. Implementers may continue
 in parallel on independent frontier tickets.
@@ -296,14 +300,14 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    issue open until human review or repository automation closes it.
 4. Close each consumed worker with
    `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
-   which also ends its detached processes and appends its closed line
-   (`spec/domains/herdr-transport.spec.html#transport-close-line`). A worker you
+   which also ends its detached processes, removes its worktree, and appends its
+   closed line, naming a worktree it kept
+   (`spec/domains/herdr-transport.spec.html#transport-close-line`,
+   `spec/domains/disk.spec.html#close-worktree`). A worker you
    would keep idle through a long wait (human gate, another lane) is parked
    instead, never a consumed one:
    `herdr-close --park <pane> >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`;
-   `herdr-say <name>` resumes it. Remove every temporary worker worktree only after it is
-   clean and its commits are reachable from the integration branch. Never
-   force-remove a worktree with uncommitted or unmerged work.
+   `herdr-say <name>` resumes it.
 
 Return the PR, integrated tickets, validation, review result, and any truthful
 remaining blocker.
@@ -331,4 +335,4 @@ reconcile the primary Linear issue to Done, file the PR's review notes by the
 [filing rule](../repo-health/SKILL.md#filing-rule), add to the PR body a permalink
 to each report the lane kept outside main, tear down in the close order of
 `agents/orchestrator.md` (report permalinks before review rows, review rows before
-any worktree, lane record archived last; spec `#roles-teardown`), and stop.
+any worker close, lane record archived last; spec `#roles-teardown`), and stop.
