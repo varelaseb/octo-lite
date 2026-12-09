@@ -290,9 +290,9 @@ handed_env=()
 [[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model" "OCTO_LITE_OPERATING_MODEL_REPO=$repo")
 # A tab starts with the Herdr server's environment, not the caller's, so it
 # gets the handed env, and HOME, forwarded so the agent and every descendant
-# keep the caller's git identity, consent, and sessions. TMPDIR is the agent's
-# own scratch folder, named after its session and name, where every program
-# it runs puts its temporary files, and herdr-close removes it with the agent
+# keep the caller's git identity and sessions. TMPDIR is the agent's own
+# scratch folder, named after its session and name, where every program it
+# runs puts its temporary files, and herdr-close removes it with the agent
 # (disk.spec.html#scratch-folder). Every folder made for it is the user's
 # alone, whatever the umask.
 # A pane spawned into has HOME and TMPDIR already, and its shell, at its
