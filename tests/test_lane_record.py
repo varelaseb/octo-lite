@@ -538,9 +538,7 @@ class LaneRecordTests(unittest.TestCase):
     def test_operator_reloads_itself_from_its_brief(self) -> None:
         # spec #roles-contract-change, #roles-operator-brief, #roles-standing-rule,
         # #acceptance-contract-change-operator(-dialogue, -brief),
-        # herdr-transport spec #transport-reload: a merged change to its own contract
-        # or the operating model reaches the fleet operator by a reload it starts on
-        # itself, handing over through its brief.
+        # herdr-transport spec #transport-reload.
         text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)

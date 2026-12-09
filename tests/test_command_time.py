@@ -99,7 +99,7 @@ class HookCase(unittest.TestCase):
 
     def operator(self, session: str | None = None, pane: str = "w9:p1") -> Path:
         """The operator of Herdr session session, else the caller's: its file."""
-        env = {**self.env, "HERDR_SESSION": session or self.env["HERDR_SESSION"]}
+        env = self.env if session is None else {**self.env, "HERDR_SESSION": session}
         state = Path(subprocess.run([ROOT / "scripts/octo-lite-state"], capture_output=True, text=True,
                                     check=True, env=env).stdout.strip())
         state.mkdir(parents=True, exist_ok=True)
@@ -440,6 +440,13 @@ class DiskWarningTests(HookCase):
         self.run_at(86)
         self.run_at(86, HERDR_SESSION="s2")
         self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.messages(2)))
+
+    def test_the_default_sessions_operator_is_where_octo_lite_state_puts_it(self) -> None:
+        # warning-levels: Herdr's default session exports no HERDR_SESSION.
+        del self.env["HERDR_SESSION"]
+        self.operator(pane="w2:p3")
+        self.run_at(86)
+        self.assertEqual(["w2:p3"], [pane for pane, _ in self.messages(1)])
 
     def test_with_no_operator_the_agent_is_told_beside_its_result(self) -> None:
         # acceptance-disk-warn-no-operator, warning-no-operator.
