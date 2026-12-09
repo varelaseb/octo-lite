@@ -393,6 +393,7 @@ aside_install="curl -fsSL https://releases.aside.com/install.sh | bash"
 # live or dangling, is octo-lite's; anything else there is another's.
 route_ours() { [[ -L "$route_link" && "$(readlink "$route_link")" == */scripts/octo-lite-aside-route ]]; }
 route_there() { [[ -e "$route_link" || -L "$route_link" ]]; }
+route_another() { route_there && ! route_ours; }
 # The [aside] table's value of each KEY, one a line; nothing for none.
 aside_get() {
   python3 -I -S -c 'import sys, tomllib
@@ -426,8 +427,9 @@ PY
 # The Aside account's hosts as JSON, or fail with Aside's own words.
 aside_hosts() { aside host list --json 2>&1 </dev/null; }
 # The check's call starts with the check and runs beside it, as the X token's
-# search does; aside_check reads its exit and words when it makes the call.
-[[ "$check" != true ]] ||
+# search does, unless another's route leaves Aside unchecked; aside_check reads
+# its exit and words when it makes the call.
+[[ "$check" != true ]] || route_another ||
   exec {aside_proof}< <(status=0; said="$(aside_hosts)" || status=$?; printf '%s\n%s' "$status" "$said")
 first_line() { sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}' <<<"$1"; }
 # Each Mac those HOSTS list, or only the one with id ID: its id, name, and
@@ -463,7 +465,7 @@ aside_setup="Set the Mac up for this box's rails (octo-lite onboarding):
 # Anything that stops it leaves the box not set up for Aside, saying why.
 onboard_aside() {
   local hosts email macs host n door_at key answer
-  if route_there && ! route_ours; then
+  if route_another; then
     echo "Aside not set up: the browser-job route is another browser agent's: $route_link"; return; fi
   command -v aside >/dev/null ||
     { echo "Aside not set up: Aside's tool not found; install it with \`$aside_install\`, then onboard again"; return; }
@@ -519,7 +521,7 @@ onboard_aside() {
 # another browser agent's setup put there leaves the rest unchecked.
 aside_check() {
   local onboard_fix status hosts host door_at mac key door
-  if route_there && ! route_ours; then
+  if route_another; then
     echo "browser-job route is another browser agent's: $route_link; Aside's rails not checked"; return; fi
   onboard_fix="$(one_command "${scope[@]}" --onboard)"
   command -v aside >/dev/null || {
