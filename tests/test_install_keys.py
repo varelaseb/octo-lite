@@ -28,7 +28,6 @@ OFFLINE = f"{ROOT / 'tests/offline-bin'}:{ROOT / 'tests/floor-bin'}:{os.environ[
 # key its service proves, and one it refuses. A change that makes a feature
 # need a key adds it here, and its service to tests/floor-bin.
 KEYS = [("X token", ".config/workbench/x.env", "X_BEARER_TOKEN", "proved-token", "refused-token")]
-CONSENT = ["y", "n", "y"]
 # The public half of a door key Aside keeps on the Mac; the stub Aside lists
 # one Mac, stub-mac.
 DOOR_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtkb29yLWtleS1vZi10aGUtc3R1Yi1hc2lkZS1tYWM"
@@ -129,7 +128,7 @@ class KeysTest(unittest.TestCase):
 
     def test_onboarding_at_a_terminal_keeps_the_given_x_token_and_names_only_its_file(self) -> None:
         # spec/domains/install.spec.html#acceptance-x-token-ask
-        r = self.at_terminal(*CONSENT, "typed-token")
+        r = self.at_terminal("typed-token")
         self.assertEqual(problems(r), [])
         self.assert_holds_only(self.x_env, "X_BEARER_TOKEN=typed-token")
         self.assertIn(f"X token for {self.x_env} (Enter skips): ", r.stderr)
@@ -142,21 +141,21 @@ class KeysTest(unittest.TestCase):
         self.x_env.write_text("X_BEARER_TOKEN=kept-token\n")
         self.x_env.chmod(0o600)
         self.env["X_BEARER_TOKEN"] = "env-token"
-        r = self.at_terminal(*CONSENT, "typed-token")
+        r = self.at_terminal("typed-token")
         self.assertEqual(problems(r), [])
         self.assert_holds_only(self.x_env, "X_BEARER_TOKEN=kept-token")
         self.assertNotIn("X token for", r.stderr)
         self.assertIn(f"X token adopted: {self.x_env}", r.stdout)
 
-    def test_piped_onboarding_takes_the_x_token_from_the_environment_never_a_piped_answer(self) -> None:
+    def test_piped_onboarding_takes_the_x_token_from_the_environment_never_a_piped_line(self) -> None:
         # spec/domains/install.spec.html#acceptance-x-token-piped
-        piped = "".join(f"{line}\n" for line in (*CONSENT, "piped-token"))
+        piped = "y\npiped-token\n"
         self.env["X_BEARER_TOKEN"] = "env-token"
         r = self.run_installer("--onboard", piped=piped)
         self.assertEqual(problems(r), [])
         self.assert_holds_only(self.x_env, "X_BEARER_TOKEN=env-token")
         self.assertNotIn("env-token", r.stdout + r.stderr)
-        # with none in the environment, the piped answer is still never read
+        # with none in the environment, a piped line is still never read
         # as a token, and skipping writes nothing
         self.x_env.unlink()
         del self.env["X_BEARER_TOKEN"]
@@ -252,10 +251,10 @@ class KeysTest(unittest.TestCase):
         for name, rel, variable, proved, refused in KEYS:
             with self.subTest(name):
                 path = self.prefix / rel
-                r = self.at_terminal(*CONSENT, proved)
+                r = self.at_terminal(proved)
                 self.assertEqual(r.stderr.count(f"{name} for {path}"), 1, r.stderr)
                 self.assert_holds_only(path, f"{variable}={proved}")
-                r = self.at_terminal(*CONSENT, "another-key")
+                r = self.at_terminal("another-key")
                 self.assertNotIn(f"{name} for", r.stderr)
                 self.assert_holds_only(path, f"{variable}={proved}")
                 r = self.run_installer("--check")

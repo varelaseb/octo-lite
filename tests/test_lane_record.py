@@ -464,7 +464,9 @@ class LaneRecordTests(unittest.TestCase):
         # each worker asks itself the one question in its last step and, on yes
         # only, ends its last report with one Annoyed: line; the owner turns that
         # line into one complaint line naming the worker, its session, its sentence.
-        for role in ("implementer", "integrator", "code-reviewer", "researcher", "scientist"):
+        # Every contract but the owner's and the fleet operator's, which answer
+        # at their own close (tests below), derived so a new role cannot slip.
+        for role in sorted({p.stem for p in ROOT.glob("agents/*.md")} - {"orchestrator", "meta-operator"}):
             output = (ROOT / f"agents/{role}.md").read_text(encoding="utf-8").split("## Output", 1)[1]
             self.assertIn(
                 "Before your last report, answer one question: did anything about the system annoy you? "
@@ -1077,9 +1079,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("Once the lane branch holds its first commit past main, the check the team writes, "
                       "else its first keep, push it and open the draft PR, then push at every keep", keeps)
         self.assertNotIn("Once the log holds its `eval` line, push", keeps)
-        # The push is stated once, under consent.
-        self.assertEqual(keeps.count("as [consent](../skills/octo-lite-github/SKILL.md#consent) allows"), 1)
-        self.assertNotIn("then push, as", keeps)
         finish = bullet("Finish")
         self.assertIn("closes its PR unmerged, if one is open", finish_spec)
         self.assertIn("close the PR unmerged, if one is open", finish)

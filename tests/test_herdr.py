@@ -38,6 +38,9 @@ live Herdr 0.9.0:
     records a slash command transformed, never as typed
   * a wake send outliving Spec Chat's bound fails after Spec Chat counted it
     sent, so only the operator can be told
+  * a box that protects its Herdr server from the out-of-memory killer passes
+    that protection to every pane's shell, and through it to each agent and
+    its tests, which only root may lower again
   * a background command's end invokes only a Claude caller, and a message
     typed to a Claude caller reads as the operator's, so a wait on an agent
     ends a Claude caller's own task, wakes any other by message, and ends
@@ -69,6 +72,9 @@ AWAIT = ROOT / "skills/herdr-comms/assets/herdr-await"
 SESSION = ROOT / "skills/herdr-comms/assets/herdr-claude-session"
 STATE = ROOT / "scripts/octo-lite-state"
 PART = ROOT / "agents/parts/every-role.md"
+# What a spawn exports of the operating model it handed: the file, and the
+# repository it handed it in (herdr-transport.spec.html#roles-operating-model).
+HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
 
 # A stand-in for the `herdr` binary. Behaviour is driven entirely by environment
 # variables so each test can pose one exact failure without a live server.
@@ -167,6 +173,8 @@ case "$sub" in
     [[ -f "$FAKE_START_COUNT" ]] && n="$(cat "$FAKE_START_COUNT")"
     n=$((n + 1)); echo "$n" >"$FAKE_START_COUNT"
     printf '%s\0' "$@" >"$FAKE_START_ARGV"
+    # The out-of-memory score adjustment the agent inherits from its pane's shell.
+    cat "/proc/$FAKE_SHELL_PID/oom_score_adj" >"$FAKE_START_ARGV.score" 2>/dev/null || :
     if held; then
       echo '{"error":{"code":"agent_name_taken","message":"agent name is already used; status=Done"},"id":"cli:agent:start"}' >&2; exit 1
     fi
@@ -381,15 +389,47 @@ esac
 
 def fake_herdr_env(test, d):
     """The env FAKE_HERDR reads, its files in folder d. Every Claude its agent
-    start runs ends with test. A spawn waits out no late dialog, as none
-    draws but where a test poses one."""
+    start runs ends with test, as does the stand-in for its panes' shell. A
+    spawn waits out no late dialog, as none draws but where a test poses one."""
     env = {name: str(d / file) for name, file in (
         ("FAKE_LOG", "calls.log"), ("FAKE_CLOSED", "closed.log"), ("FAKE_WRONG", "wrong.log"),
         ("FAKE_DIALOG", "dialog"), ("FAKE_START_COUNT", "count"), ("FAKE_START_ARGV", "start.argv"),
         ("FAKE_GONE", "gone"), ("FAKE_BLOCKED", "blocked"), ("FAKE_WORKED", "worked"),
         ("FAKE_CLAUDES", "claudes"), ("FAKE_PANES", "panes"))}
     test.addCleanup(end_claudes, d / "claudes")
-    return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1"}
+    shell = subprocess.Popen([shutil.which("sleep"), "600"], start_new_session=True)
+    test.addCleanup(lambda: (shell.kill(), shell.wait()))
+    return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1",
+            "FAKE_SHELL_PID": str(shell.pid)}
+
+
+# Stand-ins for the archive run and the box lock, at their paths in a copied
+# clone, as the archive's seam states them (spec/domains/disk.spec.html
+# #boundary-disk-archive). A run lists its pid in ARCHIVE_RUNS, for the test to
+# end, appends its one line to the archive log, and runs on, as a run of
+# minutes does. --restore SESSION copies the session's transcript back from
+# the archive, which mirrors the home folder, else fails naming it.
+FAKE_ARCHIVE = r"""#!/usr/bin/env bash
+set -eu
+archive="$XDG_STATE_HOME/octo-lite/archive"
+if [[ "${1:-}" == --restore ]]; then
+  echo "restore $2" >>"$FAKE_LOG"
+  copies=("$archive"/.claude/projects/*/"$2".jsonl)
+  [[ -f "${copies[0]}" ]] ||
+    { echo "octo-lite-archive: $2 is neither on the box nor in the archive" >&2; exit 1; }
+  path="${copies[0]#"$archive"/}"
+  mkdir -p "$HOME/${path%/*}" && cp "${copies[0]}" "$HOME/$path"
+  exit
+fi
+echo "$$" >>"$ARCHIVE_RUNS"
+echo "moved 0 sessions' transcripts and 0 lanes' notes, freeing 0 B" >>"$archive.log"
+exec "$FAKE_SLEEP" 600
+"""
+FAKE_LOCK = r"""#!/usr/bin/env bash
+echo "octo-lite-lock $*" >>"$FAKE_LOG"
+shift 2
+exec "$@"
+"""
 
 
 def end_claudes(claudes):
@@ -445,7 +485,8 @@ class HerdrWrapperTest(unittest.TestCase):
         self.cached = d / ".cache/octo-lite/scratch"
         self.log, self.closed, self.wrong, self.dialog, self.gone_file, self.blocked_file, self.panes = (
             Path(self.env[f"FAKE_{name}"]) for name in ("LOG", "CLOSED", "WRONG", "DIALOG", "GONE", "BLOCKED", "PANES"))
-        self.env.pop("OCTO_LITE_OPERATING_MODEL", None)
+        for var in HANDED:
+            self.env.pop(var, None)
         # Each test runs from no pane, in a Herdr session of its own: herdr-close
         # sweeps the box's /proc by session, so in the default one it would end
         # a concurrent run's waits, or a live agent's processes, under the same
@@ -453,6 +494,8 @@ class HerdrWrapperTest(unittest.TestCase):
         for var in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"):
             self.env.pop(var, None)
         self.env["HERDR_SESSION"] = f"test-{uuid.uuid4().hex}"
+        # The clone spawn and say run from; archive_box copies it.
+        self.root = ROOT
 
     def default_session(self):
         # The test runs in the default Herdr session, its ids its own.
@@ -466,14 +509,14 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def spawn_as(self, runtime, extra=(), cwd=None, **env):
         return subprocess.run(
-            [str(SPAWN), "--workspace", "w1", "--name", "a1", "--label", "L",
+            [str(self.root / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", "a1", "--label", "L",
              "--cwd", str(cwd or self.cwd), "--role", "r", *extra, "--", runtime],
             capture_output=True, text=True, env={**self.env, **env},
         )
 
     def say(self, *args, **env):
         return subprocess.run(
-            [str(SAY), *args], capture_output=True, text=True, env={**self.env, **env}
+            [str(self.root / SAY.relative_to(ROOT)), *args], capture_output=True, text=True, env={**self.env, **env}
         )
 
     # --- spawn -----------------------------------------------------------
@@ -683,9 +726,10 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_the_operating_model_is_inherited_by_every_child(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model: a
-        # lane owner started with a model, in a folder no repository's model is
-        # recorded for, spawns a worker, which spawns a child. Each tab gets the
-        # model and the caller's home in its env, so no caller passes the flag.
+        # lane owner started with a model, in a folder of no repository, spawns
+        # a worker, which spawns a child. Each tab gets the model, handed in no
+        # repository, and the caller's home in its env, so no caller passes the
+        # flag.
         self.dialog.write_text("none\n")
         model = self.cwd / "AGENTS.md"
         model.write_text("# Model\n")
@@ -693,8 +737,9 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         for spawned in ("worker", "child"):
             with self.subTest(spawned=spawned):
-                inherited = {var: self.tab_env(var) for var in ("HOME", "OCTO_LITE_OPERATING_MODEL")}
-                self.assertEqual(inherited, {"HOME": self.env["HOME"], "OCTO_LITE_OPERATING_MODEL": str(model.resolve())})
+                inherited = {var: self.tab_env(var) for var in ("HOME", *HANDED)}
+                self.assertEqual(inherited, {"HOME": self.env["HOME"], "OCTO_LITE_OPERATING_MODEL": str(model.resolve()),
+                                             "OCTO_LITE_OPERATING_MODEL_REPO": ""})
                 self.log.unlink()
                 r = self.spawn(**inherited)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -708,7 +753,7 @@ class HerdrWrapperTest(unittest.TestCase):
         onboarding = state / "onboarding.toml"
         setter = [str(ROOT / "scripts/install-octo-lite"), "--state-home", self.env["XDG_STATE_HOME"], "--operating-model"]
         onboarding.write_text(f'status = "done"\nset_operating_model = {json.dumps(setter)}\ncommit = ""\n\n'
-                              '[consent]\npush = true\n')
+                              '[aside]\nhost = "stub-mac"\n')
         return onboarding
 
     def clone(self, name, origin):
@@ -740,11 +785,11 @@ class HerdrWrapperTest(unittest.TestCase):
             r = self.spawn(cwd=owner)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
-            self.assertEqual(self.tab_env("OCTO_LITE_OPERATING_MODEL"), str(model))
+            self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), "owner/repo"])
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
         self.assertNotIn("operating_model", state)
-        self.assertEqual(state["consent"], {"push": True})
+        self.assertEqual(state["aside"], {"host": "stub-mac"})
 
     def test_a_recorded_model_since_deleted_counts_as_none(self):
         # roles-operating-model: a lane worktree's model, kept as its
@@ -770,7 +815,8 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_a_given_model_wins_over_its_repositorys_and_becomes_it(self):
         # spec/domains/herdr-transport.spec.html#roles-operating-model: an
-        # inherited model never stands in for the repository's own, nor is kept.
+        # inherited model naming no repository never stands in for the
+        # repository's own, nor is kept.
         self.dialog.write_text("none\n")
         onboarding = self.box_with_onboarding()
         lane = self.clone("lane", "git@github.com:owner/repo.git")
@@ -799,26 +845,86 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
 
+    def test_a_worker_starts_with_its_lanes_model_whatever_lane_its_repository_started_since(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-lane:
+        # a lane in one repository started with its own file; a second lane
+        # there is started with another repository's, then a third with
+        # another file of its own, which becomes the repository's; the first
+        # lane's owner, carrying what its tab was handed, spawns a worker
+        # given none.
+        self.dialog.write_text("none\n")
+        onboarding = self.box_with_onboarding()
+        first, other = self.clone("first", "git@github.com:o/first.git"), self.clone("other", "git@github.com:o/other.git")
+        own = self.model_in(first, "# First\n")
+        self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=first).returncode, 0)
+        owner = {var: self.tab_env(var) for var in HANDED}
+        for since, kept in ((self.model_in(other, "# Other\n"), own), (self.model_in(first, "# Since\n", "since.md"), None)):
+            with self.subTest(since=since):
+                self.assertEqual(self.spawn(["--operating-model", str(since)], cwd=first).returncode, 0)
+                self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"],
+                                 {"o/first": str(kept or since)})
+                r = self.spawn(cwd=first, **owner)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
+
+    def test_a_lane_started_with_another_repositorys_file_keeps_none(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-other-file:
+        # lanes in one repository started with its own file, then with another
+        # repository's, or one from no clone; a lane there started with none
+        # is handed the repository's own.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        nowhere = self.cwd
+        self.cwd = self.clone("lane", "git@github.com:o/lane.git")
+        own = self.model_in(self.cwd, "# Own\n")
+        others = (self.model_in(self.clone("other", "git@github.com:o/other.git"), "# Other\n"),
+                  self.model_in(nowhere, "# Nowhere\n"))
+        for name, model in zip(("ann44", "ann45", "ann46"), (own, *others)):
+            r = self.start("--name", name, "--operating-model", str(model))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertRegex(r.stdout, rf" operating_model={re.escape(str(model))}\n$")
+        r = self.start("--name", "ann47")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, rf" operating_model={re.escape(str(own))}\n$")
+
+    def test_an_operators_model_never_reaches_a_lane_in_another_repository(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-operator:
+        # the operator's session carries one repository's model, naming no
+        # repository, as an older tab's does, or that one; a box with no
+        # default; a lane started with none in a repository never given one.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        model = self.model_in(self.clone("operators", "git@github.com:o/ops.git"), "# Operator's\n")
+        self.cwd = self.clone("lane", "git@github.com:o/lane.git")
+        for stamp in ({}, {"OCTO_LITE_OPERATING_MODEL_REPO": "o/ops"}):
+            with self.subTest(stamp=stamp):
+                r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model), **stamp)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertRegex(r.stdout, r" operating_model=none\n$")
+
     def test_setting_one_repositorys_model_never_changes_anothers(self):
         # Project rule spec/domains/herdr-transport.spec.html
         # #acceptance-operating-model-repo-rule: each feature that records an
-        # operating model, the published setter and a spawn given one, records
-        # one for a repository; a lane owner in another spawns a worker given
-        # none. A feature added that records a model joins this list.
+        # operating model, the published setter, given --project or not, and a
+        # spawn given one, records one for a repository, from that repository's
+        # clone or, given --project, from the other's; a lane owner in the
+        # other spawns a worker given none. A feature added that records a
+        # model joins this list.
         self.dialog.write_text("none\n")
         onboarding = self.box_with_onboarding()
         setter = tomllib.loads(onboarding.read_text())["set_operating_model"]
         one, other = self.clone("one", "git@github.com:o/one.git"), self.clone("other", "https://github.com/o/other.git")
         own = self.model_in(other, "# Other\n")
         self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=other).returncode, 0)
+        set_model = lambda *args: subprocess.run([*setter, *args], capture_output=True, text=True, env=self.env)
         records = {
-            "set_operating_model": lambda model: subprocess.run([*setter, str(model)], capture_output=True, text=True,
-                                                                env=self.env),
-            "herdr-spawn": lambda model: self.spawn(["--operating-model", str(model)], cwd=one),
+            "set_operating_model": (one, lambda model: set_model(str(model))),
+            "set_operating_model --project": (other, lambda model: set_model(str(model), "--project", str(one))),
+            "herdr-spawn": (one, lambda model: self.spawn(["--operating-model", str(model)], cwd=one)),
         }
-        for feature, record in records.items():
+        for feature, (clone, record) in records.items():
             with self.subTest(feature=feature):
-                model = self.model_in(one, "# One\n", f"{feature}.md")
+                model = self.model_in(clone, "# One\n", f"{feature}.md")
                 r = record(model)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 r = self.spawn(cwd=other)
@@ -922,32 +1028,35 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.claude_args(),
                          ["--name", "implementer-ann-1", "--agent", "implementer", "--resume", "s-1", "--system-prompt-snapshot", "off"])
 
-    def exported_in(self, pane):
-        # The operating model pane's shell holds once it has run, as typed,
-        # each command the spawn ran there before the agent's start; none, "".
+    def exported_in(self, pane, var=HANDED[0]):
+        # The value of var, of what the spawn exports of the operating model it
+        # handed, pane's shell holds once it has run, as typed, each command
+        # the spawn ran there before the agent's start; none, "".
         calls = self.calls().splitlines()
         start = next(i for i, c in enumerate(calls) if c.startswith("agent start "))
         ran = [m[1] for c in calls[:start] if (m := re.fullmatch(rf"pane run {re.escape(pane)} (.*)", c))]
-        env = {k: v for k, v in os.environ.items() if k != "OCTO_LITE_OPERATING_MODEL"}
-        return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + 'printf %s "${OCTO_LITE_OPERATING_MODEL-}"'],
+        env = {k: v for k, v in os.environ.items() if k not in HANDED}
+        return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + f'printf %s "${{{var}-}}"'],
                               capture_output=True, text=True, env=env, check=True).stdout
 
     def test_a_resume_in_its_pane_exports_the_model_it_hands_into_the_panes_shell(self):
         # spec/domains/herdr-transport.spec.html#roles-operating-model: an
         # agent started in an existing pane carries the model it was handed in
-        # its env, as one in a new tab does, so the box's model check sees it;
-        # handed none, the spawn runs nothing in the pane.
+        # its env, with the repository it was handed in, as one in a new tab
+        # does, so the box's model check sees it and the agent's spawns
+        # inherit it; handed none, the spawn runs nothing in the pane.
         self.dialog.write_text("none\n")
-        lane = Path(self.tmp.name) / "a lane"
-        lane.mkdir()
+        lane = self.clone("a lane", "git@github.com:o/lane.git")
         model = self.model_in(lane, "# Model\n")
         for given in ([], ["--operating-model", str(model)]):
             with self.subTest(given=given):
                 self.log.unlink(missing_ok=True)
                 r = subprocess.run([str(SPAWN), "--pane", "w3:p7", "--name", "a1", "--role", "r", "--resume", "s-1",
-                                    *given, "--", "claude"], capture_output=True, text=True, env=self.env)
+                                    "--cwd", str(lane), *given, "--", "claude"], capture_output=True, text=True,
+                                   env=self.env)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.exported_in("w3:p7"), str(model) if given else "")
+                self.assertEqual([self.exported_in("w3:p7", var) for var in HANDED],
+                                 [str(model), "o/lane"] if given else ["", ""])
                 if not given:
                     self.assertNotIn("pane run", self.calls())
 
@@ -1045,6 +1154,60 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.spawn(FAKE_NO_SESSION="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("provider_session_id=herdr:a1", r.stdout)
+
+    # --- out-of-memory score ---------------------------------------------
+
+    def score_file(self):
+        # The pane's shell's out-of-memory score adjustment.
+        return Path(f"/proc/{self.env['FAKE_SHELL_PID']}/oom_score_adj")
+
+    def protect_pane(self):
+        # The pane's shell as a box that protects its Herdr server starts
+        # every pane's, at -900: root sets that, as only root may lower a score.
+        r = subprocess.run(["sudo", "-n", "tee", str(self.score_file())], input="-900",
+                           capture_output=True, text=True)
+        if r.returncode:
+            self.skipTest(f"posing a protected pane needs root: {r.stderr.strip()}")
+
+    def started_score(self):
+        # The score the agent started at, its pane's shell's then.
+        return Path(self.env["FAKE_START_ARGV"] + ".score").read_text().strip()
+
+    def test_a_spawn_and_a_resume_raise_a_protected_panes_score_to_zero_before_the_agent_starts(self):
+        # spec/domains/memory.spec.html#score-agent, boundary-memory-score,
+        # acceptance-memory-score-agent, acceptance-memory-score-resume: a
+        # spawn into a new tab and a resume into its pane raise the pane's
+        # shell, which the agent and every process it starts inherit.
+        self.dialog.write_text("none\n")
+        resume = [str(SPAWN), "--pane", "w3:p7", "--name", "implementer-ann-1", "--resume", "s-1", "--", "claude"]
+        for start in (self.spawn, lambda: subprocess.run(resume, capture_output=True, text=True, env=self.env)):
+            self.protect_pane()
+            r = start()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.started_score(), "0")
+
+    def test_a_reload_raises_a_protected_panes_score_to_zero_before_the_fresh_agent_starts(self):
+        # memory.spec.html#score-agent, score-old: an agent started before its
+        # box had this runs unprotected from its next start in its pane.
+        self.protect_pane()
+        self.reloaded({})
+        self.assertEqual(self.started_score(), "0")
+
+    def test_a_pane_at_zero_or_higher_keeps_its_score(self):
+        # memory.spec.html#score-agent: a score is raised, never lowered.
+        self.dialog.write_text("none\n")
+        self.score_file().write_text("500")
+        r = self.spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.started_score(), "500")
+
+    def test_a_pane_whose_shell_herdr_does_not_name_fails_the_spawn_and_closes_its_tab(self):
+        # transport-spawn-fail: no agent starts protected, and no tab is left.
+        r = self.spawn(FAKE_SHELL_PID="null")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("out-of-memory score", r.stderr)
+        self.assertEqual(self.closed.read_text(), "CLOSED\n")
+        self.assertNotIn("agent start", self.calls())
 
     # --- close -----------------------------------------------------------
 
@@ -1545,9 +1708,10 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_reload_exports_the_model_it_hands_into_the_panes_shell(self):
         # spec/domains/herdr-transport.spec.html#roles-operating-model,
-        # transport-reload: the fresh Claude carries the model in its env too.
+        # transport-reload: the fresh Claude carries the model in its env too,
+        # inherited from the old one's, handed in no repository as its own.
         model = self.model_in(self.cwd, "# Model\n")
-        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model))
+        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_REPO="")
         self.assertEqual(self.exported_in(pane), str(model))
 
     def test_reload_refuses_a_pane_with_no_claude_session_ending_nothing(self):
@@ -1991,6 +2155,173 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("agent start", self.calls())
         self.assertIn("agent prompt ann45 hi", self.calls())
+
+    def archive_box(self, link=True):
+        # An installed box whose spawn and say run from a clone holding the
+        # archive stand-ins, its archive a folder it links when link. Returns
+        # the archive.
+        clone = Path(self.tmp.name) / "clone"
+        for part in (SPAWN.parent, STATE.parent, PART.parent):
+            shutil.copytree(part, clone / part.relative_to(ROOT))
+        for name, text in (("octo-lite-archive", FAKE_ARCHIVE), ("octo-lite-lock", FAKE_LOCK)):
+            (clone / "scripts" / name).write_text(text)
+            (clone / "scripts" / name).chmod(0o755)
+        self.root = clone
+        self.env["ARCHIVE_RUNS"] = str(Path(self.tmp.name) / "archive-runs")
+        self.addCleanup(end_claudes, Path(self.env["ARCHIVE_RUNS"]))
+        self.box_with_onboarding()
+        archive = Path(self.tmp.name) / "bucket"
+        archive.mkdir()
+        if link:
+            (Path(self.env["XDG_STATE_HOME"]) / "octo-lite/archive").symlink_to(archive)
+        self.dialog.write_text("none\n")
+        return archive
+
+    def archive_runs(self):
+        runs = Path(self.env["ARCHIVE_RUNS"])
+        return runs.read_text().split() if runs.exists() else []
+
+    def test_spawns_start_the_archive_run_once_a_day_apart_from_them(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-daily,
+        # archive-run, herdr-transport.spec.html#transport-spawn-current: lane
+        # owners spawn four agents at once on a box whose archive log is
+        # missing, then one more that day, then one a day later. One run starts
+        # each day, under the box lock on one CPU; running on for minutes, it
+        # keeps no spawn waiting, nor one queued on the onboarding file's lock.
+        self.archive_box()
+        log = Path(self.env["XDG_STATE_HOME"]) / "octo-lite/archive.log"
+        spawns = [subprocess.Popen(
+            [str(self.root / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", f"a{n}", "--label", "L",
+             "--cwd", str(self.cwd), "--role", "r", "--", "claude"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env) for n in range(4)]
+        for p in spawns:
+            self.addCleanup(p.kill)
+            _, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, err)
+        self.assertTrue(self.until(self.archive_runs, 5), "no run started")
+        self.assertFalse(self.until(lambda: len(self.archive_runs()) > 1, 2), "more than one run started")
+        lock = re.findall(r"^octo-lite-lock (.*)$", self.calls(), re.M)
+        self.assertEqual(len(lock), 1, lock)
+        self.assertRegex(lock[0], r"^--cores 1 \S*/scripts/octo-lite-archive$")
+        for a_day_later, runs in ((False, 1), (True, 2)):
+            if a_day_later:
+                os.utime(log, (time.time() - 25 * 3600,) * 2)
+            r = self.spawn()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.until(lambda: len(self.archive_runs()) >= runs, 5)
+            self.assertFalse(self.until(lambda: len(self.archive_runs()) > runs, 1), "more than one run a day")
+            self.assertEqual(len(self.archive_runs()), runs)
+
+    def test_a_box_without_an_archive_starts_no_run_and_restores_nothing(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-none,
+        # install.spec.html#acceptance-update-keeps-box: a box set up before
+        # the archive spawns a worker and resumes one whose transcript it no
+        # longer holds; each starts as before, and no run or restore starts.
+        self.archive_box(link=False)
+        for extra in ([], ["--resume", "s-1"]):
+            r = self.spawn(extra)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r", "--resume", "s-1",
+                                              "--system-prompt-snapshot", "off"])
+        self.assertNotRegex(self.calls(), r"octo-lite-lock|restore")
+        self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite/archive.log").exists())
+        self.assertEqual(self.archive_runs(), [])
+
+    def test_a_parked_worker_resumes_in_its_pane_with_the_transcript_its_archive_holds(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-resume,
+        # archive-restore, archive-rules (herdr-transport.spec.html
+        # #acceptance-in-pane-rule, acceptance-pane-for-life-rule,
+        # acceptance-goal-wait-rule): the archive run moved a parked worker's
+        # transcript; its owner's message restores it before Claude starts in
+        # the worker's pane, with its whole conversation and its goal, and is
+        # delivered.
+        archived = self.archive_box() / ".claude/projects/-p-s-1/s-1.jsonl"
+        archived.parent.mkdir(parents=True)
+        conversation = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in (
+            {"type": "user", "isSidechain": False, "message": {"role": "user", "content": "take ANN-1"}},
+            {"type": "attachment", "isSidechain": False,
+             "attachment": {"type": "goal_status", "met": False, "condition": "ship ANN-1"}}))
+        archived.write_text(conversation)
+        self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role="implementer")
+        self.panes.write_text("w1:p7\n")
+        self.gone_file.write_text("w1:p7\nimplementer-ann-1\n")
+        r = self.say_to_claude("ok", "ok", pane="w1:p7", message="hi")
+        self.assertEqual((r.returncode, r.stdout), (0, "pane=w1:p7\n"), r.stderr)
+        calls = self.calls()
+        self.assertLess(calls.index("restore s-1\n"), calls.index("agent start "))
+        self.assertNotRegex(calls, r"(tab|workspace) create")
+        self.assertEqual(self.claude_args(), ["--name", "implementer-ann-1", "--agent", "implementer",
+                                              "--resume", "s-1", "--system-prompt-snapshot", "off"])
+        self.assertEqual(re.findall(r"^agent prompt w1:p7 (.*) --wait ", calls, re.M), ["hi", "/goal ship ANN-1"])
+
+    def test_a_resume_in_neither_place_fails_the_send_leaving_nothing(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-resume-gone,
+        # archive-restore: a parked worker's transcript is deleted from the box
+        # and the archive; its owner's message fails, its error naming the
+        # session and the worker, that its transcript is in neither place, as
+        # the restore says, that its restore and its resume failed, and the
+        # spawn made nothing.
+        self.archive_box()
+        self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role="implementer")
+        self.gone_file.write_text("w1:p7\nimplementer-ann-1\n")
+        r = self.say("implementer-ann-1", "hi", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.splitlines()[-3:],
+                         ["octo-lite-archive: s-1 is neither on the box nor in the archive",
+                          "herdr-spawn: session s-1: its restore from the archive failed; not resumed",
+                          "herdr-say: implementer-ann-1: its resume failed; not sent"])
+        self.assertNotRegex(self.calls(), r"(tab|workspace) create|agent start")
+        self.assertFalse(self.scratch.exists())
+
+    def test_a_resume_after_a_run_stopped_mid_move_gets_the_whole_transcript(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-stopped,
+        # archive-check: a run killed mid-move left a transcript copied to the
+        # archive and still on the box, or moved there with its folder still
+        # on the box. Each resume gets the whole transcript, restored only
+        # where the box holds no file of it.
+        archive = self.archive_box()
+        projects = Path(self.env["HOME"]) / ".claude/projects/-p"
+        for sid, on_box in (("s-copied", True), ("s-moved", False)):
+            with self.subTest(sid=sid):
+                self.log.unlink(missing_ok=True)
+                (archive / ".claude/projects/-p").mkdir(parents=True, exist_ok=True)
+                (archive / f".claude/projects/-p/{sid}.jsonl").write_text(f'{{"sessionId":"{sid}"}}\n')
+                (projects / sid / "subagents").mkdir(parents=True)
+                if on_box:
+                    (projects / f"{sid}.jsonl").write_text(f'{{"sessionId":"{sid}"}}\n')
+                r = self.spawn(["--resume", sid])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(f"restore {sid}" in self.calls(), not on_box)
+
+    def test_a_resume_that_starts_the_run_keeps_its_transcript_on_the_box(self):
+        # spec/domains/disk.spec.html#archive-transcripts, archive-run: a
+        # resume of a session parked 6 days, its transcript on the box, starts
+        # the day's run, the real one, which ends before Claude starts and
+        # writes its session record. The run leaves the transcript Claude
+        # resumes from.
+        self.archive_box(link=False)
+        shutil.copy(ROOT / "scripts/octo-lite-archive", self.root / "scripts/octo-lite-archive")
+        mount = tempfile.TemporaryDirectory(dir="/dev/shm")
+        self.addCleanup(mount.cleanup)
+        state = Path(self.env["XDG_STATE_HOME"]) / "octo-lite"
+        (state / "archive").symlink_to(mount.name)
+        transcript = Path(self.env["HOME"]) / ".claude/projects/-p/s-1.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text('{"sessionId":"s-1"}\n')
+        os.utime(transcript, (time.time() - 6 * 86400,) * 2)
+        gate = Path(self.tmp.name) / "gate"
+        spawn = subprocess.Popen(
+            [str(self.root / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", "a1", "--label", "L",
+             "--cwd", str(self.cwd), "--role", "r", "--resume", "s-1", "--", "claude"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**self.env, "FAKE_START_GATE": str(gate)})
+        self.addCleanup(spawn.kill)
+        log = state / "archive.log"
+        self.assertTrue(self.until(lambda: log.exists() and "moved" in log.read_text()), "the run never ended")
+        gate.touch()
+        _, err = spawn.communicate(timeout=60)
+        self.assertEqual(spawn.returncode, 0, err)
+        self.assertTrue(transcript.is_file())
+        self.assertIn("moved the transcripts of 0 sessions", log.read_text())
 
     def test_say_never_resumes_a_lane_parked_in_another_session(self):
         # spec/domains/herdr-transport.spec.html#acceptance-session-wake: the
@@ -2861,7 +3192,7 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def tab_env(self, var):
         # The value of var the last tab create exported into its tab.
-        return re.findall(rf"tab create .*--env {var}=(\S+)", self.log.read_text())[-1]
+        return re.findall(rf"tab create .*--env {var}=(\S*)", self.log.read_text())[-1]
 
     def made(self, folder, *names):
         # A scratch folder holding temporary files its agent made.
@@ -3303,8 +3634,9 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_writers_keep_temporary_files_and_media_in_their_scratch_never_notes(self):
         # acceptance-disk-notes-media, scratch-write: every role that writes is
-        # told so where it writes; none removes a /tmp scratch by hand.
-        for role in ("orchestrator", "implementer", "integrator", "code-reviewer", "researcher", "scientist"):
+        # told so where it writes; none removes a /tmp scratch by hand. Every
+        # contract but the fleet operator's, derived so a new role cannot slip.
+        for role in sorted({p.stem for p in ROOT.glob("agents/*.md")} - {"meta-operator"}):
             self.assertRegex(
                 self.contract(role),
                 r"Write temporary files under `\$TMPDIR`, never at a `/tmp` path of your own, and keep there what "

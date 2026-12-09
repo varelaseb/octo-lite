@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""octo-lite's archive run (spec/domains/disk.spec.html#archive).
+
+octo-lite-archive moves to the box's archive, the folder
+$XDG_STATE_HOME/octo-lite/archive links to, each file at its path under the
+home folder (#archive-mirror), every session's transcript no Claude runs and
+no file of which changed for 5 days, its file first, then its folder
+(#archive-transcripts), and every closed lane's notes no file of which changed
+for 5 days, but their reports/, those still beside the open lanes' records
+first moved into the lanes archive (#archive-notes). Each copy is read back and
+matched byte for byte before the box's file goes (#archive-check), and the
+archive is checked mounted, on another filesystem than the home folder, before
+each file written (#archive-mounted). One run at a time holds the log. It
+appends one line to the archive log and exits 0 once it ran, with no archive
+set too, and 1 when the archive is not mounted (#archive-line).
+
+octo-lite-archive --restore <session id or path> copies back each archived
+file of that session, or under that path, the box lacks, each copy checked,
+a session's folder before its file, keeping the archive's (#archive-restore);
+exit 1, naming it, when it is neither on the box nor in the archive.
+"""
+
+import fcntl
+import glob
+import json
+import os
+import shutil
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+DAYS = 5  # a file unchanged this long moves (#archive-table)
+CHUNK = 1 << 20
+
+
+class Unmounted(Exception):
+    """The archive left its mount: the run stops, writing nothing more."""
+
+
+def state() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "octo-lite"
+
+
+def archive() -> Path | None:
+    """The archive's folder, or None on a box without the link."""
+    link = state() / "archive"
+    return Path(os.path.realpath(link)) if os.path.lexists(link) else None
+
+
+def mounted(root: Path) -> bool:
+    try:
+        return os.stat(root).st_dev != os.stat(Path.home()).st_dev
+    except OSError:
+        return False
+
+
+def mirror(root: Path, path: Path) -> Path:
+    return root / path.relative_to(Path.home())
+
+
+def files(top: Path) -> list[Path]:
+    return [Path(d, f) for d, _, names in os.walk(top) for f in names]
+
+
+def prune(top: Path) -> None:
+    """Remove each folder under TOP, TOP included, left empty."""
+    for d, _, _ in os.walk(top, topdown=False):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+
+
+def copy(src: Path, dst: Path) -> None:
+    """Write SRC's bytes to DST, through to its storage."""
+    with open(src, "rb") as f, open(dst, "wb") as g:
+        shutil.copyfileobj(f, g, CHUNK)
+        g.flush()
+        os.fsync(g.fileno())
+
+
+def same(a: Path, b: Path) -> bool:
+    """True when B, read back from its storage, holds A's bytes."""
+    with open(a, "rb") as f, open(b, "rb") as g:
+        os.posix_fadvise(g.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        while True:
+            x, y = f.read(CHUNK), g.read(CHUNK)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def place(src: Path, dst: Path) -> bool:
+    """Copy SRC to DST under a temporary name, renamed into place only once it
+    matched; False when it did not."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}")
+    copy(src, tmp)
+    if not same(src, tmp):
+        tmp.unlink()
+        return False
+    os.replace(tmp, dst)
+    return True
+
+
+def live() -> set[str]:
+    """Each session a running Claude holds: named by a record of
+    ~/.claude/sessions whose process is alive with that record's procStart,
+    field 22 of its stat, of any kind (#archive-transcripts)."""
+    ids = set()
+    for record in (Path.home() / ".claude/sessions").glob("[0-9]*.json"):
+        try:
+            data = json.loads(record.read_text())
+            stat = Path(f"/proc/{record.stem}/stat").read_text()
+        except (OSError, ValueError):
+            continue
+        if stat.rpartition(")")[2].split()[19] == str(data.get("procStart")):
+            ids.add(data.get("sessionId"))
+    return ids
+
+
+def old(paths: list[Path], cut: float) -> bool:
+    return all(p.stat().st_mtime < cut for p in paths)
+
+
+def count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.1f} TB"
+
+
+class Run:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.sessions = self.lanes = self.freed = 0
+        self.kept: list[str] = []
+
+    def move(self, path: Path, cut: float) -> bool:
+        """Move one box file, unchanged since CUT, to its path in the archive;
+        False, its reason kept for the line, when it stays, as when it changed
+        once checked, such as a session resumed meanwhile (#archive-transcripts)."""
+        if not mounted(self.root):
+            raise Unmounted
+        try:
+            room = path.stat().st_blocks * 512
+            if not place(path, mirror(self.root, path)):
+                self.kept.append(f"kept {path}: its copy did not match")
+                return False
+            if not old([path], cut):
+                self.kept.append(f"kept {path}: it changed while it moved")
+                return False
+            path.unlink()
+        except OSError as e:
+            self.kept.append(f"kept {path}: {e.strerror}")
+            return False
+        self.freed += room
+        return True
+
+    def transcripts(self, cut: float) -> None:
+        running = live()
+        for project in sorted(p for p in (Path.home() / ".claude/projects").glob("*") if p.is_dir()):
+            names = os.listdir(project)
+            sids = {n[:-6] for n in names if n.endswith(".jsonl")}
+            # A folder whose file already left (#archive-check) still moves.
+            sids |= {n for n in names if n not in sids and (project / n).is_dir()
+                     and mirror(self.root, project / f"{n}.jsonl").is_file()}
+            for sid in sorted(sids - running):
+                transcript, folder = project / f"{sid}.jsonl", project / sid
+                on_box = transcript.is_file()
+                if not old(([transcript] if on_box else []) + files(folder), cut):
+                    continue
+                if on_box and not self.move(transcript, cut):
+                    continue
+                moved = [self.move(p, cut) for p in files(folder)]
+                prune(folder)
+                self.sessions += on_box or any(moved)
+
+    def notes(self, cut: float) -> None:
+        top = state()
+        for lanes in [top / "lanes", *top.glob("sessions/*/lanes")]:
+            shelf = lanes / "archive"
+            for folder in sorted([*lanes.glob("*-notes"), *shelf.glob("*-notes")]):
+                lane = folder.name[:-len("-notes")]
+                if not folder.is_dir() or (lanes / f"{lane}.toml").exists() or not old(files(folder), cut):
+                    continue
+                if folder.parent == lanes:  # a close that left its notes (#archive-row-left)
+                    try:
+                        shelf.mkdir(exist_ok=True)
+                        folder = folder.rename(shelf / folder.name)
+                    except OSError as e:
+                        self.kept.append(f"kept {folder}: {e.strerror}")
+                        continue
+                moved = [self.move(p, cut) for p in files(folder) if p.relative_to(folder).parts[0] != "reports"]
+                prune(folder)
+                self.lanes += any(moved)
+
+    def line(self, reason: str | None) -> str:
+        parts = [f"moved the transcripts of {count(self.sessions, 'session')} and the notes of "
+                 f"{count(self.lanes, 'lane')}, freeing {size(self.freed)}", *self.kept]
+        if reason:
+            parts.append(reason)
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ ") + "; ".join(parts)
+
+
+def run() -> int:
+    top = state()
+    top.mkdir(parents=True, exist_ok=True)
+    with open(top / "archive.log", "a") as log:
+        os.utime(log.fileno())  # the log shows a run started, while it runs (#archive-run)
+        fcntl.flock(log.fileno(), fcntl.LOCK_EX)
+        root = archive()
+        reason = None if root else "no archive is set"
+        result = Run(root)
+        try:
+            if root and not mounted(root):
+                raise Unmounted
+            if root:
+                cut = time.time() - DAYS * 86400
+                result.transcripts(cut)
+                result.notes(cut)
+        except Unmounted:
+            reason = f"the archive at {root} is not mounted"
+        log.write(result.line(reason) + "\n")
+    return 1 if root and reason else 0
+
+
+def restore(arg: str) -> int:
+    home, root = Path.home(), archive()
+    if root and not mounted(root):
+        print(f"octo-lite-archive: the archive at {root} is not mounted", file=sys.stderr)
+        return 1
+    bases = [home, root] if root else [home]
+    if os.sep in arg:
+        paths = [Path(os.path.abspath(arg))]
+    else:
+        names = (arg, f"{arg}.jsonl")  # its folder before its file
+        projects = sorted({p.parent.relative_to(base) for base in bases for name in names
+                           for p in (base / ".claude/projects").glob(f"*/{glob.escape(name)}")})
+        paths = [home / d / name for name in names for d in projects]
+    # The archive mirrors only the home folder (#archive-mirror).
+    archived = [f for p in paths if root and p.is_relative_to(home) for f in
+                ([mirror(root, p)] if mirror(root, p).is_file() else files(mirror(root, p)))]
+    if not archived and not any(os.path.lexists(p) for p in paths):
+        print(f"octo-lite-archive: {arg} is neither on the box nor in the archive", file=sys.stderr)
+        return 1
+    for src in archived:
+        dst = home / src.relative_to(root)
+        if not dst.exists() and not place(src, dst):
+            print(f"octo-lite-archive: {dst}: its copy did not match", file=sys.stderr)
+            return 1
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return run()
+    if len(argv) == 2 and argv[0] == "--restore":
+        return restore(argv[1])
+    print("usage: octo-lite-archive [--restore SESSION-ID|PATH]", file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

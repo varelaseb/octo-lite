@@ -20,7 +20,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from tests.test_install_keys import (CONSENT, DOOR_KEY, INSTALLER, OFFLINE, door_line, give_aside, give_keys,
+from tests.test_install_keys import (DOOR_KEY, INSTALLER, OFFLINE, door_line, give_aside, give_keys,
                                      install_command, problems)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -501,7 +501,7 @@ class InstallTest(StubCase):
         # email asked once, the sign-in kept by Aside, the check proving it;
         # the authorized keys gain one line, the human's own key untouched
         self.stub_file("signed-out", "")
-        r = self.at_terminal(*CONSENT, "human@example.com")
+        r = self.at_terminal("human@example.com")
         self.assertEqual(problems(r), [], r.stderr)
         self.assertEqual(r.stderr.count("Aside account email, to sign this box in (Enter skips): "), 1, r.stderr)
         self.assertIn("confirm the code STUB-CODE in Aside", r.stdout)
@@ -517,8 +517,8 @@ class InstallTest(StubCase):
     def test_onboarding_again_asks_nothing_and_keeps_one_door(self) -> None:
         # #acceptance-aside-onboard-again, #acceptance-install-again
         self.stub_file("signed-out", "")
-        self.at_terminal(*CONSENT, "human@example.com")
-        r = self.at_terminal(*CONSENT, "human@example.com")
+        self.at_terminal("human@example.com")
+        r = self.at_terminal("human@example.com")
         self.assertNotIn("Aside account", r.stderr)
         self.assertIn("Aside's door and signer kept", r.stdout)
         self.assertEqual(len(self.tasks()), 1, "no second setup task")
@@ -601,7 +601,7 @@ class InstallTest(StubCase):
         # #acceptance-aside-other-route
         self.state.mkdir(parents=True, exist_ok=True)
         self.route_link.write_text("#!/bin/sh\n# another browser agent's route\n")
-        for run in (self.run_installer, lambda: self.at_terminal(*CONSENT, "human@example.com")):
+        for run in (self.run_installer, lambda: self.at_terminal("human@example.com")):
             r = run()
             self.assertEqual(problems(r), [], r.stderr)
             self.assertIn(f"browser-job route is another browser agent's, kept: {self.route_link}", r.stdout)
@@ -614,7 +614,7 @@ class InstallTest(StubCase):
     def test_undo_removes_the_rails_and_keeps_the_sign_in(self) -> None:
         # #acceptance-aside-undo; a last line with no newline ends before the door's
         self.authorized.write_text(HUMAN.rstrip("\n"))
-        self.at_terminal(*CONSENT, "human@example.com")
+        self.at_terminal("human@example.com")
         self.assert_set_up()
         r = self.run_installer("--undo")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -633,7 +633,7 @@ class InstallTest(StubCase):
         r = self.run_installer("--onboard")
         self.assertIn("Aside not set up: no Mac picked from the 2 Aside lists", r.stdout)
         self.assertEqual(self.aside_table(), {})
-        r = self.at_terminal("2")  # consent kept by the first run
+        r = self.at_terminal("2")
         self.assertIn(" 2. Mac 2", r.stdout)
         self.assertEqual(self.aside_table()["host"], "mac-2")
 
