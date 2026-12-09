@@ -27,7 +27,7 @@ while (($#)); do
   esac
 done
 
-root="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
+root="$(readlink -f "${BASH_SOURCE[0]}")" root="${root%/*/*}"
 # Two roots: the prefix, the home every link and key lives under, and the
 # state home. --prefix owns both unless --state-home names the second; without
 # it, XDG decides under $HOME. Each resolves whether or not it exists, so
@@ -111,8 +111,8 @@ act() {
 # review service is still running (#430-gap6).
 wake_file="$state_home/spec-chat/hosting/default/providers/wake.toml"
 waker="$prefix/.local/bin/herdr-wake"
-wake_toml="check = $(toml_list "$waker" check "{owner}")
-send = $(toml_list "$waker" send "{owner}" "{artifact}" "{message}")"
+wake_toml() { printf 'check = %s\nsend = %s' "$(toml_list "$waker" check "{owner}")" \
+  "$(toml_list "$waker" send "{owner}" "{artifact}" "{message}")"; }
 
 # The command-time hook (command-time.spec.html) is registered in each agent
 # CLI's hook settings, beside the operator's and other tools' entries
@@ -133,7 +133,7 @@ send = $(toml_list "$waker" send "{owner}" "{artifact}" "{message}")"
 # (install.spec.html#install-auto-mode): install makes the marked ones exactly
 # RULES, check names those missing, undo removes them. Codex has no auto mode.
 hook_settings() {
-  python3 - "$1" "$verify" "$prefix/.local/bin/octo-lite-command-time" "$fix" \
+  python3 -I -S - "$1" "$verify" "$prefix/.local/bin/octo-lite-command-time" "$fix" \
     "$prefix/.claude/settings.json" PostToolUse,PostToolUseFailure,StopFailure \
     "$prefix/.codex/hooks.json" PreToolUse,PostToolUse <<'PY'
 import json, os, shlex, shutil, sys
@@ -171,7 +171,7 @@ RULES = {
     "own process": "octo-lite: Own processes: an agent stopping a process it started itself by"
     " that process's id, such as `kill -- -<pid>` on the pid file it wrote at start, its own"
     " server, queued `octo-lite-lock` job, or test run, is allowed; killing by a broad pattern"
-    " (`pkill -f`, `killall`) is not (its octo-lite role contract, as agents/implementer.md).",
+    " (`pkill -f`, `killall`) is not (octo-lite's every-role part, agents/parts/every-role.md).",
     "X token": "octo-lite: X search: a researcher searching X with octo-lite's `x-search`,"
     " which reads the box's X token from ~/.config/workbench/x.env itself before each search"
     " and sends it only to X's API, is allowed; printing, copying, or writing the token"
@@ -327,10 +327,15 @@ keep_key() { [[ ! -e "$2" ]] || echo "kept $1: $2 (the box owner's to delete)"; 
 # word no post contains, so it reads no post against the token's cap, run with
 # the prefix as its home so it reads the file this run checks. Its 429 or no
 # answer means nothing on the box is wrong; any other error is X refusing the
-# token. Each line is x-search's own, X's answer in it.
-x_check() {
-  local said status=0
+# token. Each line is x-search's own, X's answer in it. The search starts with
+# the check and runs beside it, so X's answer adds no wait.
+[[ "$check" != true ]] || exec {x_proof}< <(status=0
   said="$(HOME="$prefix" "$root/scripts/x-search" octolitekeycheck7f3a9c2e 2>&1 >/dev/null)" || status=$?
+  printf '%s\n%s' "$status" "$said")
+x_check() {
+  local said status
+  IFS= read -r status <&"$x_proof"
+  IFS= read -r -d '' said <&"$x_proof" || true
   case "$status" in
     0) echo "$1 proved by X: $2" ;;
     1) return 1 ;;
@@ -368,7 +373,7 @@ fi
 # Written before any step that can stop the run, so a failing run is recorded
 # too and herdr-spawn runs it once per move. The file is rewritten in place:
 # herdr-spawn holds its lock while it runs the step.
-mapfile -t checkouts < <(python3 -c 'import sys, tomllib
+mapfile -t checkouts < <(python3 -I -S -c 'import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
 print(*d.get("checkouts", []), sep="\n")' "$onboarding" 2>/dev/null)
 if [[ "$check" != true ]]; then
@@ -407,7 +412,6 @@ fi
 # another of the same repository, by the one key octo-lite-state derives, or a
 # checkout an install ran from, even once removed. A missing path is judged by
 # its nearest existing ancestor directory.
-ours_key="$("$root/scripts/octo-lite-state" --repo "$root")"
 is_ours() {
   local c
   for c in "${checkouts[@]}"; do [[ -n "$c" && "$1" == "$c"/* ]] && return 0; done
@@ -416,14 +420,16 @@ is_ours() {
   local other_root
   other_root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
   [[ "$other_root" == "$root" ]] && return 0
+  [[ -v ours_key ]] || ours_key="$("$root/scripts/octo-lite-state" --repo "$root")"
   [[ -n "$ours_key" && "$ours_key" == "$("$root/scripts/octo-lite-state" --repo "$other_root")" ]]
 }
 
 # True when an existing resolved path lives in a different clone of this repo.
-# Used to adopt links from a prior octo-lite clone.
+# Used to adopt links from a prior octo-lite clone. A path outside this clone's
+# folder is in another; one inside it, only in a checkout nested there.
 is_same_origin_clone() {
   [[ -e "$1" ]] || return 1
-  [[ "$(git -C "$(dirname "$1")" rev-parse --show-toplevel 2>/dev/null)" != "$root" ]] && is_ours "$1"
+  [[ "$1" != "$root"/* || "$(git -C "${1%/*}/" rev-parse --show-toplevel 2>/dev/null)" != "$root" ]] && is_ours "$1"
 }
 
 occupant() {
@@ -461,10 +467,10 @@ move_aside() {
 link_one() {
   local source="$1" target="$2"
   move_aside "$target"
-  if [[ -L "$target" && "$(readlink -f "$target")" == "$(readlink -f "$source")" ]]; then
+  if [[ -L "$target" && "$target" -ef "$source" ]]; then
     return 0
-  elif [[ -L "$target" ]] && is_same_origin_clone "$(readlink -f "$target")"; then
-    echo "adopted: $target -> $(readlink "$target")"
+  elif [[ -L "$target" ]] && is_same_origin_clone "${link_real[$target]-$(readlink -f "$target")}"; then
+    echo "adopted: $target -> ${link_to[$target]-$(readlink "$target")}"
   elif [[ -L "$target" && ! -e "$target" ]] && is_ours "$(readlink -m "$target")"; then
     return 0 # the prune's: --check named it, install removed it before linking
   elif [[ -e "$target" || -L "$target" ]]; then
@@ -528,11 +534,13 @@ done
 # (install.spec.html#install-collision, #install-check). The prune walks every
 # directory the installer links into or a legacy link lies in.
 prune() { rm -rf "$1"; echo "pruned: $1"; }
+links=()
 for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" \
          "$prefix/.claude/agents" "$prefix/.codex/agents" "$prefix/.local/bin" \
          "$prefix/.claude/octo-lite" "$prefix/.codex/octo-lite" "$prefix/.codex"; do
   for f in "$d"/*; do
-    [[ -L "$f" && ! -e "$f" ]] || continue
+    [[ -L "$f" ]] || continue
+    [[ ! -e "$f" ]] || { links+=("$f"); continue; }
     if is_ours "$(readlink -m "$f")"; then
       act "dangling legacy link: $f" prune "$f"
     else
@@ -540,6 +548,15 @@ for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skill
     fi
   done
 done
+# Each link there that resolves, as found: what it holds and where it resolves,
+# read by one process, so link_one adopts a link from another clone starting
+# none. No run changes a link it adopts.
+declare -A link_to=() link_real=()
+while IFS= read -r -d '' f && IFS= read -r -d '' to && IFS= read -r -d '' real; do
+  link_to[$f]="$to" link_real[$f]="$real"
+done < <(python3 -I -S -c 'import os, sys
+for f in sys.argv[1:]:
+    print(f, os.readlink(f), os.path.realpath(f), sep="\0", end="\0")' ${links[@]+"${links[@]}"} 2>/dev/null)
 
 # Each peer links only what it owns (ADR-004). Spec Chat's installer links its
 # own skills; octo-lite does not link them.
@@ -554,11 +571,13 @@ done
 # dependencies their lockfiles name by npm ci, rerun only when that lockfile is
 # newer than npm's record of the last install, which is also what --check takes
 # as installed; each one's pinned driver then installs its Chromium, a no-op
-# once there, which for Stageshow --check also takes as installed
-# (#install-stageshow-browser). The recorder's lockfile sits at this clone's
-# root, where Node finds its dependencies from the recorder's folder, so none
-# lands in a skill folder; each run but --check removes those an earlier
-# install left in the recorder's folder.
+# once there, which for Stageshow every mode also takes as installed
+# (#install-stageshow-browser): install records where the driver puts it beside
+# npm's record, which the next npm ci, the one way a new driver arrives,
+# removes, so the check starts no Node. The recorder's lockfile sits at this
+# clone's root, where Node finds its dependencies from the recorder's folder,
+# so none lands in a skill folder; each run but --check removes those an
+# earlier install left in the recorder's folder.
 # A failed step leaves Stageshow out, leaves the recorder linked, and
 # everything else still links; every mode then fails naming why, last.
 # Only --check skips the fetch, so only a fetch failure is install's alone.
@@ -573,11 +592,15 @@ npm_deps() { deps_current "$1" || (cd "$1" && npm ci --no-audit --no-fund --logl
 # Every browser install keeps the browsers already on the box: another lane's
 # agent may use one no installed driver names.
 playwright_chromium() { (cd "$1" && PLAYWRIGHT_SKIP_BROWSER_GC=1 npm exec -- playwright-core install "${@:2}" chromium); }
-# Each browser the driver installs for chromium, as it lists them, finished.
+chromium_record="$stageshow/node_modules/.octo-lite-chromium"
+record_chromium() {
+  playwright_chromium "$stageshow" --dry-run 2>/dev/null | sed -n 's/^ *Install location: *//p' >"$chromium_record"
+}
+# Each browser install recorded, finished.
 has_chromium() {
-  local dirs dir
-  dirs="$(playwright_chromium "$1" --dry-run 2>/dev/null | sed -n 's/^ *Install location: *//p')" && [[ -n "$dirs" ]] || return 1
-  while IFS= read -r dir; do [[ -e "$dir/INSTALLATION_COMPLETE" ]] || return 1; done <<<"$dirs"
+  local dirs=() dir
+  { mapfile -t dirs <"$chromium_record"; } 2>/dev/null && ((${#dirs[@]})) || return 1
+  for dir in "${dirs[@]}"; do [[ -e "$dir/INSTALLATION_COMPLETE" ]] || return 1; done
 }
 if command -v skillfile >/dev/null; then why="" stageshow_fix="$fix"
 else why="skillfile not found" stageshow_fix="install skillfile with \`$skillfile_install\`, then run $fix"
@@ -602,7 +625,7 @@ if [[ "$check" != true && -z "$why" ]]; then
   if ! (cd "$root" && skillfile install -q && redeploy_changed && skillfile install -q); then
     why="skillfile install failed"
   elif ! npm_deps "$stageshow"; then why="npm ci failed"
-  elif ! playwright_chromium "$stageshow"; then why="browser install failed"
+  elif ! playwright_chromium "$stageshow" || ! record_chromium; then why="browser install failed"
   fi
   [[ -z "$why" ]] || stageshow_fix="resolve its error above, then run $fix"
 fi
@@ -622,7 +645,7 @@ if patch_gone; then
   stageshow_fix="pull a fixed octo-lite, run \`skillfile resolve --abort\` in $root, then run $fix"
 fi
 [[ -n "$why" ]] || deps_current "$stageshow" || why="filming dependencies not installed"
-[[ -n "$why" ]] || has_chromium "$stageshow" || why="no browser, its Chromium not installed"
+[[ -n "$why" ]] || has_chromium || why="no browser, its Chromium not installed"
 recorder_why="" recorder_fix="$fix"
 if [[ "$check" != true ]]; then
   if ! npm_deps "$root"; then recorder_why="npm ci failed"
@@ -641,7 +664,7 @@ managed_skills=""
 if [[ -d "$root/agents/skills" ]]; then
   for source in "$root"/agents/skills/*; do
     [[ -d "$source" ]] || continue
-    name="$(basename "$source")"
+    name="${source##*/}"
     if [[ -d "$root/skills/$name" ]]; then
       act "leftover copy of an own skill: $source" prune "$source"
       continue
@@ -655,7 +678,7 @@ fi
 
 for source in "$root"/skills/*; do
   [[ -d "$source" ]] || continue
-  name="$(basename "$source")"
+  name="${source##*/}"
   link_one "$source" "$prefix/.codex/skills/$name"
   link_one "$source" "$prefix/.agents/skills/$name"
   link_one "$source" "$prefix/.claude/skills/$name"
@@ -670,9 +693,9 @@ if [[ "$verify" == true ]]; then
   for name in $managed_skills; do
     claude_skill="$prefix/.claude/skills/$name"
     codex_skill="$prefix/.codex/skills/$name"
-    [[ -e "$claude_skill" && -e "$codex_skill" ]] || continue
+    [[ -e "$claude_skill" && -e "$codex_skill" && ! "$claude_skill" -ef "$codex_skill" ]] || continue
     claude_real="$(readlink -f "$claude_skill")" codex_real="$(readlink -f "$codex_skill")"
-    if [[ "$claude_real" != "$codex_real" ]] && is_ours "$claude_real" && is_ours "$codex_real"; then
+    if is_ours "$claude_real" && is_ours "$codex_real"; then
       problem "pinned skill linked from two clones: $name ($claude_real, $codex_real)" \
         "$(one_command "${scope[@]}" --move-aside "$claude_skill" --move-aside "$codex_skill")"
     fi
@@ -680,18 +703,18 @@ if [[ "$verify" == true ]]; then
 fi
 
 for source in "$root"/agents/*.md; do
-  name="$(basename "$source")"
+  name="${source##*/}"
   link_one "$source" "$prefix/.claude/agents/$name"
   link_one "$source" "$prefix/.codex/agents/$name"
 done
 
 for source in "$root"/scripts/*; do
   [[ -x "$source" && -f "$source" ]] || continue
-  link_one "$source" "$prefix/.local/bin/$(basename "$source")"
+  link_one "$source" "$prefix/.local/bin/${source##*/}"
 done
 for source in "$root"/skills/herdr-comms/assets/* "$recorder/prototype-video"; do
   [[ -x "$source" ]] || continue
-  link_one "$source" "$prefix/.local/bin/$(basename "$source")"
+  link_one "$source" "$prefix/.local/bin/${source##*/}"
 done
 
 # Project skills: the target's AGENTS.md declares them on one line,
@@ -713,7 +736,7 @@ if [[ -n "$project" ]]; then
     for dir in .codex/skills .agents/skills .claude/skills; do
       target="$prefix/$dir/$(basename "$rel")"
       move_aside "$target"
-      if [[ -L "$target" && "$(readlink -f "$target")" != "$(readlink -f "$source")" ]]; then
+      if [[ -L "$target" && ! "$target" -ef "$source" ]]; then
         stale="stale link: $target -> $(readlink "$target") (not from $project)"
         if [[ "$verify" == true ]]; then problem "$stale" "$(one_command "${scope[@]}" --move-aside "$target")"
         else echo "$stale" >&2
@@ -744,20 +767,6 @@ floor_tools=(
   "python3:3.12.0:https://www.python.org/downloads/"
 )
 
-version_of() {
-  local cmd="$1"
-  case "$cmd" in
-    git) git --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    herdr) herdr --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    jq) jq --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    gh) gh --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    claude) claude --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    node) node --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    python3) python3 --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-    codex) codex --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+[.0-9]*' | head -1 ;;
-  esac
-}
-
 # Compare two dotted version strings: 0 if a>=b, 1 if a<b.
 version_ge() {
   local a="$1" b="$2"
@@ -773,7 +782,7 @@ version_ge() {
 }
 
 check_floors() {
-  local entry cmd min_ver source found agents=""
+  local entry cmd min_ver source out found agents=""
   for entry in "${floor_tools[@]}"; do
     IFS=: read -r cmd min_ver source <<< "$entry"
     if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -783,8 +792,10 @@ check_floors() {
       fi
       continue
     fi
-    # A tool that prints no version fails its pipeline; it is installed all the same.
-    found="$(version_of "$cmd")" || found=""
+    # The first version its --version prints; one that fails, or prints none,
+    # is installed all the same.
+    found=""
+    out="$("$cmd" --version 2>/dev/null)" && [[ "$out" =~ [0-9]+\.[0-9]+[.0-9]* ]] && found="${BASH_REMATCH[0]}"
     if [[ -z "$found" ]]; then
       echo "  $cmd: installed (version unknown, need >= $min_ver)"
       continue
@@ -804,11 +815,11 @@ if [[ "$check" == true ]]; then
 else
   hook_settings install || problems=$((problems + 1))
   echo "octo-lite links installed at $prefix"
-  if [[ -e "$wake_file" && "$(cat "$wake_file")" != "$wake_toml" ]]; then
+  if [[ -e "$wake_file" && "$(cat "$wake_file")" != "$(wake_toml)" ]]; then
     echo "keeping foreign wake provider: $wake_file"
   elif command -v herdr >/dev/null; then
     mkdir -p "$(dirname "$wake_file")"
-    printf '%s\n' "$wake_toml" >"$wake_file.tmp.$$"
+    printf '%s\n' "$(wake_toml)" >"$wake_file.tmp.$$"
     mv -f "$wake_file.tmp.$$" "$wake_file"
     echo "wake provider registered: $wake_file"
   fi

@@ -119,7 +119,7 @@ and branch (slug = issue key lowercase, no hyphen); pick a lane name no open or 
 write the lane record below from its output; send the owner its brief pointing to the finish order, then a lane-shaped `/goal`
 (agents cannot run slash commands themselves), in the [spawn order](../skills/herdr-comms/SKILL.md#spawn-an-agent):
 "<outcome> for <issue>, delivered through implement-spec; done when a human gate is pending (review link or merge ask
-sent) or PR merged and lane torn down". Code-level conditions go in the brief only.
+sent) or PR merged and lane torn down<wait clause>", `<wait clause>` the spawn order's, verbatim. Code-level conditions go in the brief only.
 For a spec that changes a product's screens, the brief names the prototype, its round videos, and its route table as shaping's deliverable (spec `#delivery-prototype`).
 Shared surface (spec `#roles-shared-surface`), such as a design system: lanes that edit one form a line in the order they join, each waiting on the open lane just before it, if any, so a merge wakes one. A lane joins by starting on it (`waiting_on` that lane's issue key, its brief saying it waits on that lane) or by its owner telling you its spec turns out to edit one (tell it to wait on that lane; it sets `waiting_on`); a waiting lane is parked (Behavior) until that PR merges, its wake saying merge main and go on. With two lanes open on one, or the human's cap, file any further one unstarted, record it held as a `note` line in `operator.handoffs.jsonl` naming its issue and the surface, and say it is held until one merges in your reply when the human asked for that lane; on each merge there, start the oldest held one (Lane start, its filed issue the primary), joining at the end.
 
@@ -140,9 +140,10 @@ the project runs: what they are, how to launch/restart them, what the
 workbench reads from them. If the project publishes a machinery contract
 (`docs/specs/machinery-contract.spec.html`), read it for the touchpoints the
 workbench expects. The target project owns service lifecycle: use its own
-scripts and documented launch commands, do not invent args. If the project
-publishes a conformance check, run it to verify services are healthy. After
-every service restart, confirm it answers.
+scripts and documented launch commands, do not invent args. Run each test,
+server, and watcher as the [every-role part](parts/every-role.md) runs one.
+If the project publishes a conformance check, run it to verify services are
+healthy. After every service restart, confirm it answers.
 
 After every merge an owner reports, check the target's main CI; a red main gets a fix lane at once, and a merge ask always states its CI result.
 

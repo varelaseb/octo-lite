@@ -80,7 +80,8 @@ dialog_state() { [[ -f "$FAKE_DIALOG" ]] && cat "$FAKE_DIALOG" || echo none; }
 # FAKE_GONE lists targets Herdr finds no agent for; a started name leaves it.
 gone() { [[ -f "${FAKE_GONE:-}" ]] && grep -qxF "$1" "$FAKE_GONE"; }
 not_found() { echo '{"error":{"code":"agent_not_found","message":"not found"}}' >&2; exit 1; }
-# FAKE_BLOCKED lists targets blocked on interactive input until the test frees them.
+# FAKE_BLOCKED lists targets blocked on interactive input until the test frees
+# them; a line "TARGET MESSAGE" refuses only that prompt.
 blocked() { [[ -f "${FAKE_BLOCKED:-}" ]] && grep -qxF "$1" "$FAKE_BLOCKED"; }
 # FAKE_HELD, once written, poses an agent that ended: Herdr still finds it, and
 # refuses its name to a start, for the number of reads FAKE_HELD holds, then
@@ -255,7 +256,7 @@ case "$sub" in
     fi ;;
   "agent prompt")
     gone "$3" && not_found
-    if [[ -n "${FAKE_PROMPT_BLOCKED:-}" ]] || blocked "$3"; then
+    if [[ -n "${FAKE_PROMPT_BLOCKED:-}" ]] || blocked "$3" || blocked "$3 $4"; then
       echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
     # Typed into a Claude still booting, the message stays in its prompt unsubmitted.
@@ -1209,7 +1210,8 @@ class HerdrWrapperTest(unittest.TestCase):
         # acceptance-disk-park-server, transport-park, park-own: the owner's
         # Claude, a task it runs, and its own wait, run as Claude runs one
         # once its session record is there, end; its shell and the prototype
-        # it started apart from its terminal, as the server rule does, run on,
+        # it started apart from its terminal, as the every-role part starts a
+        # server, run on,
         # and the lane worktree that server works in keeps its packages.
         tree = self.cwd = self.lane(self.checkout())
         before = self.tree(tree)
@@ -1826,6 +1828,51 @@ class HerdrWrapperTest(unittest.TestCase):
                      FAKE_TRANSCRIPT=f"{self.env['HOME']}/.claude/projects/-p-s-1/s-1.jsonl")
         self.assertEqual((r.returncode, r.stderr, r.stdout), (0, "", "pane=w1:p1\n"))
         self.assertEqual(self.calls().count("delivered w1:p1 PR merged: close out"), 1)
+
+    def say_to_resumed(self, *goals):
+        # herdr-say hi to a worker parked from pane w1:p7, which Herdr no longer
+        # has, so it resumes in pane w1:p1, replying ok to each send. Its
+        # session's transcript holds a goal_status for each of goals,
+        # (condition, end), the last its latest, ended as end names (met,
+        # failed) or not, compact as Claude writes it. Returns each message
+        # sent to w1:p1, in order, and herdr-say's stderr.
+        self.log.unlink(missing_ok=True)
+        self.dialog.write_text("none\n")
+        self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role="implementer")
+        self.gone_file.write_text("w1:p7\nimplementer-ann-1\n")
+        project = Path(self.env["HOME"]) / ".claude/projects/-p-s-1"
+        project.mkdir(parents=True, exist_ok=True)
+        (project / "s-1.jsonl").write_text("".join(json.dumps({
+            "type": "attachment", "isSidechain": False, "attachment": {
+                "type": "goal_status", "met": end == "met", "condition": condition,
+                **({"failed": True} if end == "failed" else {})}}, separators=(",", ":")) + "\n"
+            for condition, end in goals))
+        r = self.say_to_claude("ok", "ok", target="w1:p7", message="hi", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual((r.returncode, r.stdout), (0, "pane=w1:p1\n"), r.stderr)
+        return re.findall(r"^agent prompt w1:p1 (.*) --wait ", self.calls(), re.M), r.stderr
+
+    def test_say_gives_a_resumed_agent_its_latest_goal_after_the_message_met_or_not(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-goal-resume,
+        # transport-wake-parked: a goal its wait met is its outcome still.
+        for end in (None, "met"):
+            with self.subTest(end=end):
+                prompts, _ = self.say_to_resumed(("an older goal", "failed"), ("ship ANN-1", end))
+                self.assertEqual(prompts, ["hi", "/goal ship ANN-1"])
+
+    def test_say_resumes_an_agent_with_no_goal_when_claude_judged_its_goal_failed_or_it_had_none(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-goal-resume-failed.
+        for goals in ([("an older goal", None), ("ship ANN-1", "failed")], []):
+            with self.subTest(goals=goals):
+                self.assertEqual(self.say_to_resumed(*goals)[0], ["hi"])
+
+    def test_say_exits_0_on_a_delivered_message_when_its_goal_send_fails(self):
+        # spec/domains/herdr-transport.spec.html#transport-wake-parked: the
+        # message is delivered, so no sender sends it again; the resumed agent
+        # refuses only its goal.
+        self.blocked_file.write_text("w1:p1 /goal ship ANN-1\n")
+        prompts, err = self.say_to_resumed(("ship ANN-1", None))
+        self.assertEqual(prompts, ["hi", "/goal ship ANN-1"])
+        self.assertIn("goal send to w1:p1 failed", err)
 
     def test_a_second_message_to_a_resumed_owner_starts_no_second_copy(self):
         # spec/domains/herdr-transport.spec.html#acceptance-park-wake-once: the

@@ -94,8 +94,8 @@ named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
 before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief, then `/goal`, in the
-[spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
+(`-- claude`, CLI default model; brief, then `/goal` ending with the wait
+clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
 explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and only one integrator writes the integration branch.
 
@@ -180,24 +180,34 @@ captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
 Where the target `AGENTS.md` names, beside the job's command, a resource, its
 number, and the CPUs the job asks for, run
 `octo-lite-lock --cores C --cap RESOURCE=N CMD`.
-A heavy job on a candidate head, its full suite or a capture its merge ask
-needs, adds `--merge`, so it runs ahead of every waiting job that is not; every
-other heavy job takes the lock without it (spec `#roles-load-merge`). Such a
-job reads the lane's head only as it starts, never a commit fixed as it lined
-up: run it in the lane's worktree as `octo-lite-lock --merge SUITE`, and the
-lock names the head it starts on. A fix batch that moves the head while it
-waits leaves it in line, to run on the new head, so never stop it to line up
-again; a fix batch landing after it started on the head before, as the lock
-named, stops it, and it lines up again, since that head will not merge.
 A head before the lane's candidate ([Review and finish](#review-and-finish))
 gets only the tests for what it touched; those are no heavy job and never take
 the lock. The lane runs the full suite only on a candidate head, beside its
 review, and the PR body's validation names the run on the merge ask's head.
+That run is the target's CI on the PR wherever it runs, so the box runs no
+copy. Only where it does not run (none, or every job refused before it
+starts), the full-suite command the target `AGENTS.md` names runs on the box
+as a heavy job (spec `#roles-load`), its output to a file in your scratch
+folder.
+A heavy job on a candidate head, the box's full suite or a capture its merge
+ask needs, adds `--merge`, so it runs ahead of every waiting job that is not;
+every other heavy job takes the lock without it (spec `#roles-load-merge`).
+Such a job reads the lane's head only as it starts, never a commit fixed as it
+lined up: run it in the lane's worktree as `octo-lite-lock --merge SUITE`, and
+the lock names the head it starts on. A fix batch that moves the head while it
+waits leaves it in line, to run on the new head, so never stop it to line up
+again; a fix batch landing after it started on the head before, as the lock
+named, stops it, and it lines up again, since that head will not merge.
+Every test, server, and watcher, yours or a worker's, runs as the every-role
+part (`agents/parts/every-role.md`, spec `#roles-test-run`) runs one, which
+says too what a box with no `octo-lite-lock` does.
 A server or watcher (prototype server, review service, dev server) runs outside
 the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
-Every worker brief carries that recipe line, naming the jobs that take the lock
-and that the ticket's own tests run outside it (spec `#roles-load`).
+Every worker brief carries that recipe line, naming the jobs that take the lock,
+that the ticket's own tests run outside it, and that the full suite is CI's on
+the PR, never the worker's (spec `#roles-load`), and links the every-role part
+for how each run goes (spec `#roles-test-run`).
 On topology failures, stop the owned invalid run and diagnose before retrying.
 Reuse passing evidence only for unchanged code and compatible environment
 when target rules permit; final-head required checks and integration-sensitive
@@ -216,18 +226,27 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    lane branch, the lane's one main merge: the head that leaves is the
    candidate. Main goes in earlier only when a conflict with it or a change on
    it blocks a ticket, later only on a conflict with the lane branch
-   ([Human acceptance callback](#human-acceptance-callback)). On the candidate start at once: the full suite under
-   the box lock and the target's other required validation
-   ([Validation](#validation)), any capture the target requires before a merge
-   ask, and a fresh reviewer through `herdr-comms` with `--role code-reviewer`,
-   the lane's one full review, briefed with the integration branch, its base,
-   the spec and scope, and each changed screen's accepted mockup and prototype
-   components as the implementer briefs name them, to send its verdict to the
-   owner pane as a [report](../herdr-comms/SKILL.md#send-a-report). The
-   verdict policy, and how it runs what it judges, is the
-   `agents/code-reviewer.md` contract.
-   A one-shot run (full suite, QA capture, recording, production-size proof)
-   never runs on a head before a candidate.
+   ([Human acceptance callback](#human-acceptance-callback)). As the first
+   candidate starts, mark the PR ready, `gh pr ready <pr>`, so the target's CI
+   runs on each candidate what it runs on a PR about to merge (spec
+   `#delivery-path`). On the candidate start at once: the full suite, CI's on
+   the PR or, where CI does not run, the box's, and the target's other required
+   validation ([Validation](#validation)), any capture the target requires
+   before a merge ask, and a fresh reviewer through `herdr-comms` with
+   `--role code-reviewer`, the lane's one full review, briefed with the PR, or
+   where CI does not run the box suite run's output file, so it reads the
+   head's checks, the integration branch, its base, the spec and scope, and
+   each changed screen's accepted mockup and prototype components as the
+   implementer briefs name them, to send its verdict to the owner pane as a
+   [report](../herdr-comms/SKILL.md#send-a-report). The brief names no review
+   command or skill: the verdict policy, and how it runs what it judges, is the
+   `agents/code-reviewer.md` contract alone.
+   As each candidate head is pushed, start one wait on its checks as a
+   background task of your own, `gh pr checks <pr> --watch --fail-fast`, once
+   the head's checks are listed; where CI does not run, the box's full suite
+   run is that wait (spec `#delivery-green`).
+   A one-shot run (the box's full suite, QA capture, recording,
+   production-size proof) never runs on a head before a candidate.
 2. Every finding on one head, the verdict's blockers and its notes marked
    `Fix in this PR`, the suite's failures, the capture's code faults, and your
    own, goes into one fix batch: one fix branch and worktree, one implementer
@@ -260,13 +279,17 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    check. If the same attempt makes no progress, diagnose or route the
    concrete unresolved blocker through the repo-approved path while
    independent tasks continue.
-3. Mark the PR ready for review only when the final review is clear, every
-   required validation succeeds, and any required evidence (QA bundle) is
-   published. Ready means the merge ask is out, or, for a fix PR or one whose
-   QA the target's QA rules skip, that you merge it now, pinned to its head,
-   by the [merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync)
-   with no receipt, then report the merge (spec `#gates-fix`); draft means
-   work is still in progress. Otherwise keep it draft and report the blocker. Keep the spec
+3. Act on a head's checks the moment they end, and only on that head (spec
+   `#delivery-green`). A fix PR, or one whose QA the target's QA rules skip:
+   as soon as its review is clear and every other step is done, start its
+   [merge set to run once checks pass](../octo-lite-github/SKILL.md#merge-and-linear-sync),
+   pinned to its head, as a background task of your own, so it merges or
+   queues the moment they pass, with no receipt, then report the merge (spec
+   `#gates-fix`); where CI does not run, merge pinned the moment the box's
+   run on that head passes. Every other PR: its merge ask goes only once
+   checks passed on the head it names, its PR body naming that run, never
+   while they run. A batch pushed later gets its own wait (step 1), and the
+   old chain's pinned merge refuses the moved head. Keep the spec
    issue open until human review or repository automation closes it.
 4. Close each consumed worker with
    `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,

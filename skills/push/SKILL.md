@@ -29,9 +29,10 @@ update the PR for shaped Linear-first work or an explicitly GitHub-first issue.
    `octo-lite/<issue-number>-<slug>`.
 3. Push with upstream tracking, naming the branch, as its own command (never
    `HEAD`, never chained): `git push -u origin <branch>`.
-4. If push is rejected because the branch is stale, use the `pull` skill, rerun
-   validation, then push again. Never force-push, `--force-with-lease`
-   included: a pushed branch is never rebased or force-pushed.
+4. If push is rejected because the branch is stale, use the `pull` skill,
+   which reruns validation, then push again. Never force-push,
+   `--force-with-lease` included: a pushed branch is never rebased or
+   force-pushed.
 5. Prove each commit you will report (spec `#gates-push-proof`):
    `git fetch origin <branch>`, then
    `git merge-base --is-ancestor <commit> origin/<branch>` per commit. One that
