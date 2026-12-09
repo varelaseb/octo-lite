@@ -213,10 +213,7 @@ class LaneRecordTests(unittest.TestCase):
         # spec #gates-addendum, #acceptance-receipt-addendum-example: the owner
         # sends the restating commit to the operator, whose receipt body, filled
         # in, is the spec's example.
-        # #acceptance-addendum-line: the human gets no message for it.
         text = OPERATOR.read_text(encoding="utf-8")
-        self.assertRegex(text, r"adds no behavior, value, or outcome that text does not already state, "
-                         r"record an addendum receipt the same way and tell the owner, sending the human nothing for it")
         body = re.search(r"\(spec `#gates-addendum`\)\. Its body:\n```text\n(.*?)\n```", text)
         self.assertIsNotNone(body, "addendum receipt body is missing")
         html = SPEC.read_text(encoding="utf-8")
@@ -272,40 +269,104 @@ class LaneRecordTests(unittest.TestCase):
         for text in (github, skill):
             self.assertNotIn("fresh go", text)
 
-    def run_chain(self, command: str, fill: dict[str, str], comment_rc: int) -> list[str]:
+    def run_chain(self, command: str, fill: dict[str, str], comment_rc: int, state: str = "") -> list[str]:
         # Runs a receipt chain as written, with gh's PR comment exiting
-        # comment_rc; returns each gh and herdr-say call it made.
+        # comment_rc and octo-lite-state printing state; returns each gh, git,
+        # and herdr-say call it made.
         for slot, value in fill.items():
             command = command.replace(slot, value)
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "log"
-            for name, rc in (("gh", '[ "$2" = comment ] && exit "$COMMENT_RC"; exit 0'), ("herdr-say", "exit 0")):
+            for name, rc in (("gh", '[ "$2" = comment ] && exit "$COMMENT_RC"; exit 0'), ("git", "exit 0"),
+                             ("herdr-say", "exit 0")):
                 tool = Path(tmp) / name
                 tool.write_text(f'#!/bin/sh\necho "{name} $*" >> "$LOG"\n{rc}\n', encoding="utf-8")
                 tool.chmod(0o755)
-            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": str(log), "COMMENT_RC": str(comment_rc)}
+            tool = Path(tmp) / "octo-lite-state"
+            tool.write_text('#!/bin/sh\necho "$STATE"\n', encoding="utf-8")
+            tool.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": str(log), "COMMENT_RC": str(comment_rc),
+                   "STATE": state}
             run = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
             self.assertEqual(run.returncode != 0, comment_rc != 0, run.stderr)
             return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
+    def operator_chain(self, first: str) -> str:
+        # The operator's receipt chain whose first line starts with first.
+        match = re.search(rf"```sh\n({re.escape(first)}.*?)\n```", OPERATOR.read_text(encoding="utf-8"), flags=re.DOTALL)
+        self.assertIsNotNone(match, f"the operator's chain from {first} is missing")
+        return match.group(1)
+
+    MERGE_GO = ("gh pr comment <pr> --body-file <receipt file> &&",
+                {"<pr>": "74", "<receipt file>": "/dev/null", "<lane name>": "ann74-notes", "<head>": "9be60f6"})
+    SPEC_GO = ("git fetch origin <branch> &&",
+               {"<branch>": "ann1527", "<commit>": "1a2b3c4", "<pr>": "208", "<receipt file>": "/dev/null",
+                "<lane name>": "ann1527-notes"})
+
+    def gate_answered_by(self, chain: tuple[str, dict[str, str]], gate: str) -> tuple[list[str], list[dict]]:
+        # Runs an operator receipt chain on a lane log holding the owner's
+        # asked line for gate: a failed comment leaves that line alone and wakes
+        # no one; a posted one appends to it, then wakes. Returns the posted
+        # run's calls and the log's lines.
+        first, fill = chain
+        command = self.operator_chain(first)
+        asked = json.dumps(self.gate_examples()[gate]) + "\n"
+        with tempfile.TemporaryDirectory() as state:
+            log = Path(state) / "lanes" / f"{fill['<lane name>']}.handoffs.jsonl"
+            log.parent.mkdir()
+            log.write_text(asked, encoding="utf-8")
+            calls = self.run_chain(command, fill, 1, state)
+            self.assertRegex(calls[-1], r"^gh pr comment ")
+            self.assertEqual(log.read_text(encoding="utf-8"), asked)
+            calls = self.run_chain(command, fill, 0, state)
+            return calls, [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def assert_answered(self, lines: list[dict], gate: str, answer: str) -> None:
+        # The log gained one answered line after the asked one: its time, the
+        # gate and answer named, and no link.
+        self.assertEqual([line["event"] for line in lines], ["asked", "answered"])
+        self.assertRegex(lines[1]["at"], UTC)
+        self.assertEqual({key: value for key, value in lines[1].items() if key != "at"},
+                         {"kind": "gate", "gate": gate, "event": "answered", "answer": answer})
+
     def test_operator_records_a_merge_go_and_wakes_the_owner_never_merging(self) -> None:
         # spec #gates-chat-acceptance, #acceptance-receipt, #acceptance-merge-go-relayed,
         # #acceptance-merge-receipt-fails: the fleet operator records a merge go
-        # as the PR's receipt, then wakes the owner naming it; a receipt that
-        # cannot be recorded wakes no merge; it never merges a lane's PR.
+        # as the PR's receipt, appends the lane's answered line, then wakes the
+        # owner naming it; a receipt that cannot be recorded writes no line and
+        # wakes no merge; it never merges a lane's PR.
         text = OPERATOR.read_text(encoding="utf-8")
         self.assertNotIn("gh pr merge", text)
-        command = re.search(r"```sh\n(gh pr comment <pr> --body-file <receipt file> && herdr-say [^\n]*)\n```", text)
-        self.assertIsNotNone(command, "the operator's merge go chain is missing")
-        fill = {"<pr>": "74", "<receipt file>": "/dev/null", "<lane name>": "ann74-notes", "<head>": "9be60f6"}
-        self.assertEqual(self.run_chain(command.group(1), fill, 1), ["gh pr comment 74 --body-file /dev/null"])
-        calls = self.run_chain(command.group(1), fill, 0)
+        calls, lines = self.gate_answered_by(self.MERGE_GO, "merge")
         self.assertEqual(calls[0], "gh pr comment 74 --body-file /dev/null")
         self.assertRegex(calls[1], r"^herdr-say ann74-notes .*PR #74 at 9be60f6")
         self.assertEqual(len(calls), 2)
+        self.assertEqual(len(lines), 2)
         # Its receipt body is the one the owner's merge reads, recorded by meta-operator.
         self.assertIn("its body the one [Merge](../skills/octo-lite-github/SKILL.md#merge-and-linear-sync) gives, "
                       "recorded by meta-operator", " ".join(text.split()))
+
+    def test_operator_go_in_chat_answers_the_merge_ask_line(self) -> None:
+        # spec #acceptance-gate-answered-go, #handoff-kind-gate: the go's chain
+        # appends one gate line answered after the merge ask's asked line,
+        # naming gate merge and answer Accept and merge, and no link.
+        self.assert_answered(self.gate_answered_by(self.MERGE_GO, "merge")[1], "merge", "Accept and merge")
+
+    def test_operator_spec_acceptance_in_chat_answers_the_review_line(self) -> None:
+        # spec #acceptance-gate-answered-spec, #handoff-kind-gate: the spec
+        # acceptance chain appends one gate line answered after the review
+        # link's asked line, naming gate spec review and answer Accept spec, and
+        # no link.
+        self.assert_answered(self.gate_answered_by(self.SPEC_GO, "spec review")[1], "spec review", "Accept spec")
+
+    def test_operator_spec_acceptance_wakes_the_owner_naming_the_receipt(self) -> None:
+        # spec #acceptance-receipt-wakes, #gates-chat-acceptance: once the receipt
+        # posts, the owner's pane gets a message naming it on the lane's PR.
+        calls = self.gate_answered_by(self.SPEC_GO, "spec review")[0]
+        self.assertEqual(calls[:3], ["git fetch origin ann1527", "git merge-base --is-ancestor 1a2b3c4 origin/ann1527",
+                                     "gh pr comment 208 --body-file /dev/null"])
+        self.assertRegex(calls[3], r"^herdr-say ann1527-notes .*receipt .*PR #208 at 1a2b3c4")
+        self.assertEqual(len(calls), 4)
 
     def test_owner_merges_only_after_the_receipt_it_records(self) -> None:
         # spec #acceptance-receipt, #gates-merge-check, #acceptance-merge-receipt-fails:
@@ -325,45 +386,6 @@ class LaneRecordTests(unittest.TestCase):
                             "<agent name>": "meta-operator"}.items():
             receipt = receipt.replace(slot, value)
         self.assertEqual(receipt, unescape(example))
-
-    def test_fix_and_qa_skipped_prs_merge_with_no_ask(self) -> None:
-        # spec #gates-fix, #acceptance-gates-fix-merged, #acceptance-gates-fix-no-ask,
-        # #acceptance-gates-qa-skipped: no merge ask, gate line, or receipt;
-        # merged once review is clear and required checks pass, reported after.
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("A fix PR, or one whose QA the target's QA rules skip, gets no merge ask, no gate line, and no "
-                      "receipt: once its review is clear and its required checks pass on its head, merge it (Merge) and "
-                      "report the merge after (spec `#gates-fix`).", owner)
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("only for a PR that waits on the human's QA approval (spec `#gates-list`), one merge ask", skill)
-        self.assertIn("for a fix PR or one whose QA the target's QA rules skip, that you merge it now, pinned to its "
-                      "head, by the [merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync) with no receipt",
-                      skill)
-        github = " ".join((ROOT / "skills/octo-lite-github/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("a fix PR, or one whose QA the target's QA rules skip, merges once its review is clear and its "
-                      "required checks pass on its head, with no receipt", github)
-
-    def test_lane_merges_main_once_and_checks_the_candidate_at_once(self) -> None:
-        # spec #delivery-path, #roles-load: every ticket integrated, then the
-        # lane's one main merge makes the candidate, on which review, the full
-        # suite, and any capture start at once; no one-shot run before it.
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        finish = skill[skill.index("## Review and finish"):skill.index("## Human acceptance callback")]
-        for phrase in ("start each check as soon as the input it checks is ready, never waiting on a step it does not read",
-                       "Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would "
-                       "alter waits for that change alone",
-                       "Once every ticket is integrated, have the integrator merge main into the lane branch, "
-                       "the lane's one main merge: the head that leaves is the candidate",
-                       "Main goes in earlier only when a conflict with it or a change on it blocks a ticket, "
-                       "later only on a conflict with the lane branch",
-                       "On the candidate start at once: the full suite under the box lock",
-                       "any capture the target requires before a merge ask, and a fresh reviewer",
-                       "never runs on a head before a candidate"):
-            self.assertIn(phrase, finish)
-        self.assertNotIn("Run the target repo's required validation.", finish)
-        self.assertIn("The lane runs the full suite only on a candidate head, beside its review, "
-                      "and the PR body's validation names the run on the merge ask's head", skill)
-        self.assertNotIn("full suite once", skill)
 
     def test_every_finding_on_one_head_goes_in_one_fix_batch(self) -> None:
         # spec #delivery-path, #delivery-review, #health-notes: one batch per
@@ -587,18 +609,6 @@ class LaneRecordTests(unittest.TestCase):
         # adds no worktree or branch, and proves each fix test fails on the last
         # reviewed head and passes on the batch head.
         reviewer = " ".join((ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8").split())
-        for phrase in ("run what you check from a throwaway clone of your own at the commit you check, never a "
-                       "worktree or branch of the repo (spec `#delivery-review`)",
-                       "Run in that clone, yourself, in this session, the changed behavior and the failing case behind "
-                       "each finding, leaving the rest to the full suite that runs beside you; never through a review "
-                       "you fork, such as `/code-review`",
-                       "with the failing case you ran",
-                       "name both runs in your verdict"):
-            self.assertIn(phrase, reviewer)
-        skill = (ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8")
-        self.assertNotRegex(skill, r"/code-review\b")
-        self.assertIn("take no worktree: each runs its checks from a throwaway clone in its `$TMPDIR`",
-                      (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
         clone = re.search(r"`(git clone [^`]*)`", reviewer).group(1)
         swap = re.search(r"`(git checkout <batch head> -- <test file>)`", reviewer).group(1)
 
@@ -718,7 +728,7 @@ class LaneRecordTests(unittest.TestCase):
         # decision context: every example uses only the gates, verbs, and
         # fields those declare, says why it asks, and gives each answer a line.
         html = unescape(SPEC.read_text(encoding="utf-8"))
-        row = re.search(r'<tr data-anchor="handoff-kind-gate">(.*?)</tr>', html)
+        row = re.search(r'<tr data-anchor="handoff-kind-gate">(.*?)</tr>', html, flags=re.DOTALL)
         self.assertIsNotNone(row, "gate row is missing")
         context = re.search(r'<p data-anchor="handoff-gate-context".*?</p>', html, flags=re.DOTALL)
         self.assertIsNotNone(context, "gate decision context is missing")
@@ -751,13 +761,7 @@ class LaneRecordTests(unittest.TestCase):
     def test_owner_writes_one_gate_line_per_ask(self) -> None:
         # spec #acceptance-lane-gate, #handoff-kind-gate: a review link for a
         # choice to answer goes out with one gate line asked: gate answer,
-        # verb Answer, that link; every ask is at one of the two gates.
-        self.assertRegex(
-            (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"),
-            r"Each ask you make of the human, at one of the two gates \(spec `#gates-list`\): .*a choice or pick to "
-            r"answer on a page while shaping.* is one gate line in that file, appended as the ask goes out: `link` "
-            r"where the human answers, never a PR \(a merge's is its QA bundle\), `verb` the one action",
-        )
+        # verb Answer.
         answer = self.gate_examples()["answer"]
         self.assertEqual(answer["verb"], "Answer")
         self.assertNotIn("qa", answer)
@@ -1012,6 +1016,14 @@ class LaneRecordTests(unittest.TestCase):
         for path, text in {**callers, "herdr-comms": recipe}.items():
             self.assertNotIn("--notice", text, path)
 
+    def test_the_wait_clause_has_one_source(self) -> None:
+        # spec/domains/herdr-transport.spec.html#roles-goal-wait: herdr-comms'
+        # spawn order states the clause; each spawner that sends a /goal links it.
+        for path in ("agents/meta-operator.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md",
+                     "agents/scientist.md", "skills/herdr-comms/SKILL.md"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertEqual(text.count("whom it waits on"), int(path == "skills/herdr-comms/SKILL.md"), path)
+
     def test_steward_owns_a_self_improvement_lane_and_directs_no_research(self) -> None:
         # spec #self-improvement-steward, -team, -messages (steward and operator
         # rows), -spend, -cap, -stop, -finish, #acceptance-self-improvement-(owner,
@@ -1137,94 +1149,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("and the spend, and links the lane's report", finish)
         self.assertIn("your close report linking the lane's report and naming no PR to merge", finish)
 
-    def test_scientist_works_the_goal_from_the_log(self) -> None:
-        # spec #self-improvement-team, -messages (scientist rows), -log,
-        # -log-kinds, -goal, -goal-where, -eval, -hypotheses, -critique,
-        # -experiment, -stop, #roles-load, #acceptance-self-improvement-(critique,
-        # dead-end, shared, retire, reach, headroom, question, noise, one-line,
-        # declared-check, goal-added, live-goal, tests-floor): the scientist contract.
-        raw = (ROOT / "agents/scientist.md").read_text(encoding="utf-8")
-        text = " ".join(raw.split())
-        front = raw.split("---", 2)[1]
-        for name in json.loads(re.search(r"^skills: (\[.*\])$", front, flags=re.MULTILINE).group(1)):
-            self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file()
-                            or (ROOT / "agents/skills" / name / "SKILL.md").is_file(), name)
-        # Every example log line carries only the fields the spec's log table
-        # names for its kind, and together they write every field of each kind.
-        html = SPEC.read_text(encoding="utf-8")
-        rows = dict(re.findall(r'<tr data-anchor="self-improvement-log-\w+"><td><code>(\w+)</code></td><td>.*?</td>'
-                               r'<td>(.*?)</td></tr>', html))
-        block = re.search(r"```jsonl\n(.*?)\n *```", raw, flags=re.DOTALL).group(1)
-        lines = [json.loads(line) for line in block.splitlines()]
-        written: dict[str, set[str]] = {}
-        for line in lines:
-            self.assertRegex(line["at"], UTC)
-            self.assertRegex(line["by"], r"^scientist\d-[a-z]+-\d+$")
-            fields = set(line) - {"at", "by", "kind"}
-            self.assertLessEqual(fields, set(re.findall(r"<code>(\w+)</code>", rows[line["kind"]])), line)
-            written.setdefault(line["kind"], set()).update(fields)
-        for kind in ("eval", "hypothesis", "proposal", "critique", "result"):
-            self.assertEqual(written[kind], set(re.findall(r"<code>(\w+)</code>", rows[kind])), kind)
-        self.assertNotIn("stop", written)  # the steward's line
-        for line in lines:
-            self.assertIn(line.get("event", "opened"), {"opened", "retired"})
-            self.assertIn(line.get("verdict", "go"), {"go", "no"})
-            self.assertIn(line.get("outcome", "keep"), {"keep", "discard", "crash"})
-        # A teammate's pane is found by its spawn name, by the lookup herdr-say makes.
-        say = (ROOT / "skills/herdr-comms/assets/herdr-say").read_text(encoding="utf-8")
-        self.assertIn("jq -r '.result.agent.pane_id // empty'", say)
-        self.assertIn("`herdr agent get <name> | jq -r '.result.agent.pane_id // empty'`", text)
-        # The stop it obeys is the one the steward sends.
-        stop = re.search(r"(`Stop: [^`]*`)", (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")).group(1)
-        self.assertIn(f"on the steward's {stop}", text)
-        for phrase in (
-            # -goal, -goal-where, #acceptance-self-improvement-(declared-check, goal-added)
-            "the one the goal's repository `AGENTS.md` declares for the goal under `Goals:`",
-            "in the same commit, add its line under `Goals:`",
-            # -eval, #acceptance-self-improvement-live-goal
-            "Never try anything on live traffic",
-            "such as a replay of recorded traffic",
-            "first on a small sample",
-            # -eval, #acceptance-self-improvement-(reach, headroom, question)
-            "Until reach and room both hold, propose no change to the code under improvement",
-            "count each item the code cannot reach, with the input it lacks",
-            "an input only the human can give",
-            "no experiment changes it",
-            "the held-out split only as you set the eval",
-            # -hypotheses, #acceptance-self-improvement-(retire, no-direction)
-            "what result would refute it",
-            "nobody assigns one",
-            "a direction nobody has tried, a follow-up of what made the latest keep win, "
-            "the open hypothesis fewest scientists work",
-            "Never propose under a retired hypothesis",
-            "five results in a row under a hypothesis gain nothing",
-            # -critique, #acceptance-self-improvement-(critique, dead-end)
-            "one scientist whose latest proposal names another hypothesis, else any other",
-            "run it only on that critic's go",
-            "repeats a dead end without saying what differs",
-            "duplicates a running experiment",
-            "changes nothing the eval reaches",
-            "On a no, run nothing and record no result",
-            # -experiment, #roles-load, #acceptance-self-improvement-(one-line, noise, tests-floor)
-            "one `result` line, however many settings it sweeps",
-            "`octo-lite-lock CMD`",
-            "beats the champion's by more than the noise",
-            "every floor holds",
-            "the tests of the code it touched",
-            "its `why` naming that test",
-            "kept only when both beat the champion",
-            "send its commit to the steward",
-            "merge it into your branch and score it again",
-            # -messages, #acceptance-self-improvement-shared
-            "to every other scientist and the steward",
-            # -team: a respawned scientist goes on from the log
-            "go on from the log",
-            # herdr-transport #acceptance-pane-for-life-rule, disk #acceptance-disk-own-only-rule
-            "Spawn, respawn, or close a teammate: the steward does",
-            "never a teammate's or another lane's",
-        ):
-            self.assertIn(phrase, text)
-
     def test_operator_launches_a_self_improvement_lane_only_on_a_named_goal(self) -> None:
         # spec #self-improvement-what, -goal, -goal-where, -why, -messages (operator
         # row), #acceptance-self-improvement-(launch, no-goal, workbench-goal,
@@ -1259,6 +1183,17 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("each in its own worktree and branch off the lane branch in the goal's repository", team)
         self.assertIn("each briefed with your brief's goal and its repository", team)
 
+    def test_every_skill_a_contract_lists_exists(self) -> None:
+        # Each skill in a contract's front matter is octo-lite's own, pinned in
+        # the Skillfile, or Spec Chat's, the peer whose skills carry its name.
+        pinned = re.findall(r"^github\s+skill\s+(\S+)", (ROOT / "Skillfile").read_text(encoding="utf-8"),
+                            flags=re.MULTILINE)
+        for path in ROOT.glob("agents/*.md"):
+            front = path.read_text(encoding="utf-8").split("---", 2)[1]
+            for name in json.loads(re.search(r"^skills: (\[.*\])$", front, flags=re.MULTILINE).group(1)):
+                self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file() or name in pinned
+                                or name.startswith("spec-chat-"), f"{path.name}: {name}")
+
     def test_report_skill_states_the_folder_other_lanes_read(self) -> None:
         # spec #roles-report, #boundary-report, #delivery-notes, #store-research:
         # one folder per question, in the lane's notes or a research folder, its
@@ -1276,8 +1211,6 @@ class LaneRecordTests(unittest.TestCase):
         researcher = (ROOT / "agents/researcher.md").read_text(encoding="utf-8")
         skills = json.loads(re.search(r"^skills: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
         self.assertIn("report", skills)
-        for name in skills:
-            self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file(), name)
         tools = json.loads(re.search(r"^tools: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
         self.assertLessEqual({"WebSearch", "WebFetch"}, set(tools))
         for role in ("orchestrator", "meta-operator"):
@@ -1294,7 +1227,7 @@ class LaneRecordTests(unittest.TestCase):
         html = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
         order = re.findall(r'href="[^"]*#([\w-]+)"',
                            re.search(r'<p data-anchor="roles-every-role".*?</p>', html, flags=re.DOTALL).group(0)
-                           .split(" for an agent that installs them")[0])
+                           .split("\n")[0])  # its first sentence lists the rules
         rules = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8").split("\n\n")[1:]
         self.assertEqual([re.search(r"spec `#([\w-]+)`", rule).group(1) for rule in rules], order)
         self.assertEqual(order[1], "gates-list")

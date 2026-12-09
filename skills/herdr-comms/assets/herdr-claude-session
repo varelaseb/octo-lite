@@ -34,6 +34,10 @@ ours() {
 # start. The one such bound: herdr-close --park and herdr-spawn --reload, which
 # each end a pane's Claude, source this script for it.
 freed() { for _ in {1..60}; do herdr agent get "$1" >/dev/null 2>&1 || return 0; sleep 1; done; }
+# The latest record of type $2 in transcript $1, or nothing. The one such
+# reader: herdr-spawn --reload reads an ended session's role and goal by it,
+# herdr-say a resumed session's goal.
+latest() { grep -F "\"type\":\"$2\"" "$1" 2>/dev/null | tail -1 || :; }
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 (($# == 1)) || { echo "usage: herdr-claude-session PANE" >&2; exit 64; }
 

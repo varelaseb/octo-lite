@@ -24,7 +24,8 @@ branch or when push is rejected because the branch is stale.
 5. Merge the default branch, usually `origin/main`, using `git -c merge.conflictstyle=zdiff3 merge origin/main`.
 6. Resolve conflicts by understanding both sides before editing.
 7. Run target repo validation required by `AGENTS.md`, specs, and acceptance
-   criteria.
+   criteria, each test as the every-role part (`agents/parts/every-role.md`)
+   runs one.
 8. Summarize conflicts, assumptions, and validation.
 
 Ask only when a conflict requires a product or architecture decision that local
