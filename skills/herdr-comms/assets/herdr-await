@@ -15,6 +15,10 @@
 # Herdr reports a Claude turn an API error ended, a dropped connection as much
 # as a rate limit, as idle or done: a stop whose last reply in the Claude
 # session (herdr-claude-session) of NAME's pane is an API error is stalled.
+# A stop not stalled at which that session's record reads status shell, Claude
+# idle with a background command of its own running, is no stop: that
+# command's end starts NAME's next turn, so the wait goes on as if given that
+# stop's seq as --since. Any other status, or no Claude session, stops.
 # A caller whose pane ($HERDR_PANE_ID) holds a live Claude session
 # (herdr-claude-session), which runs it as its own background task, gets it
 # as the call's end: it waits in that task's foreground, prints the line on
@@ -105,21 +109,24 @@ await() {
   bounded "$name" "$@" || { [[ "$errcode" == timeout ]] || stop "gone (${errcode:-herdr agent wait exit $rc})"; return 1; }
   seq="$(jq -Rr 'fromjson? | .result.agent.state_change_seq // empty' <<<"$out")"
 }
-# Till NAME stops; given --since and still at that stop, its next work, then
-# its stop, the stop read again at each bound.
-until await && { [[ -z "$since" ]] || ((seq > since)); }; do
-  [[ -z "$since" ]] || await --until working
-done
-# The last reply in the transcript of pane $1's Claude session, an assistant
-# record off any sidechain read from its end, when it is an API error: its
-# error and text.
+# The last reply in transcript $1, an assistant record off any sidechain read
+# from its end, when it is an API error: its error and text.
 api_error() {
-  local transcript
-  transcript="$("$here/herdr-claude-session" "$1" 2>/dev/null | jq -r '.transcript // empty')"
-  [[ -n "$transcript" ]] && tac "$transcript" 2>/dev/null | jq -rn '
+  [[ -n "$1" ]] && tac "$1" 2>/dev/null | jq -rn '
     first(inputs | select(.type == "assistant" and .isSidechain == false))
     | select(.isApiErrorMessage == true) | "\(.error): \(.message.content[0].text)"'
 }
-error="$(api_error "$(jq -Rr 'fromjson? | .result.agent.pane_id // empty' <<<"$out")")"
-[[ -z "$error" ]] || stop "stalled (${error//$'\n'/ })"
+# Till NAME stops; given --since and still at that stop, its next work, then
+# its stop, the stop read again at each bound. A stop not stalled with its own
+# background command running (status shell) is none: on as given its seq.
+while :; do
+  until await && { [[ -z "$since" ]] || ((seq > since)); }; do
+    [[ -z "$since" ]] || await --until working
+  done
+  session="$("$here/herdr-claude-session" "$(jq -Rr 'fromjson? | .result.agent.pane_id // empty' <<<"$out")" 2>/dev/null)"
+  error="$(api_error "$(jq -r '.transcript // empty' <<<"$session")")"
+  [[ -z "$error" ]] || stop "stalled (${error//$'\n'/ })"
+  [[ "$(jq -r '.status // empty' <<<"$session")" == shell ]] || break
+  since="$seq"
+done
 stop "$(jq -Rr 'fromjson? | .result.agent // empty | "\(.agent_status) seq=\(.state_change_seq)"' <<<"$out")"

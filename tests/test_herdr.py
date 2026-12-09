@@ -2098,9 +2098,8 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_await_since_a_stop_ends_only_once_the_agent_worked_and_stopped_again(self):
         # spec/domains/herdr-transport.spec.html#roles-goal, transport-await: a
-        # worker still at its task (idle on its own background command) at the
-        # stop its owner read never wakes the owner again until it has worked
-        # and stopped.
+        # worker still at its task at the stop its owner read never wakes the
+        # owner again until it has worked and stopped.
         r = self.awaits("--since", "42", "implementer-ann-1")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertIsNone(self.woken(within=0.5), "woke on a worker that has not moved")
@@ -2245,6 +2244,30 @@ class HerdrWrapperTest(unittest.TestCase):
         record({"type": "user"})
         record({"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}})
         self.assertEqual(self.awaits("implementer-ann-1").stdout, "herdr-await: implementer-ann-1 stop=idle seq=42\n")
+
+    def test_await_waits_past_a_stop_on_the_agents_own_background_command(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-await-own-command,
+        # transport-await: a Claude worker that ends its turn while a background
+        # command of its own runs, which Herdr reports done and its session
+        # record reads status shell, has not stopped: its Claude owner's wait
+        # goes on, and ends once, on its stop after it has worked again.
+        self.claude_caller()
+        worker = self.claude("w9:p1", "w9:t1", "w9", "s-w")
+        record = Path(self.env["HOME"]) / f".claude/sessions/{worker.pid}.json"
+        status = lambda s: record.write_text(json.dumps({**json.loads(record.read_text()), "status": s}))
+        status("shell")
+        tab = f"w5:t-{uuid.uuid4()}"
+        self.addCleanup(self.reap, tab)
+        p = subprocess.Popen([str(AWAIT), "implementer-ann-1"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True,
+                             env={**self.env, "HERDR_PANE_ID": "w5:p2", "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w5",
+                                  "FAKE_WAIT_STATUS": "done"})
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.until(lambda: p.poll() is not None or "agent wait implementer-ann-1 --until working" in self.calls())
+        self.assertIsNone(p.poll(), "woke its caller on the worker's own command")
+        status("idle")
+        Path(self.env["FAKE_WORKED"]).touch()
+        self.assertEqual((p.wait(timeout=10), p.stdout.read()), (0, "herdr-await: implementer-ann-1 stop=done seq=44\n"))
 
     def test_await_waits_out_a_herdr_server_too_loaded_to_answer(self):
         # spec/domains/herdr-transport.spec.html#transport-await,
