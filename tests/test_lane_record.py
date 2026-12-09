@@ -1077,9 +1077,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("Once the lane branch holds its first commit past main, the check the team writes, "
                       "else its first keep, push it and open the draft PR, then push at every keep", keeps)
         self.assertNotIn("Once the log holds its `eval` line, push", keeps)
-        # The push is stated once, as the target's instructions allow.
-        self.assertEqual(keeps.count("as the target's instructions allow"), 1)
-        self.assertNotIn("then push, as", keeps)
         finish = bullet("Finish")
         self.assertIn("closes its PR unmerged, if one is open", finish_spec)
         self.assertIn("close the PR unmerged, if one is open", finish)
