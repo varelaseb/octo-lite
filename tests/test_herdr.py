@@ -2920,6 +2920,37 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.tree(owner), {"tmp.x1": None, "tmp.x1/run.log": "made"})
         self.assertEqual(self.closed_line(r.stdout), {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1})
 
+    def test_close_removes_a_scratch_folder_holding_folders_its_agent_made_read_only(self):
+        # acceptance-disk-scratch-read-only, scratch-end,
+        # acceptance-disk-own-only-rule: nested folders the agent cannot write
+        # in, as a fixture's bundle folders are (dr-xrwxr-x), one it cannot
+        # even enter, holding a hard link to a read-only file outside, and a
+        # symlink to a read-only folder outside: every file and folder outside
+        # keeps its contents and mode.
+        tab = f"w1:t-{uuid.uuid4()}"
+        folder = self.made(self.folder("implementer-ann-1"))
+        outside = Path(self.tmp.name) / "outside"
+        (outside / "ro").mkdir(parents=True)
+        (outside / "ro/kept").write_text("theirs")
+        (outside / "log").write_text("theirs")
+        inner = folder / "bundle/inner/sealed"
+        inner.mkdir(parents=True)
+        os.link(outside / "log", inner / "log")
+        (folder / "bundle/out").symlink_to(outside / "ro")
+        modes = {outside / "log": 0o444, outside / "ro/kept": 0o444, outside / "ro": 0o555,
+                 inner: 0o000, inner.parent: 0o575, inner.parent.parent: 0o575}
+        for path, mode in modes.items():
+            os.chmod(path, mode)
+        self.tagged(tab, TMPDIR=str(folder))
+        r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True,
+                           env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"))})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(folder.exists(), "the read-only folders kept the scratch folder")
+        self.assertEqual(r.stderr, "")
+        for path in (outside / "log", outside / "ro/kept", outside / "ro"):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), modes[path], path)
+        self.assertEqual(((outside / "log").read_text(), (outside / "ro/kept").read_text()), ("theirs", "theirs"))
+
     def test_close_removes_the_scratch_folder_once_its_processes_have_exited(self):
         # scratch-end: once it has stopped the processes; one that writes to
         # its scratch as it shuts down, as a dying browser does, leaves nothing.

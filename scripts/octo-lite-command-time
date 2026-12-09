@@ -10,12 +10,13 @@ command, and on any failure it prints nothing and exits 0.
 Claude's PostToolUse and PostToolUseFailure inputs carry duration_ms. Codex's
 PostToolUse input has none, so its PreToolUse stamps the start by tool_use_id.
 Records live in octo-lite's state directory, one file per agent session;
-a new session drops every record older than a week but a disk level's mark,
-which lasts until the disk is under 80% full.
+a new session drops every record older than a week but a disk mark, which
+lasts until the disk is under 80% full, or 10 GiB under its multiple.
 
 After each command it also reads how full the box's disk is, and warns the
-session's operator, or with none the agent, as the levels fill
-(spec/domains/disk.spec.html#warning).
+session's operator, or with none the agent, as the levels fill; at each new
+10 GiB of used space it sizes every agent's scratch folder and tells the
+owner of each one over 10 GiB (spec/domains/disk.spec.html#warning).
 
 Claude also runs it on StopFailure, each turn an API error ended: a lane
 agent's, with no wait on it, is told to the session's operator
@@ -48,6 +49,9 @@ HERE = Path(__file__).resolve().parent
 # store, one per Herdr session, made by one atomic create so one agent tells it.
 LEVELS, REARM = (85, 90), 80
 TAIL = "Nothing was removed; each lane frees only what it made."
+# Used space between scratch sizings, and what a scratch folder holds past
+# which its agent's owner is told (disk.spec.html#warning-scratch, -owner).
+TEN = 10 * 2**30
 # What the fleet operator and lane owners load at start, in octo-lite's clone;
 # each operating model the box keeps is added from its onboarding file
 # (octo-lite.spec.html#roles-contract-notice).
@@ -60,11 +64,11 @@ def top() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "octo-lite"
 
 
-def state() -> Path:
-    """The caller's Herdr session's state directory, as octo-lite-state
-    derives it, but in process: every command of every agent reads it, and
-    a process costs each ~9ms."""
-    key = os.environ.get("HERDR_SESSION") or "default"
+def state(session: str | None = os.environ.get("HERDR_SESSION")) -> Path:
+    """Herdr session session's state directory, by default the caller's, None
+    for the default one, as octo-lite-state derives it, but in process: every
+    command of every agent reads it, and a process costs each ~9ms."""
+    key = session or "default"
     return top() if key == "default" else top() / "sessions" / key
 
 
@@ -192,34 +196,54 @@ def first(mark: Path) -> bool:
         return False
 
 
+def crossed(store: Path, multiple: int) -> bool:
+    """True for the one caller that first finds the disk's used space at a new
+    multiple of TEN (disk.spec.html#warning-scratch). Each multiple reached has
+    a mark, every one under it too, so the marks run from 0 unbroken; a
+    multiple counts as new again once the used space is TEN below it, when its
+    mark and those above it go."""
+    def mark(k: int) -> Path:
+        return store / f"sized-{k}.told"
+    k = multiple + 2
+    while mark(k).exists():
+        mark(k).unlink(missing_ok=True)
+        k += 1
+    if not first(mark(multiple)):
+        return False
+    for k in range(multiple):
+        mark(k).touch()
+    return True
+
+
 def disk(store: Path) -> str | None:
     """The root filesystem's fullness as df's Use% shows it, rounded up, told
     the first time it reaches a level: to the operator by a detached sender,
-    else returned for the agent's line. Only a new mark starts a process."""
+    else returned for the agent's line. The sender also sizes the scratch
+    folders, as it does alone at each new multiple of TEN. Only a new mark
+    starts a process."""
     st = os.statvfs("/")
     used, free = (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize
     full = -(-used * 100 // (used + free))
-    if REARM <= full < LEVELS[0]:
-        return None
+    sizing = crossed(store, used // TEN)
     session = name(os.environ.get("HERDR_SESSION") or "default")
     marks = [store / f"disk-{level}.{session}.told" for level in LEVELS]
     if full < REARM:
         for mark in marks:
             mark.unlink(missing_ok=True)
+    told = [mark for level, mark in zip(LEVELS, marks) if full >= level and first(mark)]
+    if not (told or sizing):
         return None
-    if not [mark for level, mark in zip(LEVELS, marks) if full >= level and first(mark)]:
-        return None
-    warning = f"octo-lite disk warning: the box's disk is {full}% full, {size(free / 1024)} free."
-    pane = operator()
-    if not pane:
-        return f"{warning} {TAIL}"
-    detach(sys.executable, __file__, "--disk-warning", pane, warning)
-    return None
+    state = f"the box's disk is {full}% full, {size(free / 1024)} free"
+    pane = operator() if told else None
+    if sizing or pane:
+        detach(sys.executable, __file__, "--disk-warning", pane or "", state)
+    return f"octo-lite disk warning: {state}. {TAIL}" if told and not pane else None
 
 
-def operator() -> str | None:
-    """The pane of the caller's Herdr session's operator, None with none."""
-    path = state() / "operator.toml"
+def operator(session: str | None = os.environ.get("HERDR_SESSION")) -> str | None:
+    """The pane of Herdr session session's operator, by default the caller's,
+    None with none."""
+    path = state(session) / "operator.toml"
     if not path.exists():
         return None
     import tomllib  # only where a file is parsed: its import costs ~15ms
@@ -232,16 +256,22 @@ def detach(*argv: object) -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def awaited(agent: set) -> bool:
-    """True when a herdr-await of the caller's Herdr session waits on agent, by
-    name or pane: its process started with HERDR_AWAIT_ON naming it."""
-    session = os.environ.get("HERDR_SESSION", "")
+def environs():
+    """The environment each live process of the box's started with, but
+    another user's."""
     for environ in Path("/proc").glob("[0-9]*/environ"):
         try:
             text = environ.read_bytes().decode(errors="replace")
         except OSError:
             continue  # another user's, or ended
-        env = dict(var.partition("=")[::2] for var in text.split("\0"))
+        yield dict(var.partition("=")[::2] for var in text.split("\0"))
+
+
+def awaited(agent: set) -> bool:
+    """True when a herdr-await of the caller's Herdr session waits on agent, by
+    name or pane: its process started with HERDR_AWAIT_ON naming it."""
+    session = os.environ.get("HERDR_SESSION", "")
+    for env in environs():
         if env.get("HERDR_AWAIT_ON") in agent and env.get("HERDR_SESSION", "") == session:
             return True
     return False
@@ -307,26 +337,95 @@ def notice(event: dict, since: int | None) -> str | None:
     return None
 
 
-def tell_operator(pane: str, warning: str) -> None:
-    """Detached from the hook: name the folders holding the most of the disk,
-    the most specific of du's largest, then send the warning by herdr-say."""
-    du = subprocess.run(["nice", "du", "-xk", "-d", "4", "/"], capture_output=True, text=True).stdout
+def herdr_env(session: str | None) -> dict:
+    """The environment that reaches Herdr session session, None for the default
+    one: Herdr selects it by HERDR_SESSION unless HERDR_SOCKET_PATH pins one."""
+    env = {key: value for key, value in os.environ.items() if key not in ("HERDR_SESSION", "HERDR_SOCKET_PATH")}
+    return {**env, "HERDR_SESSION": session} if session else env
+
+
+def say(pane: str, message: str, env: dict | None = None) -> None:
+    subprocess.run([HERE.parent / "skills/herdr-comms/assets/herdr-say", pane, message], env=env,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def scratch_agents(root: Path) -> dict:
+    """Each folder in root a live process of a Herdr pane has, or a folder
+    under it, for TMPDIR: that pane's Herdr session and pane
+    (disk.spec.html#warning-scratch-agent). A folder none has has no agent."""
+    agents = {}
+    for env in environs():
+        tmp, pane = env.get("TMPDIR", ""), env.get("HERDR_PANE_ID")
+        if pane and tmp.startswith(f"{root}/"):
+            agents.setdefault(f"{root}/{tmp[len(str(root)) + 1:].split('/')[0]}",
+                              (env.get("HERDR_SESSION"), pane))
+    return agents
+
+
+def who(session: str | None, pane: str) -> tuple[str, str | None]:
+    """The agent in pane of Herdr session session, named with its pane and
+    lane, and its owner's pane, None with none: the owner of the lane whose
+    space, its owner pane's prefix, the agent runs in, as that session's lane
+    records name it, else, for that owner too, the session's operator
+    (disk.spec.html#warning-scratch-agent)."""
+    import tomllib  # only where a file is parsed: its import costs ~15ms
+    listed = subprocess.run(["herdr", "agent", "list"], env=herdr_env(session), capture_output=True,
+                            text=True).stdout
+    # Herdr prints nothing for a session with no server: only the name is lost.
+    agents = json.loads(listed or "{}").get("result", {}).get("agents", [])
+    agent = next((a["name"] for a in agents if a.get("pane_id") == pane and a.get("name")), "the agent")
+    lane, owner = None, None
+    for path in sorted(state(session).glob("lanes/*.toml")):
+        record = tomllib.loads(path.read_text())
+        if record["owner"].partition(":")[0] == pane.partition(":")[0]:
+            lane, owner = record["issue"], record["owner"]
+    if owner in (None, pane):
+        owner = operator(session)
+    named = f"{agent} (pane {pane}, lane {lane})" if lane else f"{agent} (pane {pane})"
+    return named, owner
+
+
+def tell(pane: str, state: str) -> None:
+    """Detached from the hook: one sizing of the disk by a niced du, listing
+    each scratch folder. Each scratch folder over TEN is told to its agent's
+    owner (disk.spec.html#warning-scratch-owner); given the operator's pane, it
+    is sent the warning, naming the folders holding the most of the disk, the
+    most specific of du's largest, and the biggest agent scratch folder."""
+    root = Path(subprocess.run([HERE / "octo-lite-state", "--scratch", "."], capture_output=True, text=True,
+                               check=True).stdout.strip()).parent
+    du = subprocess.run(["nice", "du", "-xk", "-d", str(max(4, len(root.parts))), "/"],
+                        capture_output=True, text=True).stdout
     sizes = {}
     for line in du.splitlines():
         kib, _, path = line.partition("\t")
         if kib.isdigit() and path not in ("", "/"):
             sizes[path] = int(kib)
-    top = sorted(sizes, key=sizes.get, reverse=True)[:12]
-    held = [path for path in top if not any(other.startswith(path + "/") for other in top)]
-    folders = ", ".join(f"{path} {size(sizes[path])}" for path in held)
-    message = f"{warning} Folders holding the most: {folders}. {TAIL}" if held else f"{warning} {TAIL}"
-    subprocess.run([HERE.parent / "skills/herdr-comms/assets/herdr-say", pane, message],
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    found = sorted(((sizes[folder], agent) for folder, agent in scratch_agents(root).items() if folder in sizes),
+                   key=lambda item: item[0], reverse=True)
+    if pane:
+        top = sorted(sizes, key=sizes.get, reverse=True)[:12]
+        held = [path for path in top if not any(other.startswith(path + "/") for other in top)]
+        folders = ", ".join(f"{path} {size(sizes[path])}" for path in held)
+        message = f"octo-lite disk warning: {state}."
+        if held:
+            message += f" Folders holding the most: {folders}."
+        if found:
+            kib, (session, agent) = found[0]
+            message += f" Biggest agent scratch folder: {who(session, agent)[0]} {size(kib)}."
+        say(pane, f"{message} {TAIL}")
+    for kib, (session, agent) in found:
+        if kib * 1024 <= TEN:
+            break
+        named, owner = who(session, agent)
+        if owner:
+            say(owner, f"octo-lite disk warning: {named} holds {size(kib)} in its scratch folder; {state}."
+                       " That folder is for temporary files that can be made again: have the agent remove"
+                       " what its runs no longer need, or stop the run that fills it.", herdr_env(session))
 
 
 def main() -> None:
     if sys.argv[1:2] == ["--disk-warning"]:
-        tell_operator(*sys.argv[2:4])
+        tell(*sys.argv[2:4])
         return
     event = json.load(sys.stdin)
     hook = event.get("hook_event_name")
