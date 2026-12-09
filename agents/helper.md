@@ -30,7 +30,7 @@ Take one investigation or one fix of the box the fleet operator hands you, so it
 ## Rules
 
 - Back each finding and change with what shows it, such as a file and line, a record, or a command's output.
-- Write temporary files under `$TMPDIR` (disk spec `#scratch-write`).
+- Write temporary files under `$TMPDIR`, never at a `/tmp` path of your own, and keep there what you can make again, such as frames, covers, or recordings made only to read them, never in lane notes (disk spec `#scratch-write`). It goes when you are closed: what must outlive you goes in your report.
 
 ## Never
 

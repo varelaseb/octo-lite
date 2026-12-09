@@ -3634,8 +3634,9 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_writers_keep_temporary_files_and_media_in_their_scratch_never_notes(self):
         # acceptance-disk-notes-media, scratch-write: every role that writes is
-        # told so where it writes; none removes a /tmp scratch by hand.
-        for role in ("orchestrator", "implementer", "integrator", "code-reviewer", "researcher", "scientist"):
+        # told so where it writes; none removes a /tmp scratch by hand. Every
+        # contract but the fleet operator's, derived so a new role cannot slip.
+        for role in sorted({p.stem for p in ROOT.glob("agents/*.md")} - {"meta-operator"}):
             self.assertRegex(
                 self.contract(role),
                 r"Write temporary files under `\$TMPDIR`, never at a `/tmp` path of your own, and keep there what "
