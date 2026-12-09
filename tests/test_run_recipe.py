@@ -1,0 +1,146 @@
+"""Every test run on the box ends by itself and is stopped only through its
+own record, by the one recipe the every-role part states
+(spec/domains/octo-lite.spec.html#roles-test-run): run here exactly as
+agents/parts/every-role.md writes it, its placeholders filled, on a command
+that never finishes, alone and under the box lock (#acceptance-test-run-ends,
+#acceptance-test-run-stop, #acceptance-test-run-stop-lock). The lock is this
+checkout's, on a faked box as tests/test_box_lock.py fakes one."""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from tests.test_box_lock import BOX, LOCK, alive
+
+ROOT = Path(__file__).resolve().parents[1]
+PART = ROOT / "agents/parts/every-role.md"
+# A test that never finishes, holding a worker as a test runner does: the same
+# command in every lane, its file written in the folder it runs in.
+NEVER = 'sh -c "sleep 600 & touch ran; wait"'
+NAME = "suite"
+
+
+def session(sid: int) -> list[int]:
+    """The live processes of session sid, as setsid starts a run in one."""
+    found = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            state, _, _, of = stat.read_text().rsplit(")", 1)[1].split()[:4]
+        except OSError:  # gone as it is read
+            continue
+        if int(of) == sid and state != "Z":
+            found.append(int(stat.parent.name))
+    return sorted(found)
+
+
+class RecipeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        # The part's rule, as its code: the folder it makes, a test run, a
+        # heavy job's lock put before its limit, and the stop.
+        rule = next(rule for rule in PART.read_text(encoding="utf-8").split("\n\n") if "`#roles-test-run`" in rule)
+        code = re.findall(r"`([^`]+)`", rule)
+        pick = lambda start: next(span for span in code if span.startswith(start))
+        self.mkdir, run, heavy, self.stop = pick("mkdir "), pick("setsid "), pick("exec octo-lite-lock "), pick("kill ")
+        limited = heavy.replace("octo-lite-lock [asks] ", "")
+        self.assertIn(limited, run, "the heavy job puts the lock before the run's own limit")
+        self.runs = {False: run, True: run.replace(limited, heavy)}
+        # this checkout's lock, on a box of 16 CPUs and 64 GB, 62 GB free
+        meminfo = self.tmp / "meminfo"
+        meminfo.write_text(f"MemTotal: {64 * 10**9 // 1024} kB\nMemFree: 1024 kB\n"
+                           f"MemAvailable: {62 * 10**9 // 1024} kB\n")
+        bin = self.tmp / "bin"
+        bin.mkdir()
+        (bin / "octo-lite-lock").write_text(
+            f'#!/bin/sh\nexec {shlex.join([sys.executable, "-B", "-c", BOX, str(LOCK), "16", str(meminfo)])} "$@"\n')
+        (bin / "octo-lite-lock").chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "BOX_HEAVY_CORES"}  # no outer job here
+        self.env = {**env, "PATH": f"{bin}:{env['PATH']}", "XDG_STATE_HOME": str(self.tmp / "state")}
+
+    def start(self, lane: str, limit: str, heavy: bool) -> tuple[subprocess.Popen, Path]:
+        """Run NEVER in lane's checkout by the recipe, as a shell tool runs
+        it; the run and its checkout."""
+        folder = self.tmp / lane
+        subprocess.run(["git", "init", "-q", str(folder)], check=True)
+        run = (self.runs[heavy].replace("<name>", NAME).replace("<limit>", limit)
+               .replace("[asks] ", "").replace("<command>", NEVER))
+        with open(self.tmp / f"{lane}.out", "w") as out:
+            proc = subprocess.Popen(["bash", "-c", f"{self.mkdir} && {run}"], cwd=folder, env=self.env,
+                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        self.addCleanup(self.end, proc, folder)
+        return proc, folder
+
+    def end(self, proc: subprocess.Popen, folder: Path) -> None:
+        """Kill what a failed test leaves of the run in folder, by its record."""
+        if (record := folder / ".git/pids" / NAME).exists():
+            for pid in session(int(record.read_text())):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        proc.wait(30)
+
+    def ran(self, folder: Path) -> int:
+        """The session of the run in folder, once its command runs."""
+        record, deadline = folder / ".git/pids" / NAME, time.monotonic() + 30
+        while not ((folder / "ran").exists() and record.exists()):
+            self.assertLess(time.monotonic(), deadline, f"the run in {folder} never ran")
+            time.sleep(0.02)
+        sid = int(record.read_text())
+        self.assertGreaterEqual(len(session(sid)), 3, "its limit or lock, the test, and its worker")
+        return sid
+
+    def left(self, sid: int) -> list[int]:
+        """What still runs of session sid, given a moment to end."""
+        deadline = time.monotonic() + 5
+        while (procs := session(sid)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return procs
+
+    def ends_at_its_limit(self, heavy: bool) -> None:
+        # #acceptance-test-run-ends
+        began = time.monotonic()
+        proc, folder = self.start("lane", "2s", heavy)
+        sid = self.ran(folder)
+        self.assertEqual(proc.wait(30), 124, (self.tmp / "lane.out").read_text())  # timeout's, at its limit
+        self.assertGreaterEqual(time.monotonic() - began, 2)
+        self.assertEqual(self.left(sid), [], "no process of the run is left")
+
+    def stops_alone(self, heavy: bool) -> None:
+        # #acceptance-test-run-stop, #acceptance-test-run-stop-lock
+        mine, folder = self.start("mine", "60s", heavy)
+        _, other = self.start("other", "60s", heavy)
+        sid, other_sid = self.ran(folder), self.ran(other)
+        running = session(other_sid)
+        stop = self.stop.replace("<file>", shlex.quote(str(folder / ".git/pids" / NAME)))
+        subprocess.run(["bash", "-c", stop], cwd=folder, env=self.env, check=True)
+        mine.wait(30)
+        self.assertEqual(self.left(sid), [], "every process of the stopped run ends")
+        self.assertEqual([pid for pid in running if alive(pid)], running, "the other lane's run runs on")
+
+    def test_a_run_that_never_finishes_ends_at_its_limit_with_nothing_left(self):
+        self.ends_at_its_limit(heavy=False)
+
+    def test_a_heavy_run_that_never_finishes_ends_at_its_limit_with_nothing_left(self):
+        self.ends_at_its_limit(heavy=True)
+
+    def test_a_run_stopped_through_its_file_ends_while_the_same_command_runs_on(self):
+        self.stops_alone(heavy=False)
+
+    def test_a_heavy_run_stopped_through_its_file_ends_while_the_same_command_runs_on(self):
+        self.stops_alone(heavy=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

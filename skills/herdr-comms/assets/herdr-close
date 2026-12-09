@@ -27,7 +27,7 @@
 # waits among them, and prints only one parked hand-off line. It closes
 # nothing: the pane stays at its shell prompt under its id, in its tab, with
 # the agent's scratch folder, and what the agent started apart from its
-# terminal, as the role contracts' server rule starts a server (setsid, so no
+# terminal, as the every-role part starts a server (setsid, so no
 # longer under the shell once its starter exits), runs on until the tab
 # closes. The role is the record's, else the one a worker's spawn name
 # <role>-<ticket> carries, a numbered one's (scientist1-ann-64) with its number
@@ -176,7 +176,14 @@ used() {
   done
   return 1
 }
-for dir in "${scratch[@]}"; do used "$dir" || rm -rf -- "$dir"; done
+# Whole, folders the agent made read-only included: each made writable and
+# enterable as find reaches it, never a file, whose mode every hard link to it
+# shares; find follows no symlink (disk.spec.html#scratch-end).
+for dir in "${scratch[@]}"; do
+  used "$dir" && continue
+  find "$dir" -type d ! -perm -u=rwx -exec chmod u+rwx {} \;
+  rm -rf -- "$dir"
+done
 
 jq -nc --arg at "$(date -u +%FT%TZ)" --arg kind "$kind" --arg id "$id" --argjson rc "$rc" \
   --argjson killed "${#ended[@]}" '{at: $at, kind: "closed", ($kind): $id, close_rc: $rc, killed: $killed}'

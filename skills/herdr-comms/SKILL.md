@@ -43,6 +43,14 @@ none, gets its brief with `herdr-await` when you wait on it, else `herdr-say`.
 Nothing follows the runtime: with an inline prompt, `herdr agent start` times
 out waiting for readiness.
 
+Every `/goal` ends with this wait clause, verbatim, so a rightful wait meets it
+(`spec/domains/herdr-transport.spec.html#roles-goal-wait`): Claude's goal check
+reads only the condition and the conversation.
+
+```
+; or met at a stop whose last message names whom it waits on and for what: the human on an ask it sent, the operator, another lane, or for a worker its owner or a teammate; never at a stop while a worker of its own works
+```
+
 One tab, one pane, one agent, at an explicit worktree. Prints:
 
 ```
@@ -170,8 +178,8 @@ session of PANE, a pane of the caller's session, by `herdr-claude-session`
 terminal, its waits among them. The caller's own waits on it end first,
 sending no message. It closes nothing: the pane stays at its shell prompt in
 its tab and space under its id, the agent's scratch folder stays, and what the
-agent started apart from its terminal, as the role contracts' server rule
-starts a server, runs on until the tab closes. Herdr then lists no agent in
+agent started apart from its terminal, as the every-role part starts a
+server, runs on until the tab closes. Herdr then lists no agent in
 the pane. Prints one parked line (`at kind pane name role cwd session`) on
 stdout and nothing else. The role is the session record's, else the one a
 worker's spawn name `<role>-<ticket>` carries, a numbered one's with its number
@@ -193,13 +201,13 @@ installs its own, as the every-role part's packages rule says
 ## Reload an agent
 
 ```
-herdr-spawn --reload "$HERDR_PANE_ID" LAST FIRST
+herdr-spawn --reload [--now] PANE LAST FIRST
 ```
 
 Replaces a running Claude agent with a fresh session in its own pane
-(`spec/domains/herdr-transport.spec.html#transport-reload`), as the fleet
-operator takes a changed contract. Run it on your own pane as the last step of
-a turn: it returns at once and goes on in a session of its own, so it outlives
+(`spec/domains/herdr-transport.spec.html#transport-reload`), as the operator
+reset (below) does for the fleet operator. An agent runs it on its own pane,
+`"$HERDR_PANE_ID"`, as the last step of a turn: it returns at once and goes on in a session of its own, so it outlives
 the Claude it ends. Once the agent has gone quiet, idle for ten minutes at one
 Herdr state with nothing typed into its prompt, it sends LAST, which asks for
 the hand-over, by `herdr-say`. Any message the agent is sent, or text typed into
@@ -222,6 +230,20 @@ in its transcript, unread by the fresh session. A pane with no Claude session
 (Codex, pi) is refused with exit 65, nothing ended. A LAST send that does not
 exit 0 ends the reload, the agent kept as it was.
 
+`--now` is for a reload a human asks for, run from any shell of the box: it
+waits only until the agent is idle with nothing typed into its prompt, never
+the ten quiet minutes. A pane whose Claude sent its conversation to a
+background session is brought home first: the reload stops that background
+session, its conversation kept, ends the pane's Claude, and resumes that
+conversation in the pane, so the hand-over comes from the conversation that
+ran.
+
+```
+octo-lite-start --reload-operator [--now] [CHANGE]
+```
+
+The operator reset (`spec/domains/herdr-transport.spec.html#transport-operator-reset`).
+
 ## Find a pane's Claude session
 
 ```
@@ -234,10 +256,10 @@ Prints one JSON line: Claude's own record
 `~/.claude/sessions/<pid>.json` plus `transcript`, the path of
 `~/.claude/projects/*/<sessionId>.jsonl`, `null` before its first message.
 Exits 1 when no record counts. A record counts when its live process carries
-`HERDR_PANE_ID=PANE` and the caller's `HERDR_SESSION`, foreground or not (a
-spare Claude claimed into the pane), its `entrypoint` is no one-shot `sdk-*`
-(a `claude -p` a command of the pane's agent started, as a QA capture starts
-its judge), and its `procStart` is that process's start time, so a record left
+`HERDR_PANE_ID=PANE` and the caller's `HERDR_SESSION`, its `entrypoint` is no
+one-shot `sdk-*` (a `claude -p` a command of the pane's agent started, as a QA
+capture starts its judge), its `kind` is no background session's `bg`, and its
+`procStart` is that process's start time, so a record left
 at a reused pid is never read. Of those, the one whose transcript holds the
 latest reply (an assistant record off any sidechain) wins.
 
@@ -291,8 +313,10 @@ the line's name and role, none when it names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
-`pane=`. A resume that fails exits 1, its error output naming the target and
-the failed resume, never 69, so its sender sends it again. Every re-send does
+`pane=`; then the agent gets its goal back
+(`spec/domains/herdr-transport.spec.html#transport-wake-parked`). A resume
+that fails exits 1, its error output naming the target and the failed
+resume, never 69, so its sender sends it again. Every re-send does
 the same, so a target parked during a wait is resumed. `herdr-say --parked
 TARGET` prints that line, or exits 1. A log line that is not one JSON object
 is skipped and named once on stderr by its log and line number (spec
@@ -345,6 +369,9 @@ such a later notice, so no report arrives twice. If it is lost anyway (timed
 out and never delivered, unread by a receiver that exits, or spent by a turn
 that dies on a rate limit), a lost result is read from the sender's pane when the owner's wait on it ends
 (`spec/domains/herdr-transport.spec.html#roles-goal`).
+
+Where a report to the fleet operator goes:
+`spec/domains/herdr-transport.spec.html#transport-operator-reset`.
 
 ## Wait on an agent
 

@@ -78,8 +78,10 @@ The lane owner keeps its lane record current as the lane-record hook in `agents/
    implementation ticket, and one changelog line: `Changelog: <entry title>`,
    or `Changelog: none: <reason>` when the lane makes no change the
    convention logs or the target declares no convention.
-5. Before dispatch, run the spec validator, backslash-artifact scan, and
-   tag-balance scan. Repo tests run in delivery, never during shaping, but for the design system's checks a prototype round runs (spec `#delivery-implement`). Run one short cross-source conflict check: does the spec
+5. Before dispatch, run the spec validator,
+   `python3 <spec-chat-shape>/scripts/validate-style.py <repository> <spec-html> <base>`
+   ([shape-spec](https://github.com/0xTomDaniel/spec-chat/blob/main/skill/shape-spec/SKILL.md#shape)
+   step 5), `<base>` the lane branch's merge-base with main. Repo tests run in delivery, never during shaping, but for the design system's checks a prototype round runs (spec `#delivery-implement`). Run one short cross-source conflict check: does the spec
    contradict another canonical spec, merged main, or an open PR?
 
 ## Herdr workers
@@ -94,8 +96,8 @@ named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
 before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief, then `/goal`, in the
-[spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
+(`-- claude`, CLI default model; brief, then `/goal` ending with the wait
+clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
 explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and only one integrator writes the integration branch.
 
@@ -158,7 +160,8 @@ when they do not install dependencies, change branches or generate files there.
 
 Consume completed results at the next owner wake, before optional status work,
 and continue integration or the next ready task in that turn. Keep one integrator
-owner for the lane's integration branch. Every worker brief names the owner pane.
+owner for the lane's integration branch. Every worker brief names the owner by pane and name,
+never by a messaging address ([Send a report](../herdr-comms/SKILL.md#send-a-report)).
 The owner waits for the worker's result message, or for its one wait on that
 worker to end (`agents/orchestrator.md`).
 Record one truthful current state, next action and dependency.
@@ -180,24 +183,34 @@ captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
 Where the target `AGENTS.md` names, beside the job's command, a resource, its
 number, and the CPUs the job asks for, run
 `octo-lite-lock --cores C --cap RESOURCE=N CMD`.
-A heavy job on a candidate head, its full suite or a capture its merge ask
-needs, adds `--merge`, so it runs ahead of every waiting job that is not; every
-other heavy job takes the lock without it (spec `#roles-load-merge`). Such a
-job reads the lane's head only as it starts, never a commit fixed as it lined
-up: run it in the lane's worktree as `octo-lite-lock --merge SUITE`, and the
-lock names the head it starts on. A fix batch that moves the head while it
-waits leaves it in line, to run on the new head, so never stop it to line up
-again; a fix batch landing after it started on the head before, as the lock
-named, stops it, and it lines up again, since that head will not merge.
 A head before the lane's candidate ([Review and finish](#review-and-finish))
 gets only the tests for what it touched; those are no heavy job and never take
 the lock. The lane runs the full suite only on a candidate head, beside its
 review, and the PR body's validation names the run on the merge ask's head.
+That run is the target's CI on the PR wherever it runs, so the box runs no
+copy. Only where it does not run (none, or every job refused before it
+starts), the full-suite command the target `AGENTS.md` names runs on the box
+as a heavy job (spec `#roles-load`), its output to a file in your scratch
+folder.
+A heavy job on a candidate head, the box's full suite or a capture its merge
+ask needs, adds `--merge`, so it runs ahead of every waiting job that is not;
+every other heavy job takes the lock without it (spec `#roles-load-merge`).
+Such a job reads the lane's head only as it starts, never a commit fixed as it
+lined up: run it in the lane's worktree as `octo-lite-lock --merge SUITE`, and
+the lock names the head it starts on. A fix batch that moves the head while it
+waits leaves it in line, to run on the new head, so never stop it to line up
+again; a fix batch landing after it started on the head before, as the lock
+named, stops it, and it lines up again, since that head will not merge.
+Every test, server, and watcher, yours or a worker's, runs as the every-role
+part (`agents/parts/every-role.md`, spec `#roles-test-run`) runs one, which
+says too what a box with no `octo-lite-lock` does.
 A server or watcher (prototype server, review service, dev server) runs outside
 the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
-Every worker brief carries that recipe line, naming the jobs that take the lock
-and that the ticket's own tests run outside it (spec `#roles-load`).
+Every worker brief carries that recipe line, naming the jobs that take the lock,
+that the ticket's own tests run outside it, and that the full suite is CI's on
+the PR, never the worker's (spec `#roles-load`), and links the every-role part
+for how each run goes (spec `#roles-test-run`).
 On topology failures, stop the owned invalid run and diagnose before retrying.
 Reuse passing evidence only for unchanged code and compatible environment
 when target rules permit; final-head required checks and integration-sensitive
@@ -206,7 +219,7 @@ unresolved risk or explicit required check, not because a handoff occurred.
 
 ## Review and finish
 
-Path, every lane (spec `#delivery-path`): build only after spec acceptance (its receipt, spec `#acceptance-receipt`, or a single ticket's accepted commit, `#delivery-single-ticket`); then start each check as soon as the input it checks is ready, never waiting on a step it does not read (steps 1 and 2 below). Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would alter waits for that change alone. Before the merge ask: code review clear and its notes ended by the finish rule (spec `#delivery-finish`); the target's required validation passed; any evidence the target's AGENTS.md requires before a merge ask (for example a QA evidence bundle for changes a person can observe); every failed QA criterion triaged by annotateanything's [owner triage rule](https://github.com/varelaseb/annotateanything/blob/main/docs/specs/jev-capture.spec.html#qa-rules-owner-triage), then ended by the finish rule; then, only for a PR that waits on the human's QA approval (spec `#gates-list`), one merge ask that carries the review result, the PR body's Changelog line, that evidence, and its QA call, and goes out with its gate line (`agents/orchestrator.md`, spec `#handoff-kind-gate`), in that contract's merge-ask template: plain summary lines, then the link to its QA bundle, then the PR body's See it lines of a change a user can see (spec `#delivery-see-it`), every detail in the PR body (spec `#delivery-merge-ask`). A fix PR, or one whose QA the target's QA rules skip, gets no merge ask: it merges once review is clear and required checks pass (spec `#gates-fix`, step 3). A merge ask covers its whole issue (spec `#delivery-finish`): in-scope work that cannot be done before merge is named, with why, to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`) as a [report](../herdr-comms/SKILL.md#send-a-report), asking whether to cut it, a shaping ask (spec `#gates-list`), in place of the merge ask. A merge ask never goes out ahead of a step it needs.
+Path, every lane (spec `#delivery-path`): build only after spec acceptance (its receipt, spec `#acceptance-receipt`, or a single ticket's accepted commit, `#delivery-single-ticket`), a receipt naming a decision relayed by Aside only once its signature checks, `gh pr view <pr> --json comments -q '[.comments[].body | select(startswith("Spec acceptance receipt:") and contains("Relayed by Aside"))] | last' | octo-lite-decision-check --spec <full repository path>` exiting zero for each spec you build, the commit it prints the accepted one; on non-zero build nothing on it and send the operator its reason as a [report](../herdr-comms/SKILL.md#send-a-report) (aside spec `#aside-signed-check`, `#aside-signed-fail`); then start each check as soon as the input it checks is ready, never waiting on a step it does not read (steps 1 and 2 below). Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would alter waits for that change alone. Before the merge ask: code review clear and its notes ended by the finish rule (spec `#delivery-finish`); the target's required validation passed; any evidence the target's AGENTS.md requires before a merge ask (for example a QA evidence bundle for changes a person can observe); every failed QA criterion triaged by annotateanything's [owner triage rule](https://github.com/varelaseb/annotateanything/blob/main/docs/specs/jev-capture.spec.html#qa-rules-owner-triage), then ended by the finish rule; then, only for a PR that waits on the human's QA approval (spec `#gates-list`), one merge ask that carries the review result, the PR body's Changelog line, that evidence, and its QA call, and goes out with its gate line (`agents/orchestrator.md`, spec `#handoff-kind-gate`), in that contract's merge-ask template: plain summary lines, then the link to its QA bundle, then the PR body's See it lines of a change a user can see (spec `#delivery-see-it`), every detail in the PR body (spec `#delivery-merge-ask`). A fix PR, or one whose QA the target's QA rules skip, gets no merge ask: it merges once review is clear and required checks pass (spec `#gates-fix`, step 3). A merge ask covers its whole issue (spec `#delivery-finish`): in-scope work that cannot be done before merge is named, with why, to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`) as a [report](../herdr-comms/SKILL.md#send-a-report), asking whether to cut it, a shaping ask (spec `#gates-list`), in place of the merge ask. A merge ask never goes out ahead of a step it needs.
 
 As soon as a capture or recapture of the PR publishes its bundle, run `qa down <owner>/<repo>#<n>` before your next step (spec `#delivery-qa-down`); only a recapture brings an environment back, and it goes down again once that recapture publishes its bundle.
 
@@ -216,18 +229,27 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    lane branch, the lane's one main merge: the head that leaves is the
    candidate. Main goes in earlier only when a conflict with it or a change on
    it blocks a ticket, later only on a conflict with the lane branch
-   ([Human acceptance callback](#human-acceptance-callback)). On the candidate start at once: the full suite under
-   the box lock and the target's other required validation
-   ([Validation](#validation)), any capture the target requires before a merge
-   ask, and a fresh reviewer through `herdr-comms` with `--role code-reviewer`,
-   the lane's one full review, briefed with the integration branch, its base,
-   the spec and scope, and each changed screen's accepted mockup and prototype
-   components as the implementer briefs name them, to send its verdict to the
-   owner pane as a [report](../herdr-comms/SKILL.md#send-a-report). The
-   verdict policy, and how it runs what it judges, is the
-   `agents/code-reviewer.md` contract.
-   A one-shot run (full suite, QA capture, recording, production-size proof)
-   never runs on a head before a candidate.
+   ([Human acceptance callback](#human-acceptance-callback)). As the first
+   candidate starts, mark the PR ready, `gh pr ready <pr>`, so the target's CI
+   runs on each candidate what it runs on a PR about to merge (spec
+   `#delivery-path`). On the candidate start at once: the full suite, CI's on
+   the PR or, where CI does not run, the box's, and the target's other required
+   validation ([Validation](#validation)), any capture the target requires
+   before a merge ask, and a fresh reviewer through `herdr-comms` with
+   `--role code-reviewer`, the lane's one full review, briefed with the PR, or
+   where CI does not run the box suite run's output file, so it reads the
+   head's checks, the integration branch, its base, the spec and scope, and
+   each changed screen's accepted mockup and prototype components as the
+   implementer briefs name them, to send its verdict to the owner pane as a
+   [report](../herdr-comms/SKILL.md#send-a-report). The brief names no review
+   command or skill: the verdict policy, and how it runs what it judges, is the
+   `agents/code-reviewer.md` contract alone.
+   As each candidate head is pushed, start one wait on its checks as a
+   background task of your own, `gh pr checks <pr> --watch --fail-fast`, once
+   the head's checks are listed; where CI does not run, the box's full suite
+   run is that wait (spec `#delivery-green`).
+   A one-shot run (the box's full suite, QA capture, recording,
+   production-size proof) never runs on a head before a candidate.
 2. Every finding on one head, the verdict's blockers and its notes marked
    `Fix in this PR`, the suite's failures, the capture's code faults, and your
    own, goes into one fix batch: one fix branch and worktree, one implementer
@@ -260,13 +282,17 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    check. If the same attempt makes no progress, diagnose or route the
    concrete unresolved blocker through the repo-approved path while
    independent tasks continue.
-3. Mark the PR ready for review only when the final review is clear, every
-   required validation succeeds, and any required evidence (QA bundle) is
-   published. Ready means the merge ask is out, or, for a fix PR or one whose
-   QA the target's QA rules skip, that you merge it now, pinned to its head,
-   by the [merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync)
-   with no receipt, then report the merge (spec `#gates-fix`); draft means
-   work is still in progress. Otherwise keep it draft and report the blocker. Keep the spec
+3. Act on a head's checks the moment they end, and only on that head (spec
+   `#delivery-green`). A fix PR, or one whose QA the target's QA rules skip:
+   as soon as its review is clear and every other step is done, start its
+   [merge set to run once checks pass](../octo-lite-github/SKILL.md#merge-and-linear-sync),
+   pinned to its head, as a background task of your own, so it merges or
+   queues the moment they pass, with no receipt, then report the merge (spec
+   `#gates-fix`); where CI does not run, merge pinned the moment the box's
+   run on that head passes. Every other PR: its merge ask goes only once
+   checks passed on the head it names, its PR body naming that run, never
+   while they run. A batch pushed later gets its own wait (step 1), and the
+   old chain's pinned merge refuses the moved head. Keep the spec
    issue open until human review or repository automation closes it.
 4. Close each consumed worker with
    `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,

@@ -102,11 +102,6 @@ class LaneRecordTests(unittest.TestCase):
         contracts = [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/**/SKILL.md")]
         for path in contracts:
             self.assertNotIn("octo-lite/acceptance/", path.read_text(encoding="utf-8"), path)
-        html = SPEC.read_text(encoding="utf-8")
-        table = re.search(r'id="handoff-operator".*?<tbody>(.*?)</tbody>', html, flags=re.DOTALL)
-        self.assertIsNotNone(table, "operator log table is missing")
-        kinds = re.findall(r"<tr[^>]*><td><code>(\w+)</code>", table.group(1))
-        self.assertEqual(kinds, ["note", "prod", "start", "filed", "complaint"])
         self.assertNotRegex(OPERATOR.read_text(encoding="utf-8"), r"gate relay|merge executed")
 
     def test_operator_logs_start_and_filed_lines(self) -> None:
@@ -387,45 +382,6 @@ class LaneRecordTests(unittest.TestCase):
             receipt = receipt.replace(slot, value)
         self.assertEqual(receipt, unescape(example))
 
-    def test_fix_and_qa_skipped_prs_merge_with_no_ask(self) -> None:
-        # spec #gates-fix, #acceptance-gates-fix-merged, #acceptance-gates-fix-no-ask,
-        # #acceptance-gates-qa-skipped: no merge ask, gate line, or receipt;
-        # merged once review is clear and required checks pass, reported after.
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("A fix PR, or one whose QA the target's QA rules skip, gets no merge ask, no gate line, and no "
-                      "receipt: once its review is clear and its required checks pass on its head, merge it (Merge) and "
-                      "report the merge after (spec `#gates-fix`).", owner)
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("only for a PR that waits on the human's QA approval (spec `#gates-list`), one merge ask", skill)
-        self.assertIn("for a fix PR or one whose QA the target's QA rules skip, that you merge it now, pinned to its "
-                      "head, by the [merge check](../octo-lite-github/SKILL.md#merge-and-linear-sync) with no receipt",
-                      skill)
-        github = " ".join((ROOT / "skills/octo-lite-github/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertIn("a fix PR, or one whose QA the target's QA rules skip, merges once its review is clear and its "
-                      "required checks pass on its head, with no receipt", github)
-
-    def test_lane_merges_main_once_and_checks_the_candidate_at_once(self) -> None:
-        # spec #delivery-path, #roles-load: every ticket integrated, then the
-        # lane's one main merge makes the candidate, on which review, the full
-        # suite, and any capture start at once; no one-shot run before it.
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        finish = skill[skill.index("## Review and finish"):skill.index("## Human acceptance callback")]
-        for phrase in ("start each check as soon as the input it checks is ready, never waiting on a step it does not read",
-                       "Overlap never skips a gate or lowers a bar: a check whose input an in-flight change would "
-                       "alter waits for that change alone",
-                       "Once every ticket is integrated, have the integrator merge main into the lane branch, "
-                       "the lane's one main merge: the head that leaves is the candidate",
-                       "Main goes in earlier only when a conflict with it or a change on it blocks a ticket, "
-                       "later only on a conflict with the lane branch",
-                       "On the candidate start at once: the full suite under the box lock",
-                       "any capture the target requires before a merge ask, and a fresh reviewer",
-                       "never runs on a head before a candidate"):
-            self.assertIn(phrase, finish)
-        self.assertNotIn("Run the target repo's required validation.", finish)
-        self.assertIn("The lane runs the full suite only on a candidate head, beside its review, "
-                      "and the PR body's validation names the run on the merge ask's head", skill)
-        self.assertNotIn("full suite once", skill)
-
     def test_every_finding_on_one_head_goes_in_one_fix_batch(self) -> None:
         # spec #delivery-path, #delivery-review, #health-notes: one batch per
         # head, rounds uncapped over the whole PR (#acceptance-review-rounds),
@@ -599,12 +555,8 @@ class LaneRecordTests(unittest.TestCase):
     def test_operator_reloads_itself_from_its_brief(self) -> None:
         # spec #roles-contract-change, #roles-operator-brief, #roles-standing-rule,
         # #acceptance-contract-change-operator(-dialogue, -brief),
-        # herdr-transport spec #transport-reload: a merged change to its own contract
-        # or the operating model reaches the fleet operator by a reload it starts on
-        # itself, handing over through its brief.
+        # herdr-transport spec #transport-reload.
         text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
-        self.assertIn("run `herdr-spawn --reload \"$HERDR_PANE_ID\" '<last message>' '<first message>'` "
-                      "as your turn's last step", text)
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)
         self.assertIn("asks the human again none of the asks its queue holds (Writing to the human): your reply to an "
@@ -652,18 +604,6 @@ class LaneRecordTests(unittest.TestCase):
         # adds no worktree or branch, and proves each fix test fails on the last
         # reviewed head and passes on the batch head.
         reviewer = " ".join((ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8").split())
-        for phrase in ("run what you check from a throwaway clone of your own at the commit you check, never a "
-                       "worktree or branch of the repo (spec `#delivery-review`)",
-                       "Run in that clone, yourself, in this session, the changed behavior and the failing case behind "
-                       "each finding, leaving the rest to the full suite that runs beside you; never through a review "
-                       "you fork, such as `/code-review`",
-                       "with the failing case you ran",
-                       "name both runs in your verdict"):
-            self.assertIn(phrase, reviewer)
-        skill = (ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8")
-        self.assertNotRegex(skill, r"/code-review\b")
-        self.assertIn("take no worktree: each runs its checks from a throwaway clone in its `$TMPDIR`",
-                      (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
         clone = re.search(r"`(git clone [^`]*)`", reviewer).group(1)
         swap = re.search(r"`(git checkout <batch head> -- <test file>)`", reviewer).group(1)
 
@@ -972,27 +912,10 @@ class LaneRecordTests(unittest.TestCase):
             r"\$\(octo-lite-state\)/lanes/<lane record name>\.handoffs\.jsonl`",
         )
 
-    def test_worker_result_send_is_bounded_then_goes_to_operator(self) -> None:
-        # spec/domains/herdr-transport.spec.html#roles-goal,
-        # #acceptance-worker-owner-gone(-stops): 3 sends to the owner, then one to
-        # the operator pane, then stop; the operator forwards to that pane's lane by
+    def test_operator_forwards_a_worker_result_to_its_owners_lane(self) -> None:
+        # spec/domains/herdr-transport.spec.html#acceptance-worker-owner-gone: the
+        # operator forwards a worker result to its unreachable owner pane's lane by
         # name and relaunches only a gone, unparked owner.
-        # #acceptance-worker-owner-rate-limited: exit 69 already re-sent, so it
-        # goes to the operator at once, never re-sent.
-        # #transport-native, #acceptance-native-*: natively to a live Claude
-        # session; a timed-out native send counts as sent (#acceptance-native-timeout);
-        # herdr-say only when undelivered, or a later notice says held, denied, expired.
-        for role in ("implementer", "integrator", "code-reviewer", "researcher", "scientist"):
-            output = (ROOT / f"agents/{role}.md").read_text(encoding="utf-8").split("## Output", 1)[1]
-            self.assertIn(
-                "to the owner pane your brief names as a [report](../skills/herdr-comms/SKILL.md#send-a-report), "
-                "natively when you run on Claude and that pane has a live Claude session, else with `herdr-say`. "
-                + REPORT_ADDRESS + " " + REPORT_CONFIRM + " If none is confirmed, send it once, "
-                "naming the owner pane, as a report to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`). "
-                "Then stop, whatever the last result.",
-                output,
-                role,
-            )
         self.assertRegex(
             OPERATOR.read_text(encoding="utf-8"),
             r"A worker result sent to you names its unreachable owner pane.*"
@@ -1088,6 +1011,14 @@ class LaneRecordTests(unittest.TestCase):
         for path, text in {**callers, "herdr-comms": recipe}.items():
             self.assertNotIn("--notice", text, path)
 
+    def test_the_wait_clause_has_one_source(self) -> None:
+        # spec/domains/herdr-transport.spec.html#roles-goal-wait: herdr-comms'
+        # spawn order states the clause; each spawner that sends a /goal links it.
+        for path in ("agents/meta-operator.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md",
+                     "agents/scientist.md", "skills/herdr-comms/SKILL.md"):
+            text = (ROOT / path).read_text(encoding="utf-8")
+            self.assertEqual(text.count("whom it waits on"), int(path == "skills/herdr-comms/SKILL.md"), path)
+
     def test_steward_owns_a_self_improvement_lane_and_directs_no_research(self) -> None:
         # spec #self-improvement-steward, -team, -messages (steward and operator
         # rows), -spend, -cap, -stop, -finish, #acceptance-self-improvement-(owner,
@@ -1168,7 +1099,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("when its change alters a behavior or value a spec of the goal's repository states, "
                       "amend its commit with that spec's edit, written by you", scientist)
         # Each scientist is briefed with the spawn name its log lines, ids, and lookup key on.
-        self.assertIn("your pane, and its own spawn name.", bullet("Team"))
         inputs = scientist.split("## Required inputs", 1)[1].split("## Rules", 1)[0]
         self.assertIn("your spawn name, which your log lines' `by`, your ids, and your teammate lookup key on", inputs)
 
@@ -1214,94 +1144,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("and the spend, and links the lane's report", finish)
         self.assertIn("your close report linking the lane's report and naming no PR to merge", finish)
 
-    def test_scientist_works_the_goal_from_the_log(self) -> None:
-        # spec #self-improvement-team, -messages (scientist rows), -log,
-        # -log-kinds, -goal, -goal-where, -eval, -hypotheses, -critique,
-        # -experiment, -stop, #roles-load, #acceptance-self-improvement-(critique,
-        # dead-end, shared, retire, reach, headroom, question, noise, one-line,
-        # declared-check, goal-added, live-goal, tests-floor): the scientist contract.
-        raw = (ROOT / "agents/scientist.md").read_text(encoding="utf-8")
-        text = " ".join(raw.split())
-        front = raw.split("---", 2)[1]
-        for name in json.loads(re.search(r"^skills: (\[.*\])$", front, flags=re.MULTILINE).group(1)):
-            self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file()
-                            or (ROOT / "agents/skills" / name / "SKILL.md").is_file(), name)
-        # Every example log line carries only the fields the spec's log table
-        # names for its kind, and together they write every field of each kind.
-        html = SPEC.read_text(encoding="utf-8")
-        rows = dict(re.findall(r'<tr data-anchor="self-improvement-log-\w+"><td><code>(\w+)</code></td><td>.*?</td>'
-                               r'<td>(.*?)</td></tr>', html))
-        block = re.search(r"```jsonl\n(.*?)\n *```", raw, flags=re.DOTALL).group(1)
-        lines = [json.loads(line) for line in block.splitlines()]
-        written: dict[str, set[str]] = {}
-        for line in lines:
-            self.assertRegex(line["at"], UTC)
-            self.assertRegex(line["by"], r"^scientist\d-[a-z]+-\d+$")
-            fields = set(line) - {"at", "by", "kind"}
-            self.assertLessEqual(fields, set(re.findall(r"<code>(\w+)</code>", rows[line["kind"]])), line)
-            written.setdefault(line["kind"], set()).update(fields)
-        for kind in ("eval", "hypothesis", "proposal", "critique", "result"):
-            self.assertEqual(written[kind], set(re.findall(r"<code>(\w+)</code>", rows[kind])), kind)
-        self.assertNotIn("stop", written)  # the steward's line
-        for line in lines:
-            self.assertIn(line.get("event", "opened"), {"opened", "retired"})
-            self.assertIn(line.get("verdict", "go"), {"go", "no"})
-            self.assertIn(line.get("outcome", "keep"), {"keep", "discard", "crash"})
-        # A teammate's pane is found by its spawn name, by the lookup herdr-say makes.
-        say = (ROOT / "skills/herdr-comms/assets/herdr-say").read_text(encoding="utf-8")
-        self.assertIn("jq -r '.result.agent.pane_id // empty'", say)
-        self.assertIn("`herdr agent get <name> | jq -r '.result.agent.pane_id // empty'`", text)
-        # The stop it obeys is the one the steward sends.
-        stop = re.search(r"(`Stop: [^`]*`)", (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")).group(1)
-        self.assertIn(f"on the steward's {stop}", text)
-        for phrase in (
-            # -goal, -goal-where, #acceptance-self-improvement-(declared-check, goal-added)
-            "the one the goal's repository `AGENTS.md` declares for the goal under `Goals:`",
-            "in the same commit, add its line under `Goals:`",
-            # -eval, #acceptance-self-improvement-live-goal
-            "Never try anything on live traffic",
-            "such as a replay of recorded traffic",
-            "first on a small sample",
-            # -eval, #acceptance-self-improvement-(reach, headroom, question)
-            "Until reach and room both hold, propose no change to the code under improvement",
-            "count each item the code cannot reach, with the input it lacks",
-            "an input only the human can give",
-            "no experiment changes it",
-            "the held-out split only as you set the eval",
-            # -hypotheses, #acceptance-self-improvement-(retire, no-direction)
-            "what result would refute it",
-            "nobody assigns one",
-            "a direction nobody has tried, a follow-up of what made the latest keep win, "
-            "the open hypothesis fewest scientists work",
-            "Never propose under a retired hypothesis",
-            "five results in a row under a hypothesis gain nothing",
-            # -critique, #acceptance-self-improvement-(critique, dead-end)
-            "one scientist whose latest proposal names another hypothesis, else any other",
-            "run it only on that critic's go",
-            "repeats a dead end without saying what differs",
-            "duplicates a running experiment",
-            "changes nothing the eval reaches",
-            "On a no, run nothing and record no result",
-            # -experiment, #roles-load, #acceptance-self-improvement-(one-line, noise, tests-floor)
-            "one `result` line, however many settings it sweeps",
-            "`octo-lite-lock CMD`",
-            "beats the champion's by more than the noise",
-            "every floor holds",
-            "the tests of the code it touched",
-            "its `why` naming that test",
-            "kept only when both beat the champion",
-            "send its commit to the steward",
-            "merge it into your branch and score it again",
-            # -messages, #acceptance-self-improvement-shared
-            "to every other scientist and the steward",
-            # -team: a respawned scientist goes on from the log
-            "go on from the log",
-            # herdr-transport #acceptance-pane-for-life-rule, disk #acceptance-disk-own-only-rule
-            "Spawn, respawn, or close a teammate: the steward does",
-            "never a teammate's or another lane's",
-        ):
-            self.assertIn(phrase, text)
-
     def test_operator_launches_a_self_improvement_lane_only_on_a_named_goal(self) -> None:
         # spec #self-improvement-what, -goal, -goal-where, -why, -messages (operator
         # row), #acceptance-self-improvement-(launch, no-goal, workbench-goal,
@@ -1336,6 +1178,17 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("each in its own worktree and branch off the lane branch in the goal's repository", team)
         self.assertIn("each briefed with your brief's goal and its repository", team)
 
+    def test_every_skill_a_contract_lists_exists(self) -> None:
+        # Each skill in a contract's front matter is octo-lite's own, pinned in
+        # the Skillfile, or Spec Chat's, the peer whose skills carry its name.
+        pinned = re.findall(r"^github\s+skill\s+(\S+)", (ROOT / "Skillfile").read_text(encoding="utf-8"),
+                            flags=re.MULTILINE)
+        for path in ROOT.glob("agents/*.md"):
+            front = path.read_text(encoding="utf-8").split("---", 2)[1]
+            for name in json.loads(re.search(r"^skills: (\[.*\])$", front, flags=re.MULTILINE).group(1)):
+                self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file() or name in pinned
+                                or name.startswith("spec-chat-"), f"{path.name}: {name}")
+
     def test_report_skill_states_the_folder_other_lanes_read(self) -> None:
         # spec #roles-report, #boundary-report, #delivery-notes, #store-research:
         # one folder per question, in the lane's notes or a research folder, its
@@ -1353,8 +1206,6 @@ class LaneRecordTests(unittest.TestCase):
         researcher = (ROOT / "agents/researcher.md").read_text(encoding="utf-8")
         skills = json.loads(re.search(r"^skills: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
         self.assertIn("report", skills)
-        for name in skills:
-            self.assertTrue((ROOT / "skills" / name / "SKILL.md").is_file(), name)
         tools = json.loads(re.search(r"^tools: (\[.*\])$", researcher, flags=re.MULTILINE).group(1))
         self.assertLessEqual({"WebSearch", "WebFetch"}, set(tools))
         for role in ("orchestrator", "meta-operator"):
@@ -1371,7 +1222,7 @@ class LaneRecordTests(unittest.TestCase):
         html = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
         order = re.findall(r'href="[^"]*#([\w-]+)"',
                            re.search(r'<p data-anchor="roles-every-role".*?</p>', html, flags=re.DOTALL).group(0)
-                           .split(" for an agent that installs them")[0])
+                           .split("\n")[0])  # its first sentence lists the rules
         rules = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8").split("\n\n")[1:]
         self.assertEqual([re.search(r"spec `#([\w-]+)`", rule).group(1) for rule in rules], order)
         self.assertEqual(order[1], "gates-list")

@@ -7,14 +7,15 @@
 # list of them.
 #
 # A record counts when its live process carries HERDR_PANE_ID=PANE and the
-# caller's HERDR_SESSION (unset in both for the default session), foreground
-# or not: a spare Claude claimed into the pane is its live agent. A one-shot
+# caller's HERDR_SESSION (unset in both for the default session). A one-shot
 # Claude, a claude -p run or the SDK's, its entrypoint sdk-*, never counts: a
 # command of the pane's agent may start one, as a QA capture starts its judge,
-# and it carries the pane's id. Its procStart must be that process's start
-# time, field 22 of /proc/<pid>/stat, so a record an ended Claude left at a pid
-# since reused is never read. Of
-# those, the pane's session is the one whose transcript holds the latest reply,
+# and it carries the pane's id. Nor does a background session, its kind bg, as
+# --bg or /background starts: it runs in no terminal, though it carries the id
+# of the pane that started Claude's background service. Its procStart must be
+# that process's start time, field 22 of /proc/<pid>/stat, so a record an ended
+# Claude left at a pid since reused is never read. Of those, the pane's
+# session is the one whose transcript holds the latest reply,
 # an assistant record off any sidechain. Claude appends in order, so a
 # transcript's latest reply is its last one, read from its end: a transcript
 # grows to hundreds of MB, and the lookup's cost must not grow with it.
@@ -33,6 +34,10 @@ ours() {
 # start. The one such bound: herdr-close --park and herdr-spawn --reload, which
 # each end a pane's Claude, source this script for it.
 freed() { for _ in {1..60}; do herdr agent get "$1" >/dev/null 2>&1 || return 0; sleep 1; done; }
+# The latest record of type $2 in transcript $1, or nothing. The one such
+# reader: herdr-spawn --reload reads an ended session's role and goal by it,
+# herdr-say a resumed session's goal.
+latest() { grep -F "\"type\":\"$2\"" "$1" 2>/dev/null | tail -1 || :; }
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 (($# == 1)) || { echo "usage: herdr-claude-session PANE" >&2; exit 64; }
 
@@ -40,7 +45,7 @@ best=""; latest=""
 for file in "$HOME"/.claude/sessions/[0-9]*.json; do
   pid="${file##*/}"; pid="${pid%.json}"
   ours /proc/"$pid"/environ "HERDR_PANE_ID=$1" || continue
-  [[ "$(jq -r '.entrypoint // ""' "$file")" != sdk-* ]] || continue
+  jq -e '(.entrypoint // "" | startswith("sdk-") | not) and .kind != "bg"' "$file" >/dev/null || continue
   [[ "$(jq -r .procStart "$file")" == "$(cut -d' ' -f22 /proc/"$pid"/stat 2>/dev/null)" ]] || continue
   transcripts=("$HOME"/.claude/projects/*/"$(jq -r .sessionId "$file")".jsonl)
   transcript=""; at=""

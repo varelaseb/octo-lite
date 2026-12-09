@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -24,16 +25,19 @@ OFFLINE = f"{ROOT / 'tests' / 'offline-bin'}:{os.environ['PATH']}"
 LOOP = "Slow iteration loop"
 # On PYTHONPATH, a disk of the fullness FAKE_DISK holds (fixtures/disk).
 FAKE_DISK = ROOT / "tests" / "fixtures" / "disk"
-# Herdr, as herdr-say reaches it: each prompt's target and text, one JSON line.
+# Herdr, as herdr-say reaches it: each prompt's target and text, one JSON
+# line; its agent list is FAKE_AGENTS/<session>.json, by the session it reaches.
 FAKE_HERDR = """#!/usr/bin/env bash
 [[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
-echo '{"result":{}}'
+[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${HERDR_SESSION:-default}.json" 2>/dev/null || echo '{"result":{}}'
 """
 # du over a box: sizes in KiB, children first, as du prints them, after
-# FAKE_DU_SLEEP seconds; it logs its niceness and arguments.
+# FAKE_DU_SLEEP seconds, the lines of FAKE_DU_MORE first; it logs its
+# niceness and arguments.
 FAKE_DU = """#!/usr/bin/env bash
 echo "$(nice) $*" >>"$FAKE_DU_LOG"
 sleep "${FAKE_DU_SLEEP:-0}"
+cat "$FAKE_DU_MORE" 2>/dev/null
 printf '%s\\t%s\\n' 31457280 /home/admin/worktrees/lane-a 31457300 /home/admin/worktrees \\
   10485760 /home/admin/.cache/octo-lite 10485800 /home/admin/.cache \\
   41943200 /home/admin 41943300 /home 4 /srv/small 94371840 /
@@ -70,7 +74,8 @@ class HookCase(unittest.TestCase):
         self.env = {**os.environ, "XDG_STATE_HOME": str(self.state), "HOME": str(self.tmp),
                     "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_DISK": str(self.disk),
                     "PYTHONPATH": os.pathsep.join(filter(None, (str(FAKE_DISK), os.environ.get("PYTHONPATH")))),
-                    "FAKE_SENT": str(self.sent), "FAKE_DU_LOG": str(self.du)}
+                    "FAKE_SENT": str(self.sent), "FAKE_DU_LOG": str(self.du),
+                    "FAKE_DU_MORE": str(self.tmp / "du-more"), "FAKE_AGENTS": str(self.tmp / "agents")}
         # A Herdr session of its own: the hook scans the box's processes by
         # session, so in the default one a concurrent run's wait would hold
         # this run's report.
@@ -83,14 +88,24 @@ class HookCase(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "seed"], check=True)
         self.calls = 0
+        self.script = HOOK
 
     def hook(self, payload: dict | str) -> subprocess.CompletedProcess:
         text = payload if isinstance(payload, str) else json.dumps(payload)
-        return subprocess.run([str(HOOK)], input=text, capture_output=True, text=True, env=self.env)
+        return subprocess.run([str(self.script)], input=text, capture_output=True, text=True, env=self.env)
+
+    def session(self, session: str, name: str, source: str = "user", **record) -> None:
+        """Claude's own record of a session: herdr-spawn's --name is a user name."""
+        records = self.tmp / ".claude/sessions"
+        records.mkdir(parents=True, exist_ok=True)
+        (records / f"{100 + len(list(records.iterdir()))}.json").write_text(json.dumps(
+            {"sessionId": session, "kind": "interactive", "name": name, "nameSource": source, **record}))
 
     def operator(self, session: str | None = None, pane: str = "w9:p1") -> Path:
         """The operator of Herdr session session, else the caller's: its file."""
-        state = self.state / "octo-lite/sessions" / (session or self.env["HERDR_SESSION"])
+        env = self.env if session is None else {**self.env, "HERDR_SESSION": session}
+        state = Path(subprocess.run([ROOT / "scripts/octo-lite-state"], capture_output=True, text=True,
+                                    check=True, env=env).stdout.strip())
         state.mkdir(parents=True, exist_ok=True)
         (state / "operator.toml").write_text(f'pane = "{pane}"\n')
         return state / "operator.toml"
@@ -185,7 +200,8 @@ class CommandTimeTests(HookCase):
             path.write_text("{}")
             os.utime(path, (time.time() - days * 86400,) * 2)
         self.told(self.claude("ls", 10, session="fresh"))
-        self.assertEqual({"fresh.json", "recent.json"}, {p.name for p in store.iterdir()})
+        # A disk mark is kept by its own rule (DiskWarningTests).
+        self.assertEqual({"fresh.json", "recent.json"}, {p.name for p in store.iterdir() if p.suffix != ".told"})
 
 
 class BoxLockTests(HookCase):
@@ -351,7 +367,8 @@ class DiskWarningTests(HookCase):
         self.assertEqual([], self.messages(1, within=1))
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(86))
         self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.messages(1))
-        self.assertRegex(self.du.read_text(), r"^[1-9]\d* -x\S* .*/$", "a niced du of the root filesystem")
+        for du in self.du.read_text().splitlines():
+            self.assertRegex(du, r"^[1-9]\d* -x\S* .*/$", "a niced du of the root filesystem")
 
     def test_operator_is_told_no_more_while_the_disk_stays_under_90(self) -> None:
         # acceptance-disk-warn-once.
@@ -387,14 +404,16 @@ class DiskWarningTests(HookCase):
         self.assertEqual([self.warning(91, "8.6 GiB"), self.warning(86, "13.3 GiB")],
                          [text for _, text in self.messages(2)])
 
-    def test_the_check_starts_no_process_until_a_level_is_newly_reached(self) -> None:
-        # warning-check: the read is cheap. Under 85%, rearming included, and
-        # past a level already told, the hook starts no process: one would cost
-        # every command of every agent.
+    def test_the_check_starts_no_process_until_a_level_or_10_gib_is_newly_reached(self) -> None:
+        # warning-check, warning-scratch: the read is cheap. Under 85%,
+        # rearming included, past a level already told, and with no multiple
+        # of 10 GiB of used space newly reached, the hook starts no process:
+        # one would cost every command of every agent. The fixture disk holds
+        # 0.95 GiB a percent: 82.7, 77.9, 75.1, 47.5, 52.3 GiB used.
         spawns = self.tmp / "spawns.log"
         self.run_at(86)
         self.messages(1)
-        for full in (87, 50, 82, 79):
+        for full in (87, 82, 79, 50, 55):
             self.run_at(full, FAKE_SPAWNS=str(spawns))
         self.assertFalse(spawns.exists(), spawns.read_text() if spawns.exists() else "")
         self.run_at(86)
@@ -430,6 +449,13 @@ class DiskWarningTests(HookCase):
         self.run_at(86, HERDR_SESSION="s2")
         self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.messages(2)))
 
+    def test_the_default_sessions_operator_is_where_octo_lite_state_puts_it(self) -> None:
+        # warning-levels: Herdr's default session exports no HERDR_SESSION.
+        del self.env["HERDR_SESSION"]
+        self.operator(pane="w2:p3")
+        self.run_at(86)
+        self.assertEqual(["w2:p3"], [pane for pane, _ in self.messages(1)])
+
     def test_with_no_operator_the_agent_is_told_beside_its_result(self) -> None:
         # acceptance-disk-warn-no-operator, warning-no-operator.
         self.operator_file.unlink()
@@ -454,6 +480,135 @@ class DiskWarningTests(HookCase):
         self.disk.write_text("not a number")
         self.assertEqual("octo-lite: this command took 1.2s.", self.told(self.claude("ls", 1234)))
 
+    def holds(self, folder: Path, gib: float) -> None:
+        """du sizes folder at gib GiB."""
+        with (self.tmp / "du-more").open("a") as du:
+            du.write(f"{round(gib * 2**20)}\t{folder}\n")
+
+    def agent(self, name: str, pane: str, gib: float, below: str = "", session: str | None = None) -> Path:
+        """A live agent of Herdr session session, else the caller's, listed by
+        Herdr as name in pane: its scratch folder in ~/.ol, as herdr-spawn
+        gives one, with a file in it, holding gib GiB, and a process of the
+        pane with that folder, or folder below in it, for TMPDIR."""
+        session = session or self.env["HERDR_SESSION"]
+        folder = self.tmp / ".ol" / uuid.uuid4().hex[:12]
+        (folder / below).mkdir(parents=True, exist_ok=True)
+        (folder / "run.log").write_text("kept")
+        self.holds(folder, gib)
+        listed = self.tmp / "agents" / f"{session}.json"
+        listed.parent.mkdir(exist_ok=True)
+        agents = json.loads(listed.read_text())["result"]["agents"] if listed.exists() else []
+        agents.append({"name": name, "pane_id": pane, "workspace_id": pane.partition(":")[0]})
+        listed.write_text(json.dumps({"result": {"agents": agents}}))
+        proc = subprocess.Popen(["sleep", "300"], env={**self.env, "TMPDIR": str(folder / below),
+                                                       "HERDR_PANE_ID": pane, "HERDR_SESSION": session})
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return folder
+
+    def lane(self, issue: str, owner: str) -> None:
+        """A lane of the caller's Herdr session, its record naming its owner's pane."""
+        lanes = self.operator_file.parent / "lanes"
+        lanes.mkdir(exist_ok=True)
+        (lanes / f"{issue.lower()}-lane.toml").write_text(
+            f'owner = "{owner}"\nrepository = "varelaseb/octo-lite"\nissue = "{issue}"\ngoal = "Lane"\n'
+            'started_at = "2026-12-09T00:00:00Z"\nwaiting_on = ""\n')
+
+    def scratch(self, named: str, gib: str, full: int = 71, free: str = "27.6 GiB") -> str:
+        return (f"octo-lite disk warning: {named} holds {gib} in its scratch folder; the box's disk is {full}% full,"
+                f" {free} free. That folder is for temporary files that can be made again: have the agent"
+                " remove what its runs no longer need, or stop the run that fills it.")
+
+    def filled_by_10_gib(self, told: int) -> list:
+        """The messages, told of them, lane agents' commands send as they fill
+        the disk from 57 GiB to 67.45 GiB used, past a multiple of 10 GiB,
+        under 85%: the first check, at 57 GiB, sizes too, and its messages are
+        dropped first."""
+        self.run_at(60)
+        self.messages(told)
+        self.sent.unlink(missing_ok=True)
+        self.run_at(62)
+        self.run_at(71)
+        return self.messages(told + 1, within=2)
+
+    def test_each_new_10_gib_of_used_space_starts_one_sizing(self) -> None:
+        # warning-scratch: hovering at a multiple sizes once; a multiple is new
+        # again only once the used space is 10 GiB below it. Each sizing is one
+        # detached sender, as the hook starts it, under 85% sizing alone.
+        spawns, sizings = self.tmp / "spawns.log", []
+        for full in (60, 62, 59, 64, 58, 71, 64, 50, 64):  # 57, 58.9, 56.1, 60.8, 55.1, 67.5, 60.8, 47.5, 60.8 GiB
+            self.run_at(full, FAKE_SPAWNS=str(spawns))
+            sizings.append(spawns.read_text().count("--disk-warning  the box's disk is"))
+        self.assertEqual([1, 1, 1, 2, 2, 2, 2, 2, 3], sizings)
+
+    def test_owner_is_told_of_a_workers_scratch_folder_over_10_gib(self) -> None:
+        # acceptance-disk-warn-scratch-owner, warning-scratch-owner: told to the
+        # lane owner, not the operator; the folder keeps every file.
+        self.lane("ANN-1", owner="wL1:p1")
+        folder = self.agent("implementer-ann-1", "wL1:p3", 12, below="tmp.x1")
+        self.assertEqual([["wL1:p1", self.scratch("implementer-ann-1 (pane wL1:p3, lane ANN-1)", "12.0 GiB")]],
+                         self.filled_by_10_gib(1))
+        self.assertEqual("kept", (folder / "run.log").read_text())
+
+    def test_no_one_is_told_of_scratch_folders_under_10_gib(self) -> None:
+        # acceptance-disk-warn-scratch-small.
+        self.lane("ANN-1", owner="wL1:p1")
+        self.agent("ann1-lane", "wL1:p1", 9.9)
+        self.agent("implementer-ann-1", "wL1:p3", 9)
+        self.run_at(60)
+        self.run_at(71)
+        self.assertEqual([], self.messages(1, within=2))
+
+    def test_operator_is_told_of_a_lane_owners_or_lone_agents_scratch_folder(self) -> None:
+        # acceptance-disk-warn-scratch-lane-owner, warning-scratch-agent: a
+        # lane owner's owner, and that of an agent in no lane's space, is the
+        # operator.
+        self.lane("ANN-1", owner="wL1:p1")
+        self.agent("ann1-lane", "wL1:p1", 11)
+        self.agent("scientist-ann-9", "wS5:p2", 13)
+        self.assertEqual([["w9:p1", self.scratch("scientist-ann-9 (pane wS5:p2)", "13.0 GiB")],
+                          ["w9:p1", self.scratch("ann1-lane (pane wL1:p1, lane ANN-1)", "11.0 GiB")]],
+                         self.filled_by_10_gib(2))
+
+    def test_operator_warning_names_the_biggest_agent_scratch_folder(self) -> None:
+        # acceptance-disk-warn-scratch-named, warning-levels: a folder no live
+        # process has has no agent, and no one is told of it.
+        self.lane("ANN-1", owner="wL1:p1")
+        self.agent("implementer-ann-1", "wL1:p3", 5, below="pytest-of-admin/pytest-3")
+        self.agent("ann1-lane", "wL1:p1", 3)
+        self.holds(self.tmp / ".ol" / "0123456789ab", 20)
+        self.run_at(84)
+        self.assertEqual([], self.messages(1, within=1.5))
+        self.run_at(86)
+        (pane, text), *more = self.messages(2, within=2)
+        self.assertEqual(("w9:p1", []), (pane, more))
+        self.assertTrue(text.startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."), text)
+        self.assertIn(" Biggest agent scratch folder: implementer-ann-1 (pane wL1:p3, lane ANN-1) 5.0 GiB."
+                      f" {self.TAIL}", text)
+
+    def test_a_failed_agent_lookup_costs_only_that_agents_name(self) -> None:
+        # warning-inform, warning-scratch-owner: the biggest folder's agent is
+        # in a session whose Herdr prints nothing, as with no server running,
+        # and it has no operator: that agent goes unnamed and its folder is
+        # told to no one, while the operator's warning and the other owner's
+        # message still go.
+        lost = f"test-{uuid.uuid4().hex}"
+        self.lane("ANN-1", owner="wL1:p1")
+        self.agent("implementer-ann-1", "wL1:p3", 12)
+        self.agent("scientist-ann-9", "wS5:p2", 13, session=lost)
+        (self.tmp / "agents" / f"{lost}.json").write_text("")
+        self.run_at(60)
+        self.assertEqual([["wL1:p1", self.scratch("implementer-ann-1 (pane wL1:p3, lane ANN-1)", "12.0 GiB",
+                                                  60, "38.0 GiB")]], self.messages(2, within=2))
+        self.sent.unlink()
+        self.run_at(84)
+        self.run_at(86)
+        told = [text for pane, text in self.messages(4, within=2) if pane == "w9:p1"]
+        self.assertEqual(1, len(told), told)
+        self.assertTrue(told[0].startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."),
+                        told[0])
+        self.assertIn(f" Biggest agent scratch folder: the agent (pane wS5:p2) 13.0 GiB. {self.TAIL}", told[0])
+
 
 class StallReportTests(HookCase):
     """spec/domains/herdr-transport.spec.html#transport-stall-report, criteria
@@ -472,13 +627,6 @@ class StallReportTests(HookCase):
         self.operator()
         self.env["HERDR_PANE_ID"] = self.PANE
         self.session("s-owner", self.NAME)
-
-    def session(self, session: str, name: str, source: str = "user") -> None:
-        """Claude's own record of a session: herdr-spawn's --name is a user name."""
-        records = self.tmp / ".claude/sessions"
-        records.mkdir(parents=True, exist_ok=True)
-        (records / f"{100 + len(list(records.iterdir()))}.json").write_text(json.dumps(
-            {"sessionId": session, "kind": "interactive", "name": name, "nameSource": source}))
 
     def stop(self, session: str = "s-owner", **env: str | None) -> None:
         """The agent's turn ends on a dropped connection; the hook tells it nothing."""
@@ -527,6 +675,93 @@ class StallReportTests(HookCase):
         self.stop(HERDR_SESSION="s3")
         self.stop()
         self.assertEqual([["w9:p1", self.TOLD]], self.messages(2, within=1.5))
+
+
+class ChangeNoticeTests(HookCase):
+    """spec/domains/octo-lite.spec.html#roles-contract-notice, criteria
+    #acceptance-contract-notice-once and #acceptance-contract-notice-owner:
+    the fixture is an octo-lite clone the hook runs from, the box's onboarding
+    file keeping two operating models, and Claude's record of each session,
+    started a minute ago; each file last changed an hour ago, until a test
+    changes it as a pull would."""
+
+    OPERATOR, OWNER = "w9:p1", "w9:p5"
+    TOOK = "octo-lite: this command took 1.2s."
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.clone = self.tmp / "octo-lite"
+        (self.clone / "scripts").mkdir(parents=True)
+        self.script = self.clone / "scripts" / HOOK.name
+        shutil.copy2(HOOK, self.script)
+        self.contract, self.part = self.clone / "agents/meta-operator.md", self.clone / "agents/parts/every-role.md"
+        self.models = [self.tmp / "aa/AGENTS.md", self.tmp / "bb/AGENTS.md"]
+        hour_ago = time.time() - 3600
+        for path in (self.contract, self.part, self.clone / "agents/orchestrator.md", *self.models):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("v1\n")
+            os.utime(path, (hour_ago, hour_ago))
+        self.operator(pane=self.OPERATOR)
+        (self.state / "octo-lite/onboarding.toml").write_text(
+            f'status = "done"\noperating_model = "{self.models[0]}"\n\n[operating_models]\n'
+            f'"owner/aa" = "{self.models[0]}"\n"owner/bb" = "{self.models[1]}"\n')
+        started = round((time.time() - 60) * 1000)
+        self.session("s-op", "ops-1", startedAt=started)
+        self.session("s-owner", "ann1-owner", startedAt=started)
+
+    def change(self, path: Path) -> None:
+        time.sleep(0.05)  # past the file clock's tick of the last command's record
+        path.write_text(path.read_text() + "v2\n")
+
+    def run_in(self, pane: str, session: str) -> str:
+        self.env["HERDR_PANE_ID"] = pane
+        return self.told(self.claude("git pull", 1234, session=session))
+
+    def notice(self, *named: str) -> str:
+        return (f"{self.TOOK} octo-lite change notice: since your session started,"
+                f" the box took a change to {', '.join(named)}.")
+
+    def test_operator_is_told_a_change_once(self) -> None:
+        # acceptance-contract-notice-once; it writes nothing into the clone.
+        self.change(self.contract)
+        clone = sorted(self.clone.rglob("*"))
+        self.assertEqual(self.notice(f"the meta-operator contract ({self.contract})"),
+                         self.run_in(self.OPERATOR, "s-op"))
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+        self.assertEqual(clone, sorted(self.clone.rglob("*")))
+
+    def test_each_later_change_is_named_at_the_next_command(self) -> None:
+        # roles-contract-notice: each file it or owners load, each operating
+        # model the box keeps, one gone as a torn-down worktree's is, skipped.
+        self.models[0].unlink()
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+        self.change(self.part)
+        self.change(self.models[1])
+        self.assertEqual(self.notice(f"the every-role part ({self.part})", f"the operating model ({self.models[1]})"),
+                         self.run_in(self.OPERATOR, "s-op"))
+        self.change(self.part)
+        self.assertEqual(self.notice(f"the every-role part ({self.part})"), self.run_in(self.OPERATOR, "s-op"))
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_lane_owner_is_told_nothing(self) -> None:
+        # acceptance-contract-notice-owner, the last pane one the operator's
+        # file names in part; the check starts no process, as it runs after
+        # every command of every agent. A first command, before the change,
+        # finds the fresh store's disk at a new 10 GiB and starts its sizing
+        # (disk.spec.html#warning-scratch).
+        self.run_in(self.OWNER, "s-owner")
+        self.change(self.clone / "agents/orchestrator.md")
+        spawns = self.tmp / "spawns.log"
+        self.env["FAKE_SPAWNS"] = str(spawns)
+        for pane in (self.OWNER, "w9:p"):
+            self.assertEqual(self.TOOK, self.run_in(pane, "s-owner"))
+        self.assertFalse(spawns.exists(), spawns.read_text() if spawns.exists() else "")
+
+    def test_a_failed_notice_adds_nothing(self) -> None:
+        # time-row-contract-notice, acceptance-hooks-inform-rule.
+        self.change(self.contract)
+        (self.state / "octo-lite/onboarding.toml").write_text("not [toml")
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
 
 
 class HooksInformRuleTests(HookCase):
