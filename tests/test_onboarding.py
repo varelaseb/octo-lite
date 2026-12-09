@@ -8,10 +8,12 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
 
+from tests.test_box_lock import DOCTOR
 from tests.test_herdr import FAKE_HERDR, PART, fake_herdr_env
 from tests.test_install_keys import give_keys, install_command, main_installer
 
@@ -71,21 +73,24 @@ class OnboardingTest(unittest.TestCase):
 
     def test_after_pull_runs_the_main_checkout_with_the_last_roots_and_project(self):
         # spec/domains/install.spec.html#install-after-pull, #install-setup-check,
-        # #install-operating-model
+        # #install-doctor, #install-operating-model
         checkout = self.prefix.parent / "project"
         checkout.mkdir()
         (checkout / "AGENTS.md").write_text("# project\n")
         main = main_installer(INSTALLER)
-        roots = ["--prefix", str(self.prefix.resolve()), "--state-home", str(self.onboarding.parents[1].resolve())]
+        state_home = str(self.onboarding.parents[1].resolve())
+        roots = ["--prefix", str(self.prefix.resolve()), "--state-home", state_home]
         project = ["--project", str(checkout.resolve())]
+        doctor = [str(Path(main).with_name("octo-lite-lock")), "--queue", state_home]
         state = self.install("--onboard", *project)
         self.assertEqual(state["after_pull"], [main, "--after-pull", *roots, *project])
         self.assertEqual(state["check"], [main, "--check", *roots, *project])
+        self.assertEqual(state["doctor"], doctor)
         self.assertEqual(state["set_operating_model"], [main, *roots, "--operating-model"])
         # every run rewrites them
         state = self.install()
-        self.assertEqual((state["after_pull"], state["check"], state["status"]),
-                         ([main, "--after-pull", *roots], [main, "--check", *roots], "done"))
+        self.assertEqual((state["after_pull"], state["check"], state["doctor"], state["status"]),
+                         ([main, "--after-pull", *roots], [main, "--check", *roots], doctor, "done"))
 
     def test_check_writes_no_state(self):
         self.install()
@@ -467,6 +472,7 @@ class AfterPullTest(unittest.TestCase):
         shutil.copy2(ROOT / "scripts/x-search", self.upstream / "scripts/x-search")  # the X token's check
         shutil.copy2(ROOT / "scripts/octo-lite-state", self.upstream / "scripts/octo-lite-state")  # a repository's key
         shutil.copy2(ROOT / "scripts/octo-lite-aside-route", self.upstream / "scripts/octo-lite-aside-route")  # the route it links
+        shutil.copy2(ROOT / "scripts/octo-lite-lock", self.upstream / "scripts/octo-lite-lock")  # its doctor read
         self.git(self.upstream, "init", "-q")
         self.commit("installer")
         self.clone = base / "clone"
@@ -527,6 +533,35 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         wake = tomllib.loads((home / ".local/state/spec-chat/hosting/default/providers/wake.toml").read_text())
         self.assertEqual(wake["check"][0], str(home / ".local/bin/herdr-wake"))
+
+    def test_published_doctor_read_names_a_job_in_a_home_whose_path_holds_a_quote_and_a_backslash(self):
+        # spec/domains/install.spec.html#acceptance-doctor-published: the host
+        # runs it as the doctor does, in the clone, with no shell, its own
+        # HOME and no XDG_STATE_HOME naming that home
+        home = self.prefix.parent / 'ho"me\\x'
+        give_keys(home)
+        self.run_ok([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(home)])
+        argv = tomllib.loads((home / ".local/state/octo-lite/onboarding.toml").read_text())["doctor"]
+        mark = home / "job"
+        command = ["sh", "-c", 'touch "$0.ran"; until [ -e "$0.end" ]; do sleep 0.02; done', str(mark)]
+        env = {k: v for k, v in self.env.items() if k != "BOX_HEAVY_CORES"}  # never inside the suite's own job
+        job = subprocess.Popen([str(self.clone / "scripts/octo-lite-lock"), *command], cwd=home,
+                               env={**env, "XDG_STATE_HOME": str(home / ".local/state")},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(job.wait, 30)
+        self.addCleanup(Path(f"{mark}.end").touch)
+        deadline = time.monotonic() + 30
+        while not Path(f"{mark}.ran").exists():
+            self.assertLess(time.monotonic(), deadline, "the heavy job never ran")
+            time.sleep(0.02)
+        r = subprocess.run(argv, cwd=self.clone, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        lines = r.stdout.splitlines()
+        for line in lines:
+            parts = DOCTOR.fullmatch(line)
+            self.assertTrue(parts and (parts[1] == "ok" or parts[5]), f"not a doctor line: {line}")
+        named = f"ok box lock job running: {shlex.join(command)} in {os.path.realpath(home)}, on "
+        self.assertEqual([line for line in lines if line.startswith(named)], [lines[1]], lines)
 
     def test_a_project_checkout_gone_or_without_agents_md_is_one_problem_and_the_check_goes_on(self):
         # spec/domains/install.spec.html#acceptance-check-lines

@@ -179,12 +179,15 @@ included, so a later run prunes a link into one once it is removed, such as a
 lane worktree. `check` is the
 argument list a host runs, with no shell, to learn octo-lite's setup problems:
 `install-octo-lite --check` with the same checkout, roots, and project.
+`doctor` is the argument list a host runs, with no shell, to read how the
+[box lock's queue](spec/domains/box-lock.spec.html#lock-queue) stands:
+`octo-lite-lock --queue` with the same checkout and state home.
 `set_operating_model` is the argument list a host runs, with no shell and a
 file's path appended, to record that file as the operating model of the
 repository whose clone holds it, in the `operating_models` table beside
 `operating_model`, the box's default
 ([operating model](spec/domains/install.spec.html#install-operating-model)).
-Each run that rewrites `after_pull` rewrites both beside it; `--check` and
+Each run that rewrites `after_pull` rewrites each beside it; `--check` and
 `--undo` leave the onboarding file as it is.
 
 `--onboard` asks for each key an octo-lite feature needs, today the X
@@ -282,7 +285,8 @@ itself, so a server or browser the job leaves running holds none. A heavy job
 inside a heavy job runs at once on the outer job's CPUs. `--cap RESOURCE=N`
 also caps how many jobs naming that resource run at once, and `--merge` lines a
 job a merge waits on up ahead of every other waiting job. A ticket's own tests,
-a server, or a watcher never take it.
+a server, or a watcher never take it. `octo-lite-lock --queue` writes how its
+[queue](spec/domains/box-lock.spec.html#lock-queue) stands, as doctor lines.
 
 With Herdr on the box, every install registers `herdr-wake` as Spec Chat's
 `wake` provider by writing
