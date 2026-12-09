@@ -919,6 +919,35 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.claude_args(),
                          ["--name", "implementer-ann-1", "--agent", "implementer", "--resume", "s-1", "--system-prompt-snapshot", "off"])
 
+    def exported_in(self, pane):
+        # The operating model pane's shell holds once it has run, as typed,
+        # each command the spawn ran there before the agent's start; none, "".
+        calls = self.calls().splitlines()
+        start = next(i for i, c in enumerate(calls) if c.startswith("agent start "))
+        ran = [m[1] for c in calls[:start] if (m := re.fullmatch(rf"pane run {re.escape(pane)} (.*)", c))]
+        env = {k: v for k, v in os.environ.items() if k != "OCTO_LITE_OPERATING_MODEL"}
+        return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + 'printf %s "${OCTO_LITE_OPERATING_MODEL-}"'],
+                              capture_output=True, text=True, env=env, check=True).stdout
+
+    def test_a_resume_in_its_pane_exports_the_model_it_hands_into_the_panes_shell(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model: an
+        # agent started in an existing pane carries the model it was handed in
+        # its env, as one in a new tab does, so the box's model check sees it;
+        # handed none, the spawn runs nothing in the pane.
+        self.dialog.write_text("none\n")
+        lane = Path(self.tmp.name) / "a lane"
+        lane.mkdir()
+        model = self.model_in(lane, "# Model\n")
+        for given in ([], ["--operating-model", str(model)]):
+            with self.subTest(given=given):
+                self.log.unlink(missing_ok=True)
+                r = subprocess.run([str(SPAWN), "--pane", "w3:p7", "--name", "a1", "--role", "r", "--resume", "s-1",
+                                    *given, "--", "claude"], capture_output=True, text=True, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.exported_in("w3:p7"), str(model) if given else "")
+                if not given:
+                    self.assertNotIn("pane run", self.calls())
+
     def test_a_resume_naming_no_role_starts_claude_with_no_agent(self):
         # transport-resume, acceptance-park-no-role: a parked line naming no
         # role resumes with none, in its pane or a new tab.
@@ -1510,6 +1539,13 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn("herdr-spawn: agent start failed", shown)
         self.assertNotIn("closing tab", shown, "a reload closes no tab")
         self.assertNotIn(f"delivered {pane} contract changed: read your brief", calls)
+
+    def test_reload_exports_the_model_it_hands_into_the_panes_shell(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model,
+        # transport-reload: the fresh Claude carries the model in its env too.
+        model = self.model_in(self.cwd, "# Model\n")
+        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model))
+        self.assertEqual(self.exported_in(pane), str(model))
 
     def test_reload_refuses_a_pane_with_no_claude_session_ending_nothing(self):
         # spec/domains/herdr-transport.spec.html#transport-reload: a Codex or
