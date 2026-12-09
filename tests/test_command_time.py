@@ -485,22 +485,23 @@ class DiskWarningTests(HookCase):
         with (self.tmp / "du-more").open("a") as du:
             du.write(f"{round(gib * 2**20)}\t{folder}\n")
 
-    def agent(self, name: str, pane: str, gib: float, below: str = "") -> Path:
-        """A live agent of the caller's Herdr session, listed by Herdr as name
-        in pane: its scratch folder in ~/.ol, as herdr-spawn gives one, with a
-        file in it, holding gib GiB, and a process of the pane with that
-        folder, or folder below in it, for TMPDIR."""
+    def agent(self, name: str, pane: str, gib: float, below: str = "", session: str | None = None) -> Path:
+        """A live agent of Herdr session session, else the caller's, listed by
+        Herdr as name in pane: its scratch folder in ~/.ol, as herdr-spawn
+        gives one, with a file in it, holding gib GiB, and a process of the
+        pane with that folder, or folder below in it, for TMPDIR."""
+        session = session or self.env["HERDR_SESSION"]
         folder = self.tmp / ".ol" / uuid.uuid4().hex[:12]
         (folder / below).mkdir(parents=True, exist_ok=True)
         (folder / "run.log").write_text("kept")
         self.holds(folder, gib)
-        listed = self.tmp / "agents" / f"{self.env['HERDR_SESSION']}.json"
+        listed = self.tmp / "agents" / f"{session}.json"
         listed.parent.mkdir(exist_ok=True)
         agents = json.loads(listed.read_text())["result"]["agents"] if listed.exists() else []
         agents.append({"name": name, "pane_id": pane, "workspace_id": pane.partition(":")[0]})
         listed.write_text(json.dumps({"result": {"agents": agents}}))
         proc = subprocess.Popen(["sleep", "300"], env={**self.env, "TMPDIR": str(folder / below),
-                                                       "HERDR_PANE_ID": pane})
+                                                       "HERDR_PANE_ID": pane, "HERDR_SESSION": session})
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         return folder
@@ -513,9 +514,9 @@ class DiskWarningTests(HookCase):
             f'owner = "{owner}"\nrepository = "varelaseb/octo-lite"\nissue = "{issue}"\ngoal = "Lane"\n'
             'started_at = "2026-12-09T00:00:00Z"\nwaiting_on = ""\n')
 
-    def scratch(self, named: str, gib: str) -> str:
-        return (f"octo-lite disk warning: {named} holds {gib} in its scratch folder; the box's disk is 71% full,"
-                " 27.6 GiB free. That folder is for temporary files that can be made again: have the agent"
+    def scratch(self, named: str, gib: str, full: int = 71, free: str = "27.6 GiB") -> str:
+        return (f"octo-lite disk warning: {named} holds {gib} in its scratch folder; the box's disk is {full}% full,"
+                f" {free} free. That folder is for temporary files that can be made again: have the agent"
                 " remove what its runs no longer need, or stop the run that fills it.")
 
     def filled_by_10_gib(self, told: int) -> list:
@@ -584,6 +585,29 @@ class DiskWarningTests(HookCase):
         self.assertTrue(text.startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."), text)
         self.assertIn(" Biggest agent scratch folder: implementer-ann-1 (pane wL1:p3, lane ANN-1) 5.0 GiB."
                       f" {self.TAIL}", text)
+
+    def test_a_failed_agent_lookup_costs_only_that_agents_name(self) -> None:
+        # warning-inform, warning-scratch-owner: the biggest folder's agent is
+        # in a session whose Herdr prints nothing, as with no server running,
+        # and it has no operator: that agent goes unnamed and its folder is
+        # told to no one, while the operator's warning and the other owner's
+        # message still go.
+        lost = f"test-{uuid.uuid4().hex}"
+        self.lane("ANN-1", owner="wL1:p1")
+        self.agent("implementer-ann-1", "wL1:p3", 12)
+        self.agent("scientist-ann-9", "wS5:p2", 13, session=lost)
+        (self.tmp / "agents" / f"{lost}.json").write_text("")
+        self.run_at(60)
+        self.assertEqual([["wL1:p1", self.scratch("implementer-ann-1 (pane wL1:p3, lane ANN-1)", "12.0 GiB",
+                                                  60, "38.0 GiB")]], self.messages(2, within=2))
+        self.sent.unlink()
+        self.run_at(84)
+        self.run_at(86)
+        told = [text for pane, text in self.messages(4, within=2) if pane == "w9:p1"]
+        self.assertEqual(1, len(told), told)
+        self.assertTrue(told[0].startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."),
+                        told[0])
+        self.assertIn(f" Biggest agent scratch folder: the agent (pane wS5:p2) 13.0 GiB. {self.TAIL}", told[0])
 
 
 class StallReportTests(HookCase):
@@ -722,7 +746,10 @@ class ChangeNoticeTests(HookCase):
     def test_lane_owner_is_told_nothing(self) -> None:
         # acceptance-contract-notice-owner, the last pane one the operator's
         # file names in part; the check starts no process, as it runs after
-        # every command of every agent.
+        # every command of every agent. A first command, before the change,
+        # finds the fresh store's disk at a new 10 GiB and starts its sizing
+        # (disk.spec.html#warning-scratch).
+        self.run_in(self.OWNER, "s-owner")
         self.change(self.clone / "agents/orchestrator.md")
         spawns = self.tmp / "spawns.log"
         self.env["FAKE_SPAWNS"] = str(spawns)
