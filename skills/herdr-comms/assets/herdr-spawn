@@ -167,13 +167,14 @@ fi
 # onboarding file's lock, and those after the first find nothing to do. A
 # failing step is printed and the spawn goes on. No onboarding file, no step.
 # The same file keeps each repository's operating model and the box's default
-# (herdr-transport.spec.html#roles-operating-model): a given one that differs
-# from the one of --cwd's repository is kept as that repository's through the
-# file's one writer, the set_operating_model step the install published
-# (install.spec.html#install-operating-model), run once the lock is let go,
-# since it takes the lock itself.
+# (herdr-transport.spec.html#roles-operating-model): a given one from a clone
+# of --cwd's repository that differs from its entry is kept as its entry
+# through the file's one writer, the set_operating_model step the install
+# published (install.spec.html#install-operating-model), run once the lock is
+# let go, since it takes the lock itself.
 onboarding="${XDG_STATE_HOME:-$HOME/.local/state}/octo-lite/onboarding.toml"
-repo="$("$here/../../../scripts/octo-lite-state" --repo "$cwd")" entry="" default=""
+octo_state="$here/../../../scripts/octo-lite-state"
+repo="$("$octo_state" --repo "$cwd")" entry="" default=""
 if [[ -f "$onboarding" ]]; then
   exec 9<"$onboarding"
   flock 9
@@ -193,15 +194,20 @@ print(d.get("operating_models", {}).get(sys.argv[2], ""), d.get("operating_model
       *d.get("set_operating_model", []), sep="\n")' "$onboarding" "$repo")
   entry="${record[0]:-}" default="${record[1]:-}" setter=("${record[@]:2}")
   exec 9<&-
-  if [[ -n "$model" && -n "$repo" && "$model" != "$entry" ]] && ((${#setter[@]})); then
-    err="$("${setter[@]}" "$model" --project "$cwd" 2>&1 >/dev/null </dev/null)" ||
+  if [[ -n "$model" && -n "$repo" && "$model" != "$entry" ]] && ((${#setter[@]})) &&
+    [[ "$("$octo_state" --repo "$(dirname "$model")")" == "$repo" ]]; then
+    err="$("${setter[@]}" "$model" 2>&1 >/dev/null </dev/null)" ||
       printf '%s\nherdr-spawn: operating model not kept as %s'"'"'s; spawning anyway\n' "$err" "$repo" >&2
   fi
 fi
-# The model handed is the first there of: the given one, the repository's,
-# the inherited one, the box's default. One whose file is gone, such as a
-# torn-down worktree's, counts as none and is named.
-for m in "$model" "$entry" "${OCTO_LITE_OPERATING_MODEL:-}" "$default"; do
+# The model handed is the first there of: the given one, the inherited one when
+# the tab it came from handed it in this repository, or likewise in none, the
+# repository's, the box's default. One whose file is gone, such as a torn-down
+# worktree's, counts as none and is named.
+inherited=""
+[[ ! -v OCTO_LITE_OPERATING_MODEL_REPO || "$OCTO_LITE_OPERATING_MODEL_REPO" != "$repo" ]] ||
+  inherited="${OCTO_LITE_OPERATING_MODEL:-}"
+for m in "$model" "$inherited" "$entry" "$default"; do
   [[ -n "$m" ]] || continue
   [[ ! -f "$m" ]] || { model="$m"; break; }
   echo "herdr-spawn: operating model $m is gone; skipping it" >&2
@@ -278,9 +284,10 @@ else
 fi
 
 # What the agent and every descendant carry in their env of what it was
-# handed: the operating model (herdr-transport.spec.html#roles-operating-model).
+# handed: the operating model and the repository it was handed in, empty for
+# none (herdr-transport.spec.html#roles-operating-model).
 handed_env=()
-[[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model")
+[[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model" "OCTO_LITE_OPERATING_MODEL_REPO=$repo")
 # A tab starts with the Herdr server's environment, not the caller's, so it
 # gets the handed env, and HOME, forwarded so the agent and every descendant
 # keep the caller's git identity, consent, and sessions. TMPDIR is the agent's
@@ -294,7 +301,7 @@ handed_env=()
 # its system prompt, and a reload has ended the old agent already.
 tab=""
 if [[ -z "$pane" ]]; then
-  scratch="$("$here/../../../scripts/octo-lite-state" --scratch "$name")"
+  scratch="$("$octo_state" --scratch "$name")"
   (umask 077 && mkdir -p -- "$scratch")
   tab_env=(--env "HOME=$HOME" --env "TMPDIR=$scratch")
   for v in "${handed_env[@]}"; do tab_env+=(--env "$v"); done
