@@ -175,19 +175,19 @@ async function record(browser, url, steps, viewport, file, signIn) {
     }
 
     // The pointer goes to the part `selector` names once it shows, the page first scrolling the whole part into view,
-    // inside the frame and every scroller holding it, when any of it lies outside them (scroll), and rests on its
-    // middle, or the middle of what the frame shows of a part larger than it (sight), in place of Stageshow's aim off a
-    // part's words, so a part at the frame's edge is pressed inside the frame. The part shows once a press there lands
-    // on it, as Spec Chat's click on it does, however the page hid it until then; a hover, which presses nothing, lands
-    // on it over a link inside it too. The pointer rests there, judged again once it rests, as its hover may show a part
-    // over that point, or the page, still drawing, may have moved the part; else it goes again. A press still down
-    // travels there by `move`, first setting off toward where the part lies off the screen before the page scrolls it
-    // in, as a drag starts, so what it lifts goes along; while it waits on the part to show, it stays still. A phone's
-    // tap hovers the point before it presses there, so the mouse hovers it, the finger resting there as the cause of
-    // that hover.
+    // inside the frame and every scroller holding it, when any of it lies outside them, and rests on its middle, or the
+    // middle of what the frame shows of a part larger than it (sight), in place of Stageshow's aim off a part's words,
+    // so a part at the frame's edge is pressed inside the frame. The part shows once a press there lands on it, as Spec
+    // Chat's click on it does, however the page hid it until then; a hover, which presses nothing, lands on it over a
+    // link inside it too. The pointer rests there, judged again once it rests, as its hover may show a part over that
+    // point, or the page, still drawing, may have moved the part; else it goes again. A press still down travels there
+    // by `move`, first setting off toward where the part lies off the screen before the page scrolls it in, as a drag
+    // starts, so what it lifts goes along; while it waits on the part to show, it stays still. A phone's tap hovers the
+    // point before it presses there, so the mouse hovers it, the finger resting there as the cause of that hover.
     const reach = async (step, selector, doing, hover = false, move = !touch && mouse) => {
       const target = page.locator(selector).first()
-      const look = by => target.evaluate(sight, null, { timeout: Math.max(1, by - Date.now()) }).catch(() => null)
+      const look = (by, scroll) => target.evaluate(sight, scroll && Math.max(1, by - Date.now()),
+        { timeout: Math.max(1, by - Date.now()) }).catch(() => null)
       let shown = false
       let setOff = false
       for (const by = Date.now() + WAIT.part; Date.now() < by;) {
@@ -200,8 +200,7 @@ async function record(browser, url, steps, viewport, file, signIn) {
             await travel(pointer, { x: Math.round(pointer.x + dx * off), y: Math.round(pointer.y + dy * off) }, move)
             setOff = true
           }
-          await target.evaluate(scroll, by - Date.now())
-          view = await look(by)
+          view = await look(by, true)
         }
         const point = view && { x: view.x, y: view.y }
         if (!point || !await lands(target, point, hover)) {
@@ -339,49 +338,64 @@ async function record(browser, url, steps, viewport, file, signIn) {
   }
 }
 
-// What the frame shows of `part`, none while it has no box: whether it lies whole inside the frame and every scroller
-// holding it a person can scroll, within a px of their edges as layout rounds; where its middle lies (`away`) when off
-// the frame; and the middle of what shows of it, x and y, inside every box that clips it too, as one that hides what
-// overflows it, which no person scrolls.
-function sight(part) {
+// What the frame shows of `part`, none while it has no box: whether it lies whole inside every scroller holding it a
+// person can scroll, on each side it scrolls, and the frame, within a px of their edges as layout rounds; where its
+// middle lies (`away`) when off the frame; and the middle of what shows of it, x and y, inside every box that clips it
+// too, as one that hides what overflows it, which no person scrolls. With `ms`, when it lies not whole, the page first
+// scrolls it smoothly to the middle of each of those scrollers, as far as each scrolls, the innermost first, moving no
+// other box, then tells what shows; the scroll ends as each that moves ends, at once when none moves, as for a part
+// larger than the frame already at its middle, and at the latest in `ms`.
+async function sight(part, ms) {
   const box = part.getBoundingClientRect()
   if (!box.width || !box.height) return null
-  const shows = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
-  const scrolls = { ...shows }
-  const clips = overflow => overflow === 'visible' ? [] : /auto|scroll/.test(overflow) ? [shows, scrolls] : [shows]
+  const axes = [
+    { from: 'left', to: 'right', overflow: 'overflowX', at: 'scrollLeft', length: 'scrollWidth', size: 'clientWidth' },
+    { from: 'top', to: 'bottom', overflow: 'overflowY', at: 'scrollTop', length: 'scrollHeight', size: 'clientHeight' },
+  ]
+  const frame = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
+  const shows = { ...frame }
+  const scrollers = []
   for (let el = part.parentElement; el && el !== document.body; el = el.parentElement) {
     const style = getComputedStyle(el)
     const { left, top } = el.getBoundingClientRect()
-    for (const sides of clips(style.overflowX)) {
-      sides.left = Math.max(sides.left, left + el.clientLeft)
-      sides.right = Math.min(sides.right, left + el.clientLeft + el.clientWidth)
+    const sides = { left: left + el.clientLeft, top: top + el.clientTop }
+    Object.assign(sides, { right: sides.left + el.clientWidth, bottom: sides.top + el.clientHeight })
+    const scrolls = axes.filter(axis => /auto|scroll/.test(style[axis.overflow]))
+    if (scrolls.length) scrollers.push({ el, sides, axes: scrolls })
+    for (const { from, to, overflow } of axes) {
+      if (style[overflow] === 'visible') continue
+      shows[from] = Math.max(shows[from], sides[from])
+      shows[to] = Math.min(shows[to], sides[to])
     }
-    for (const sides of clips(style.overflowY)) {
-      sides.top = Math.max(sides.top, top + el.clientTop)
-      sides.bottom = Math.min(sides.bottom, top + el.clientTop + el.clientHeight)
+  }
+  scrollers.push({ el: document.scrollingElement, sides: frame, axes })
+  const whole = scrollers.every(({ sides, axes }) =>
+    axes.every(({ from, to }) => box[from] >= sides[from] - 1 && box[to] <= sides[to] + 1))
+  if (ms && !whole) {
+    const moved = { left: 0, top: 0 } // how far the scrollers inside one move the part
+    const ends = []
+    for (const { el, sides, axes } of scrollers) {
+      const by = {}
+      for (const { from, to, at, length, size } of axes) {
+        const off = (box[from] + box[to] - sides[from] - sides[to]) / 2 - moved[from]
+        by[from] = Math.round(Math.max(-el[at], Math.min(el[length] - el[size] - el[at], off)))
+        moved[from] += by[from]
+      }
+      if (!by.left && !by.top) continue
+      const on = el === document.scrollingElement ? document : el
+      ends.push(new Promise(done => on.addEventListener('scrollend', done, { once: true })))
+      el.scrollBy({ ...by, behavior: 'smooth' })
     }
+    await Promise.race([Promise.all(ends), new Promise(done => setTimeout(done, ms))])
+    return sight(part)
   }
   const middle = { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 }
   return {
-    whole: box.left >= scrolls.left - 1 && box.top >= scrolls.top - 1
-      && box.right <= scrolls.right + 1 && box.bottom <= scrolls.bottom + 1,
+    whole,
     away: middle.x < 0 || middle.y < 0 || middle.x >= innerWidth || middle.y >= innerHeight ? middle : null,
     x: Math.round((Math.max(box.left, shows.left) + Math.min(box.right, shows.right)) / 2),
     y: Math.round((Math.max(box.top, shows.top) + Math.min(box.bottom, shows.bottom)) / 2),
   }
-}
-
-// The page scrolls `part` to the middle of every scroller holding it, the frame's too. It ends as the scroll ends, at
-// once when nothing scrolls, as for a part larger than the frame already at its middle, and at the latest in `ms`.
-function scroll(part, ms) {
-  return new Promise(done => {
-    let moving = false
-    addEventListener('scroll', () => { moving = true }, { capture: true, once: true })
-    addEventListener('scrollend', done, { capture: true, once: true })
-    setTimeout(done, ms)
-    part.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' })
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => moving || done())))
-  })
 }
 
 function lands(target, point, hover) {

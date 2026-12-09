@@ -520,18 +520,21 @@ console.log(JSON.stringify(green(0, -28) && green(0, 28) && green(-190, 0) && gr
 """)
         self.assertTrue(seen)
 
-    def test_link_a_card_cuts_short_is_rested_on_with_no_scroll(self):
-        """#delivery-round-video: the title's 300 px link lies on the screen, cut short by its 200 px card, which hides
-        what overflows it and no person can scroll; the cursor rests on what shows of it with no scroll, which would
-        slide the title with no cause on screen, and its tip shows."""
-        seen = self.probe(mockup("/clipped/", ("title", "The reel's title, cut short", ""),
-                                 ("tip", "Resting on the title &rarr; its tip", '<li data-hover=".title a">')),
-                          "desktop", """
+    def test_link_a_card_cuts_short_is_rested_on_with_no_scroll_of_the_card(self):
+        """#delivery-round-video: the title's 300 px link is cut short by its 200 px card, which hides what overflows
+        it and no person can scroll; on the screen, or below it once the page scrolls it into view, the cursor rests on
+        what shows of it with no scroll of the card, which would slide the title with no cause on screen, and its tip
+        shows."""
+        for route in ("/clipped/", "/clipped/?below"):
+            with self.subTest(route=route):
+                seen = self.probe(mockup(route, ("title", "The reel's title, cut short", ""),
+                                         ("tip", "Resting on the title &rarr; its tip", '<li data-hover=".title a">')),
+                                  "desktop", """
 const last = frames.at(-1)
 console.log(JSON.stringify({ scrolled: like(color(last, { x: 600, y: 400 }), '#dc2626'),
                              tip: like(color(last, { x: 190, y: 240 }), '#7c3aed') }))
 """)
-        self.assertEqual(seen, {"scrolled": False, "tip": True})
+                self.assertEqual(seen, {"scrolled": False, "tip": True})
 
     def test_key_shows_its_cap_while_down_then_the_dialog_closes(self):
         """#acceptance-video-key: Escape goes down and up with the cursor at rest; the video shows its cap at the
