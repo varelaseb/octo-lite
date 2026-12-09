@@ -277,25 +277,34 @@ else
   launch_argv=(-c "developer_instructions=$instructions" "${launch_argv[@]}")
 fi
 
-# A tab starts with the Herdr server's environment, not the caller's. HOME is
-# forwarded so the agent and every descendant keep the caller's git identity,
-# consent, and sessions; the operating model it hands likewise
-# (herdr-transport.spec.html#roles-operating-model). TMPDIR is the agent's own
-# scratch folder, named after its session and name, where every program it
-# runs puts its temporary files, and herdr-close removes it with the agent
+# What the agent and every descendant carry in their env of what it was
+# handed: the operating model (herdr-transport.spec.html#roles-operating-model).
+handed_env=()
+[[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model")
+# A tab starts with the Herdr server's environment, not the caller's, so it
+# gets the handed env, and HOME, forwarded so the agent and every descendant
+# keep the caller's git identity, consent, and sessions. TMPDIR is the agent's
+# own scratch folder, named after its session and name, where every program
+# it runs puts its temporary files, and herdr-close removes it with the agent
 # (disk.spec.html#scratch-folder). Every folder made for it is the user's
 # alone, whatever the umask.
-# A pane spawned into has them already.
+# A pane spawned into has HOME and TMPDIR already, and its shell, at its
+# prompt, exports the handed env before the agent starts there. A failed
+# export is printed and the spawn goes on: the agent still gets the model in
+# its system prompt, and a reload has ended the old agent already.
 tab=""
 if [[ -z "$pane" ]]; then
   scratch="$("$here/../../../scripts/octo-lite-state" --scratch "$name")"
   (umask 077 && mkdir -p -- "$scratch")
   tab_env=(--env "HOME=$HOME" --env "TMPDIR=$scratch")
-  [[ -z "$model" ]] || tab_env+=(--env "OCTO_LITE_OPERATING_MODEL=$model")
+  for v in "${handed_env[@]}"; do tab_env+=(--env "$v"); done
   out="$(herdr tab create --workspace "$workspace" --label "$label" --cwd "$cwd" "${tab_env[@]}" --no-focus)"
   tab="$(jq -r '.result.tab.tab_id // empty' <<<"$out")"
   pane="$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")"
   [[ -n "$tab" && -n "$pane" ]] || { echo "herdr-spawn: tab create returned no tab or pane" >&2; exit 1; }
+elif ((${#handed_env[@]})); then
+  err="$(herdr pane run "$pane" "export$(printf ' %q' "${handed_env[@]}")" 2>&1 >/dev/null)" ||
+    printf '%s\nherdr-spawn: handed env not exported in %s; spawning anyway\n' "$err" "$pane" >&2
 fi
 
 # A failed spawn closes the tab it created; one into a pane created none, so the
@@ -346,12 +355,15 @@ done
 # closed rather than reporting a session that is really still trapped.
 pane_text() { herdr pane read "$pane" --source visible --lines 60 2>/dev/null; }
 
+# Each step reads the pane once, into $screen, and every check reads that.
+# A read piped into a check that quits at its first match may lose the read's
+# later lines, and pipefail then reads the match as a miss.
+screen=""
 dialog_state() {
-  local text
-  text="$(pane_text)" || return 2
-  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Press t to trust' <<<"$text" && return 0
-  is_auto_mode_offer <<<"$text" && return 0
-  is_appearance_wizard <<<"$text" && return 0
+  screen="$(pane_text)" || return 2
+  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Press t to trust' <<<"$screen" && return 0
+  is_auto_mode_offer <<<"$screen" && return 0
+  is_appearance_wizard <<<"$screen" && return 0
   return 1
 }
 
@@ -370,7 +382,7 @@ is_appearance_wizard() {
 }
 
 # The row the CLI has highlighted, for either marker.
-selected_row() { pane_text | grep -E '^[[:space:]]*(❯|›)' | head -1; }
+selected_row() { grep -m1 -E '^[[:space:]]*(❯|›)' <<<"$screen"; }
 
 send_key() {
   herdr pane send-keys "$pane" "$1" >/dev/null 2>&1 || {
@@ -384,14 +396,14 @@ answer_dialog() {
   local state=0
   dialog_state || state=$?
   [[ "$state" == 0 ]] || return "$state"
-  if pane_text | grep -qiE 'Press t to trust'; then
+  if grep -qiE 'Press t to trust' <<<"$screen"; then
     # hook trust: a single key, not a menu
     herdr pane send-text "$pane" "t" >/dev/null 2>&1 || send_key t
-  elif pane_text | is_auto_mode_offer; then
+  elif is_auto_mode_offer <<<"$screen"; then
     send_key esc
-  elif pane_text | is_appearance_wizard; then
+  elif is_appearance_wizard <<<"$screen"; then
     send_key Enter
-  elif selected_row | grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes'; then
+  elif grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes' <<<"$(selected_row)"; then
     send_key Enter
   else
     send_key Down

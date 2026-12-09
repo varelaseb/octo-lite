@@ -31,7 +31,14 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "scripts" / "octo-lite-lock"
 ALIAS = ROOT / "scripts" / "box-heavy"
 WAIT = re.compile(r"flock: getting lock took ([0-9.]+) seconds\n")
-USAGE = "usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
+USAGE = ("usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
+         "       octo-lite-lock --queue [STATE_HOME]\n")
+# A doctor line, as the workbench doctor reads one (annotateanything
+# docs/specs/peer-seams.spec.html#row-o13): its status, check, value, budget,
+# and fix, which a line but ok holds.
+DOCTOR = re.compile(r"(ok|slow|broken|gap) (.+?): (.+?)(?: \(budget ([^()]+)\))?(?:; fix: (.+))?")
+# How long a job held its CPUs or waited, as the lock names it.
+AGO = r"(?:\d+m )?\d+s"
 # The line naming where a waiting job stands, before its wait line.
 STANDING = re.compile(r"octo-lite-lock: .*\n")
 # That line naming the one other job holding CPUs, its held time in group 2.
@@ -52,6 +59,18 @@ MAYBE_UNHELD = f"(?:{UNHELD.pattern})?"
 REACHED = re.compile(r"octo-lite-lock: the job reached its memory limit, (\S+ GB); its largest process was ended\n")
 # A process growing to 0.3 GB, past the 0.2 GB a test holds its job to.
 GROW = "python3 -c 'b\"x\" * 3 * 10**8'"
+# The queue read run argv[2] seconds later than now, as its clock reads it.
+LATER = """
+import sys, time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+spec = spec_from_loader("lock", SourceFileLoader("lock", sys.argv[1]))
+lock = module_from_spec(spec)
+spec.loader.exec_module(lock)
+now = time.time
+time.time = lambda: now() + float(sys.argv[2])
+sys.exit(lock.main(sys.argv[3:]))
+"""
 BEFORE = "93d480f"  # the lock as octo-lite ran it before merge-path jobs lined up first
 MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside the rest
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
@@ -960,6 +979,141 @@ class OldWayTest(BoxLockCase):
             with self.subTest(command=command.name):
                 self.assertEqual((self.cpus(command.name), self.read(command.name, "told")),
                                  (cpus, str(cpus)))
+
+
+class QueueTest(BoxLockCase):
+    """The queue read as the doctor runs it: with no shell, naming the box's
+    state home, in an environment naming none (install.spec.html#install-doctor)."""
+
+    NONE = "ok box lock queue: no job in line (budget 10 min)"
+
+    def queue(self, later: float = 0) -> list[str]:
+        """The lines the queue read writes, each a doctor line, read later
+        seconds from now; it exits 0 saying nothing else."""
+        env = {k: v for k, v in self.env.items() if k != "XDG_STATE_HOME"}
+        lock = [sys.executable, "-B", "-c", LATER, str(LOCK), str(later)] if later else [str(LOCK)]
+        done = subprocess.run([*lock, "--queue", str(self.tmp / "state")], env=env,
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        lines = done.stdout.splitlines()
+        for line in lines:
+            parts = DOCTOR.fullmatch(line)
+            self.assertTrue(parts and (parts[1] == "ok" or parts[5]), f"not a doctor line: {line}")
+        return lines
+
+    def job(self, name: str, folder: Path | None = None) -> str:
+        """How the read names job name, run in folder, else in no lane's."""
+        return re.escape(f"{self.named(name)} in {folder or self.tmp}")
+
+    def assert_lines(self, lines: list[str], patterns: list[str]) -> list[re.Match]:
+        """Each of lines matching its pattern whole: their matches."""
+        found = [re.fullmatch(pattern, line) for line, pattern in zip(lines, patterns)]
+        self.assertTrue(len(lines) == len(patterns) and all(found), "\n".join(lines))
+        return found
+
+    def test_the_read_names_the_queue_the_running_job_and_each_job_in_line_in_turn(self):
+        # #acceptance-lock-queue: a box of 4 CPUs held by a job of 4; a job of 2
+        # in line, then a merge-path job of 2, which goes ahead of it
+        full, first, merge = self.lane("lane-a"), self.lane("lane-b"), self.lane("lane-c")
+        self.start("full", "--cores", "4", cpus=4, cwd=full)
+        self.wait_ran("full")
+        self.start("first", "--cores", "2", cpus=4, cwd=first)
+        self.wait_on("first", "heavy-line.lock")
+        self.start("merge", "--merge", "--cores", "2", cpus=4, cwd=merge)
+        self.wait_on("merge", "heavy-line.lock")
+        queue, _, _, behind = self.assert_lines(self.queue(), [
+            rf"ok box lock queue: 2 jobs in line, 1 merge-path, the longest waiting ({AGO}) \(budget 10 min\)",
+            rf"ok box lock job running: {self.job('full', full)}, on 4 CPUs for {AGO}, "
+            rf"process {self.jobs['full'].pid}",
+            rf"ok box lock job in line: place 1, {self.job('merge', merge)}, merge-path, waiting {AGO}, "
+            rf"process {self.jobs['merge'].pid}",
+            rf"ok box lock job in line: place 2, {self.job('first', first)}, waiting ({AGO}), "
+            rf"process {self.jobs['first'].pid}"])
+        self.assertEqual(queue[1], behind[1], "the longest wait is the job that lined up first")
+        self.assertEqual(self.ran("first", "merge"), [])
+
+    def test_the_read_names_a_short_job_beside_a_full_box_as_short(self):
+        # #acceptance-lock-queue-short: a box of 4 CPUs held by a job of 4, a
+        # short job of 2 beside it
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("short", "--short", "--cores", "2", cpus=4)
+        self.wait_ran("short")
+        self.assert_lines(self.queue(), [
+            re.escape(self.NONE),
+            rf"ok box lock job running: {self.job('full')}, on 4 CPUs for {AGO}, process {self.jobs['full'].pid}",
+            rf"ok box lock job running: {self.job('short')}, short, on 2 CPUs for {AGO}, "
+            rf"process {self.jobs['short'].pid}"])
+
+    def test_the_queue_line_is_slow_past_the_waits_budget_naming_how_to_stop_a_job(self):
+        # #acceptance-lock-queue-slow: a box of 4 CPUs held by a job of 4, a
+        # job of 4 in line, read 11 minutes on
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("next", "--cores", "4", cpus=4)
+        self.wait_on("next", "heavy-line.lock")
+        self.assert_lines(self.queue(later=660), [
+            r"slow box lock queue: 1 job in line, 0 merge-path, the longest waiting 11m \d\ds \(budget 10 min\); "
+            r"fix: stop a job no lane still needs: kill the process its line names, the lock command running it",
+            rf"ok box lock job running: {self.job('full')}, on 4 CPUs for 11m \d\ds, process {self.jobs['full'].pid}",
+            rf"ok box lock job in line: place 1, {self.job('next')}, waiting 11m \d\ds, process {self.jobs['next'].pid}"])
+
+    def test_the_read_names_a_job_in_a_folder_utf8_cannot_encode(self):
+        # #lock-queue-lines: a box of 4 CPUs held by a job of 4; a job of 2 in
+        # line in a folder whose name holds a byte UTF-8 cannot encode
+        odd = self.lane(os.fsdecode(b"bad\xffdir"))
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("odd", "--cores", "2", cpus=4, cwd=odd)
+        self.wait_on("odd", "heavy-line.lock")
+        shown = Path(str(odd).encode("utf-8", "backslashreplace").decode())
+        self.assert_lines(self.queue(), [
+            rf"ok box lock queue: 1 job in line, 0 merge-path, the longest waiting {AGO} \(budget 10 min\)",
+            rf"ok box lock job running: {self.job('full')}, on 4 CPUs for {AGO}, process {self.jobs['full'].pid}",
+            rf"ok box lock job in line: place 1, {self.job('odd', shown)}, waiting {AGO}, "
+            rf"process {self.jobs['odd'].pid}"])
+
+    def test_the_read_names_no_job_once_every_job_ended(self):
+        # #acceptance-lock-queue-ended: a box of 4 CPUs held by a job of 4, a
+        # job of 4 lined up behind it, a short job beside them, all ended, their
+        # records left in the lock's files
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("next", "--cores", "4", cpus=4)
+        self.wait_on("next", "heavy-line.lock")
+        self.start("short", "--short", cpus=4)
+        self.wait_ran("short")
+        self.stop()
+        self.assertTrue(all(path.read_text() for path in self.box.glob("heavy-in-line-*.lock")))
+        self.assertEqual(self.queue(), [self.NONE])
+
+    def test_the_read_on_a_box_where_no_job_ran_creates_no_file(self):
+        # #acceptance-lock-queue-empty: no state directory yet, then one
+        # holding octo-lite's onboarding file only
+        for onboarded in (False, True):
+            with self.subTest(onboarded=onboarded):
+                if onboarded:
+                    self.box.mkdir(parents=True)
+                    (self.box / "onboarding.toml").write_text('status = "done"\n')
+                before = sorted(self.tmp.rglob("*"))
+                self.assertEqual(self.queue(), [self.NONE])
+                self.assertEqual(sorted(self.tmp.rglob("*")), before)
+
+    def test_the_read_moves_no_job_and_leaves_no_file(self):
+        # #acceptance-lock-queue-moves-nothing: a box of 4 CPUs held by a job
+        # of 4, two jobs of 4 in line
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("first", "--cores", "4", cpus=4)
+        self.wait_on("first", "heavy-line.lock")
+        self.start("second", "--cores", "4", cpus=4)
+        self.wait_on("second", "heavy-wait.lock")
+        files = sorted(self.box.iterdir())
+        self.assertEqual(len(self.queue()), 4)
+        self.assertEqual(sorted(self.box.iterdir()), files)
+        self.end("full")
+        self.wait_ran("first")
+        self.assert_wait("second", ran=0)
 
 
 class InstallTest(CloneCase):
