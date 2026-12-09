@@ -340,6 +340,20 @@ fi
 # pane stays, and its failures name no tab.
 close_orphan_tab() { [[ -z "$tab" ]] || herdr tab close "$tab" >/dev/null 2>&1 || true; }
 
+# The agent, which the pane's shell starts, and every process it starts inherit
+# the shell's out-of-memory score adjustment, and a box that protects its Herdr
+# server passes that protection to every pane's shell. Raised to 0 when lower,
+# an out-of-memory kill takes the lane process holding the most memory; the
+# server keeps its own (memory.spec.html#score-agent).
+unprotect() {
+  local adj score
+  adj="/proc/$(herdr pane process-info --pane "$pane" | jq -r .result.process_info.shell_pid)/oom_score_adj" &&
+    read -r score <"$adj" && { ((score >= 0)) || echo 0 >"$adj"; }
+}
+unprotect || {
+  echo "herdr-spawn: could not raise the out-of-memory score of $pane's shell${tab:+; closing tab $tab}" >&2
+  close_orphan_tab; exit 1; }
+
 # A new root pane may not have reached its shell prompt yet; herdr reports that
 # as the structured error agent_pane_busy. Only that code retries. Any other
 # failure, or exhausting the retries, closes the tab so no orphan survives.

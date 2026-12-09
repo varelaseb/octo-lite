@@ -23,11 +23,16 @@ INSTALLER = ROOT / "scripts" / "install-octo-lite"
 # skillfile and npm stubbed unreachable: installer runs never fetch.
 OFFLINE = f"{ROOT / 'tests' / 'offline-bin'}:{os.environ['PATH']}"
 LOOP = "Slow iteration loop"
-# On PYTHONPATH, a disk of the fullness FAKE_DISK holds (fixtures/disk).
-FAKE_DISK = ROOT / "tests" / "fixtures" / "disk"
+# On PYTHONPATH, a disk of the fullness FAKE_DISK holds, and memory of the
+# share FAKE_MEMORY holds available (fixtures/box).
+FAKE_BOX = ROOT / "tests" / "fixtures" / "box"
 # Herdr, as herdr-say reaches it: each prompt's target and text, one JSON
 # line; its agent list is FAKE_AGENTS/<session>.json, by the session it reaches.
+# While the file FAKE_FAIL is there, a prompt finds its pane blocked, once.
 FAKE_HERDR = """#!/usr/bin/env bash
+if [[ "$1 $2" == "agent prompt" ]] && rm "$FAKE_FAIL" 2>/dev/null; then
+  echo '{"error":{"code":"agent_blocked"}}'; exit 1
+fi
 [[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
 [[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${HERDR_SESSION:-default}.json" 2>/dev/null || echo '{"result":{}}'
 """
@@ -41,6 +46,12 @@ cat "$FAKE_DU_MORE" 2>/dev/null
 printf '%s\\t%s\\n' 31457280 /home/admin/worktrees/lane-a 31457300 /home/admin/worktrees \\
   10485760 /home/admin/.cache/octo-lite 10485800 /home/admin/.cache \\
   41943200 /home/admin 41943300 /home 4 /srv/small 94371840 /
+"""
+# ps over a box's processes: the lines of FAKE_PS, each its memory in KiB,
+# pid, and command, after FAKE_PS_SLEEP seconds.
+FAKE_PS = """#!/usr/bin/env bash
+sleep "${FAKE_PS_SLEEP:-0}"
+cat "$FAKE_PS"
 """
 SECONDS = re.compile(r"(?:(\d+)m )?([0-9.]+)s")
 
@@ -66,15 +77,19 @@ class HookCase(unittest.TestCase):
         self.state = self.tmp / "state"
         bindir = self.tmp / "bin"
         bindir.mkdir()
-        for name, text in (("herdr", FAKE_HERDR), ("du", FAKE_DU)):
+        for name, text in (("herdr", FAKE_HERDR), ("du", FAKE_DU), ("ps", FAKE_PS)):
             (bindir / name).write_text(text)
             (bindir / name).chmod(0o755)
         self.disk, self.sent, self.du = self.tmp / "disk", self.tmp / "sent.jsonl", self.tmp / "du.log"
+        self.memory, self.ps = self.tmp / "memory", self.tmp / "ps"
         self.disk.write_text("50")
+        self.memory.write_text("50")
+        self.ps.write_text("")
         self.env = {**os.environ, "XDG_STATE_HOME": str(self.state), "HOME": str(self.tmp),
                     "PATH": f"{bindir}:{os.environ['PATH']}", "FAKE_DISK": str(self.disk),
-                    "PYTHONPATH": os.pathsep.join(filter(None, (str(FAKE_DISK), os.environ.get("PYTHONPATH")))),
-                    "FAKE_SENT": str(self.sent), "FAKE_DU_LOG": str(self.du),
+                    "FAKE_MEMORY": str(self.memory), "FAKE_PS": str(self.ps),
+                    "PYTHONPATH": os.pathsep.join(filter(None, (str(FAKE_BOX), os.environ.get("PYTHONPATH")))),
+                    "FAKE_SENT": str(self.sent), "FAKE_FAIL": str(self.tmp / "fail"), "FAKE_DU_LOG": str(self.du),
                     "FAKE_DU_MORE": str(self.tmp / "du-more"), "FAKE_AGENTS": str(self.tmp / "agents")}
         # A Herdr session of its own: the hook scans the box's processes by
         # session, so in the default one a concurrent run's wait would hold
@@ -336,18 +351,47 @@ class InformOnlyTests(HookCase):
             self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
 
 
-class DiskWarningTests(HookCase):
+class LaneCase(HookCase):
+    """A Herdr session with an operator, its lanes, and its agents."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.operator_file = self.operator()
+
+    def listed(self, name: str, pane: str, session: str | None = None) -> str:
+        """Herdr lists name in pane of Herdr session session, else the caller's: that session."""
+        session = session or self.env["HERDR_SESSION"]
+        listed = self.tmp / "agents" / f"{session}.json"
+        listed.parent.mkdir(exist_ok=True)
+        agents = json.loads(listed.read_text())["result"]["agents"] if listed.exists() else []
+        agents.append({"name": name, "pane_id": pane, "workspace_id": pane.partition(":")[0]})
+        listed.write_text(json.dumps({"result": {"agents": agents}}))
+        return session
+
+    def lane(self, issue: str, owner: str) -> None:
+        """A lane of the caller's Herdr session, its record naming its owner's pane."""
+        lanes = self.operator_file.parent / "lanes"
+        lanes.mkdir(exist_ok=True)
+        (lanes / f"{issue.lower()}-lane.toml").write_text(
+            f'owner = "{owner}"\nrepository = "varelaseb/octo-lite"\nissue = "{issue}"\ngoal = "Lane"\n'
+            'started_at = "2026-12-09T00:00:00Z"\nwaiting_on = ""\n')
+
+    def live(self, **env: str) -> subprocess.Popen:
+        """A live process of the box, started with env."""
+        proc = subprocess.Popen(["sleep", "300"], env={**self.env, **env})
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+
+class DiskWarningTests(LaneCase):
     """spec/domains/disk.spec.html#warning, every acceptance-disk-warn-*
-    criterion: the fixture disk (fixtures/disk) filled past each level by a
+    criterion: the fixture disk (fixtures/box) filled past each level by a
     lane agent's command; the operator's pane gets herdr-say's prompt."""
 
     FOLDERS = ("Folders holding the most: /home/admin/worktrees/lane-a 30.0 GiB,"
                " /home/admin/.cache/octo-lite 10.0 GiB, /srv/small 4.0 KiB.")
     TAIL = "Nothing was removed; each lane frees only what it made."
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.operator_file = self.operator()
 
     def run_at(self, full: int, **env: str) -> str:
         """A lane agent's command, run with the disk at full%: the line it is told."""
@@ -490,29 +534,13 @@ class DiskWarningTests(HookCase):
         Herdr as name in pane: its scratch folder in ~/.ol, as herdr-spawn
         gives one, with a file in it, holding gib GiB, and a process of the
         pane with that folder, or folder below in it, for TMPDIR."""
-        session = session or self.env["HERDR_SESSION"]
         folder = self.tmp / ".ol" / uuid.uuid4().hex[:12]
         (folder / below).mkdir(parents=True, exist_ok=True)
         (folder / "run.log").write_text("kept")
         self.holds(folder, gib)
-        listed = self.tmp / "agents" / f"{session}.json"
-        listed.parent.mkdir(exist_ok=True)
-        agents = json.loads(listed.read_text())["result"]["agents"] if listed.exists() else []
-        agents.append({"name": name, "pane_id": pane, "workspace_id": pane.partition(":")[0]})
-        listed.write_text(json.dumps({"result": {"agents": agents}}))
-        proc = subprocess.Popen(["sleep", "300"], env={**self.env, "TMPDIR": str(folder / below),
-                                                       "HERDR_PANE_ID": pane, "HERDR_SESSION": session})
-        self.addCleanup(proc.wait)
-        self.addCleanup(proc.kill)
+        session = self.listed(name, pane, session)
+        self.live(TMPDIR=str(folder / below), HERDR_PANE_ID=pane, HERDR_SESSION=session)
         return folder
-
-    def lane(self, issue: str, owner: str) -> None:
-        """A lane of the caller's Herdr session, its record naming its owner's pane."""
-        lanes = self.operator_file.parent / "lanes"
-        lanes.mkdir(exist_ok=True)
-        (lanes / f"{issue.lower()}-lane.toml").write_text(
-            f'owner = "{owner}"\nrepository = "varelaseb/octo-lite"\nissue = "{issue}"\ngoal = "Lane"\n'
-            'started_at = "2026-12-09T00:00:00Z"\nwaiting_on = ""\n')
 
     def scratch(self, named: str, gib: str, full: int = 71, free: str = "27.6 GiB") -> str:
         return (f"octo-lite disk warning: {named} holds {gib} in its scratch folder; the box's disk is {full}% full,"
@@ -608,6 +636,182 @@ class DiskWarningTests(HookCase):
         self.assertTrue(told[0].startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."),
                         told[0])
         self.assertIn(f" Biggest agent scratch folder: the agent (pane wS5:p2) 13.0 GiB. {self.TAIL}", told[0])
+
+
+class MemoryWarningTests(LaneCase):
+    """spec/domains/memory.spec.html#warning, every acceptance-memory-warn-*
+    criterion: the fixture memory (fixtures/box) taken under each share as a
+    lane agent's command finds it; the box's processes as ps lists them, lane
+    agents' live, a service's past any pid Linux gives; the operator's pane
+    gets herdr-say's prompt. Time passes as each mark's age."""
+
+    TOOK = "octo-lite: this command took 1.2s."
+    TAIL = "Nothing was stopped."
+    NONE = 4194304  # past any pid Linux gives: a process whose environment no one reads
+    HELD = ("`python3 -m pytest tests` 30.0 GiB, of implementer-ann-1 (pane wL1:p3, lane ANN-1);"
+            " `postgres: main` 20.0 GiB;"
+            " `claude --name ann1-lane` 10.0 GiB, of ann1-lane (pane wL1:p1, lane ANN-1)")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.lane("ANN-1", owner="wL1:p1")
+        self.test = self.live(HERDR_PANE_ID="wL1:p3", HERDR_SESSION=self.listed("implementer-ann-1", "wL1:p3"))
+        self.owner = self.live(HERDR_PANE_ID="wL1:p1", HERDR_SESSION=self.listed("ann1-lane", "wL1:p1"))
+        self.processes([(10, self.owner.pid, "claude --name ann1-lane"), (0.5, self.NONE + 1, "sshd: admin"),
+                        (30, self.test.pid, "python3 -m pytest tests"), (20, self.NONE, "postgres: main")])
+
+    def processes(self, held: list) -> None:
+        """ps lists each process held, its GiB, pid, and command."""
+        self.ps.write_text("".join(f"{round(gib * 2**20):>10} {pid:>7} {command}\n" for gib, pid, command in held))
+
+    def run_at(self, share: float, **env: str) -> str:
+        """A lane agent's command, run with share% of memory available: the line it is told."""
+        self.memory.write_text(str(share))
+        saved, self.env = self.env, {**self.env, **env}
+        try:
+            return self.told(self.claude("python3 -m pytest", 1234))
+        finally:
+            self.env = saved
+
+    def later(self, minutes: float) -> None:
+        """minutes pass: each mark is that much older."""
+        for mark in (self.state / "octo-lite/command-time").glob("*.told"):
+            then = mark.stat().st_mtime - minutes * 60
+            os.utime(mark, (then, then))
+
+    def warning(self, available: str, held: str = HELD) -> str:
+        return (f"octo-lite memory warning: the box's memory is {available} of 100.0 GiB."
+                f" Processes holding the most: {held}. {self.TAIL}")
+
+    def test_operator_is_told_once_memory_is_under_15(self) -> None:
+        # acceptance-memory-warn-first, warning-low, warning-holder: the
+        # three processes holding the most, a lane agent's named with its
+        # agent, pane, and lane, a service's by its command alone.
+        self.assertEqual(self.TOOK, self.run_at(15.5))
+        self.assertEqual([], self.messages(1, within=1))
+        self.assertEqual(self.TOOK, self.run_at(12))
+        self.assertEqual([["w9:p1", self.warning("12% available, 12.0 GiB")]], self.messages(1))
+
+    def test_a_long_command_is_named_by_its_start(self) -> None:
+        # warning-low: a script passed whole, as python3 -c takes it, is no
+        # message line.
+        script = "python3 -c import runpy, sys?from pathlib import Path?" + "held = 1?" * 40
+        self.processes([(40, self.NONE, script)])
+        self.run_at(12)
+        self.assertEqual([["w9:p1", self.warning("12% available, 12.0 GiB", f"`{script[:80]}…` 40.0 GiB")]],
+                         self.messages(1))
+
+    def test_operator_is_told_no_more_while_memory_stays_under_20(self) -> None:
+        # acceptance-memory-warn-once, warning-row-quiet.
+        self.run_at(12)
+        self.messages(1)
+        for share in (13, 18, 19.9, 14, 10):
+            self.later(4)
+            self.run_at(share)
+        self.assertEqual(1, len(self.messages(2, within=1.5)))
+
+    def test_operator_is_told_again_once_memory_was_over_20(self) -> None:
+        # acceptance-memory-warn-again, warning-row-rearm.
+        self.run_at(12)
+        self.messages(1)
+        self.run_at(20)
+        self.run_at(12)
+        self.assertEqual(1, len(self.messages(2, within=1.5)), "re-armed before memory was over 20%")
+        self.run_at(21)
+        self.run_at(14.5)
+        self.assertEqual([self.warning("12% available, 12.0 GiB"), self.warning("14% available, 14.5 GiB")],
+                         [text for _, text in self.messages(2)])
+
+    def test_operator_is_told_again_after_30_minutes_under_15(self) -> None:
+        # acceptance-memory-warn-quiet-ends, warning-row-reminder: naming the
+        # processes holding the most then; under 20% but not 15%, not told.
+        self.run_at(12)
+        self.messages(1)
+        self.processes([(9, self.NONE, "node vitest"), (8, self.NONE + 1, "sshd: admin"),
+                        (31, self.test.pid, "python3 -m pytest tests")])
+        self.later(29)
+        self.run_at(12)
+        self.later(1)
+        self.run_at(17)
+        self.assertEqual(1, len(self.messages(2, within=1.5)))
+        self.run_at(13)
+        then = ("`python3 -m pytest tests` 31.0 GiB, of implementer-ann-1 (pane wL1:p3, lane ANN-1);"
+                " `node vitest` 9.0 GiB; `sshd: admin` 8.0 GiB")
+        self.assertEqual([self.warning("12% available, 12.0 GiB"), self.warning("13% available, 13.0 GiB", then)],
+                         [text for _, text in self.messages(2)])
+
+    def test_a_failed_send_is_told_by_a_later_check_a_few_minutes_on(self) -> None:
+        # acceptance-memory-warn-failed-send, warning-row-failed: the first
+        # send finds the operator's pane blocked.
+        (self.tmp / "fail").touch()
+        self.run_at(15.5)
+        self.run_at(12)
+        store, end = self.state / "octo-lite/command-time", time.monotonic() + 10
+        while not any(m.stat().st_mtime < time.time() - 60 for m in store.glob("*.told")):
+            self.assertLess(time.monotonic(), end, "the failed send was never marked")
+            time.sleep(0.05)
+        self.assertFalse((self.tmp / "fail").exists())
+        self.run_at(12)
+        self.assertEqual([], self.messages(1, within=1), "told again at once")
+        self.later(3)
+        self.run_at(13)
+        self.assertEqual([["w9:p1", self.warning("13% available, 13.0 GiB")]], self.messages(1))
+
+    def test_with_no_operator_the_agent_is_told_beside_its_result(self) -> None:
+        # acceptance-memory-warn-no-operator, warning-no-operator, command-time time-row-memory.
+        self.operator_file.unlink()
+        self.assertEqual(self.TOOK, self.run_at(15.5))
+        self.assertEqual(f"{self.TOOK} octo-lite memory warning: the box's memory is 12% available,"
+                         f" 12.0 GiB of 100.0 GiB. {self.TAIL}", self.run_at(12))
+        self.assertEqual(self.TOOK, self.run_at(11))
+        self.assertEqual([], self.messages(1, within=1))
+
+    def test_each_session_has_its_operator_and_concurrent_agents_tell_it_once(self) -> None:
+        # warning-session, warning-row-first: once per session, however many
+        # agents find memory low at once.
+        self.operator("s2", pane="w4:p7")
+        self.memory.write_text("12")
+        payload = {"session_id": "s", "cwd": str(self.repo), "hook_event_name": "PostToolUse",
+                   "tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""},
+                   "duration_ms": 10}
+        hooks = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  env=self.env) for _ in range(6)]
+        for n, hook in enumerate(hooks):
+            hook.stdin.write(json.dumps({**payload, "session_id": f"s{n}", "tool_use_id": f"u{n}"}))
+            hook.stdin.close()
+        for hook in hooks:
+            with hook:
+                hook.stdout.read()
+        self.run_at(12, HERDR_SESSION="s2")
+        self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.messages(3, within=2)))
+
+    def test_the_check_starts_no_process_until_a_message_is_due(self) -> None:
+        # warning-check: the read is cheap; only a message due starts a
+        # process. The fresh store's first command sizes the disk.
+        spawns = self.tmp / "spawns.log"
+        self.run_at(50)
+        for share in (17, 12, 13, 19, 25, 50, 18):
+            self.run_at(share, FAKE_SPAWNS=str(spawns))
+        started = [line for line in spawns.read_text().splitlines() if HOOK.name in line]
+        self.assertEqual(1, len(started), started)
+        self.assertIn(" --memory-warning w9:p1 ", started[0])
+
+    def test_the_warning_only_informs(self) -> None:
+        # acceptance-memory-warn-inform, warning-inform: the command's result
+        # reaches the agent at once while the warning reads the processes;
+        # every process runs on; its only write is its mark; a failed read
+        # adds nothing.
+        self.run_at(50)
+        before = set(self.tmp.rglob("*"))
+        started = time.monotonic()
+        self.assertEqual(self.TOOK, self.run_at(12, FAKE_PS_SLEEP="3"))
+        self.assertLess(time.monotonic() - started, 2.5, "the hook waited on the warning")
+        self.assertEqual(1, len(self.messages(1)))
+        self.assertEqual([None, None], [self.test.poll(), self.owner.poll()])
+        added = set(self.tmp.rglob("*")) - before - {self.sent, self.du}  # du: the first command's disk sizing
+        self.assertEqual([(self.state / "octo-lite/command-time", ".told")], [(p.parent, p.suffix) for p in added])
+        self.memory.write_text("not a number")
+        self.assertEqual(self.TOOK, self.told(self.claude("ls", 1234)))
 
 
 class StallReportTests(HookCase):
