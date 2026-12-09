@@ -59,12 +59,8 @@
 #
 # A close then removes the worktree each pane in what it closed works in, a
 # parked agent's included, by the working folder Herdr gives the pane, read
-# before the close: only its own lane's, as the park counts one, and only while
-# no live process outside what it closed works in it, the caller's own shell
-# included, as an owner in the lane worktree it shares with the integrator it
-# closes. Git's worktree remove, never forced, keeps one holding uncommitted
-# work or a file Git neither tracks nor ignores; the branch stays
-# (disk.spec.html#close-worktree).
+# before the close, with Git's worktree remove, never forced. Which worktrees it
+# keeps: disk.spec.html#close-worktree.
 #
 # A close or a park also starts, apart, so it returns as quickly and prints only
 # its line, the age-out of the caller's own scratch folder, its TMPDIR when that

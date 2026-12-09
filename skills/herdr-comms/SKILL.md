@@ -158,12 +158,8 @@ An agent spawned before scratch folders has none, so its close removes nothing
 (`spec/domains/disk.spec.html#scratch-end`, `#acceptance-disk-own-only-rule`).
 It also removes the worktree each pane in it works in, a parked agent's
 included, by the working folder `herdr pane list` gives the pane before the
-close: only the agent's own lane worktree, as a park counts one (below), and
-only while no live process outside what it closed works in it, your own shell
-included, so the lane worktree you share with the integrator you close stays.
-`git worktree remove`, never forced, keeps one holding uncommitted work or a
-file Git neither tracks nor ignores, and the branch stays
-(`spec/domains/disk.spec.html#close-worktree`).
+close, with `git worktree remove`, never forced. Which worktrees it keeps:
+`spec/domains/disk.spec.html#close-worktree`.
 Another caller's wait on it ends as gone at its bound. Parking (below) closes
 nothing. Run it from outside
 what it closes: the spawner closes a tab, the operator closes a finished lane's
