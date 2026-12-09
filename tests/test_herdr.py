@@ -392,6 +392,35 @@ def fake_herdr_env(test, d):
     return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1"}
 
 
+# Stand-ins for the archive run and the box lock, at their paths in a copied
+# clone, as the archive's seam states them (spec/domains/disk.spec.html
+# #boundary-disk-archive). A run lists its pid in ARCHIVE_RUNS, for the test to
+# end, appends its one line to the archive log, and runs on, as a run of
+# minutes does. --restore SESSION copies the session's transcript back from
+# the archive, which mirrors the home folder, else fails naming it.
+FAKE_ARCHIVE = r"""#!/usr/bin/env bash
+set -eu
+archive="$XDG_STATE_HOME/octo-lite/archive"
+if [[ "${1:-}" == --restore ]]; then
+  echo "restore $2" >>"$FAKE_LOG"
+  copies=("$archive"/.claude/projects/*/"$2".jsonl)
+  [[ -f "${copies[0]}" ]] ||
+    { echo "octo-lite-archive: $2 is neither on the box nor in the archive" >&2; exit 1; }
+  path="${copies[0]#"$archive"/}"
+  mkdir -p "$HOME/${path%/*}" && cp "${copies[0]}" "$HOME/$path"
+  exit
+fi
+echo "$$" >>"$ARCHIVE_RUNS"
+echo "moved 0 sessions' transcripts and 0 lanes' notes, freeing 0 B" >>"$archive.log"
+exec "$FAKE_SLEEP" 600
+"""
+FAKE_LOCK = r"""#!/usr/bin/env bash
+echo "octo-lite-lock $*" >>"$FAKE_LOG"
+shift 2
+exec "$@"
+"""
+
+
 def end_claudes(claudes):
     for pid in claudes.read_text().split() if claudes.exists() else ():
         try:
@@ -453,6 +482,8 @@ class HerdrWrapperTest(unittest.TestCase):
         for var in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"):
             self.env.pop(var, None)
         self.env["HERDR_SESSION"] = f"test-{uuid.uuid4().hex}"
+        # The clone spawn and say run from; archive_box copies it.
+        self.root = ROOT
 
     def default_session(self):
         # The test runs in the default Herdr session, its ids its own.
@@ -466,14 +497,14 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def spawn_as(self, runtime, extra=(), cwd=None, **env):
         return subprocess.run(
-            [str(SPAWN), "--workspace", "w1", "--name", "a1", "--label", "L",
+            [str(self.root / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", "a1", "--label", "L",
              "--cwd", str(cwd or self.cwd), "--role", "r", *extra, "--", runtime],
             capture_output=True, text=True, env={**self.env, **env},
         )
 
     def say(self, *args, **env):
         return subprocess.run(
-            [str(SAY), *args], capture_output=True, text=True, env={**self.env, **env}
+            [str(self.root / SAY.relative_to(ROOT)), *args], capture_output=True, text=True, env={**self.env, **env}
         )
 
     # --- spawn -----------------------------------------------------------
@@ -1991,6 +2022,146 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("agent start", self.calls())
         self.assertIn("agent prompt ann45 hi", self.calls())
+
+    def archive_box(self, link=True):
+        # An installed box whose spawn and say run from a clone holding the
+        # archive stand-ins, its archive a folder it links when link. Returns
+        # the archive.
+        clone = Path(self.tmp.name) / "clone"
+        for part in (SPAWN.parent, STATE.parent, PART.parent):
+            shutil.copytree(part, clone / part.relative_to(ROOT))
+        for name, text in (("octo-lite-archive", FAKE_ARCHIVE), ("octo-lite-lock", FAKE_LOCK)):
+            (clone / "scripts" / name).write_text(text)
+            (clone / "scripts" / name).chmod(0o755)
+        self.root = clone
+        self.env["ARCHIVE_RUNS"] = str(Path(self.tmp.name) / "archive-runs")
+        self.addCleanup(end_claudes, Path(self.env["ARCHIVE_RUNS"]))
+        self.box_with_onboarding()
+        archive = Path(self.tmp.name) / "bucket"
+        archive.mkdir()
+        if link:
+            (Path(self.env["XDG_STATE_HOME"]) / "octo-lite/archive").symlink_to(archive)
+        self.dialog.write_text("none\n")
+        return archive
+
+    def archive_runs(self):
+        runs = Path(self.env["ARCHIVE_RUNS"])
+        return runs.read_text().split() if runs.exists() else []
+
+    def test_spawns_start_the_archive_run_once_a_day_apart_from_them(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-daily,
+        # archive-run, herdr-transport.spec.html#transport-spawn-current: lane
+        # owners spawn four agents at once on a box whose archive log is
+        # missing, then one more that day, then one a day later. One run starts
+        # each day, under the box lock on one CPU; running on for minutes, it
+        # keeps no spawn waiting, nor one queued on the onboarding file's lock.
+        self.archive_box()
+        log = Path(self.env["XDG_STATE_HOME"]) / "octo-lite/archive.log"
+        spawns = [subprocess.Popen(
+            [str(self.root / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", f"a{n}", "--label", "L",
+             "--cwd", str(self.cwd), "--role", "r", "--", "claude"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env) for n in range(4)]
+        for p in spawns:
+            self.addCleanup(p.kill)
+            _, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, err)
+        self.assertTrue(self.until(self.archive_runs, 5), "no run started")
+        self.assertFalse(self.until(lambda: len(self.archive_runs()) > 1, 2), "more than one run started")
+        lock = re.findall(r"^octo-lite-lock (.*)$", self.calls(), re.M)
+        self.assertEqual(len(lock), 1, lock)
+        self.assertRegex(lock[0], r"^--cores 1 \S*/scripts/octo-lite-archive$")
+        for a_day_later, runs in ((False, 1), (True, 2)):
+            if a_day_later:
+                os.utime(log, (time.time() - 25 * 3600,) * 2)
+            r = self.spawn()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.until(lambda: len(self.archive_runs()) >= runs, 5)
+            self.assertFalse(self.until(lambda: len(self.archive_runs()) > runs, 1), "more than one run a day")
+            self.assertEqual(len(self.archive_runs()), runs)
+
+    def test_a_box_without_an_archive_starts_no_run_and_restores_nothing(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-none,
+        # install.spec.html#acceptance-update-keeps-box: a box set up before
+        # the archive spawns a worker and resumes one whose transcript it no
+        # longer holds; each starts as before, and no run or restore starts.
+        self.archive_box(link=False)
+        for extra in ([], ["--resume", "s-1"]):
+            r = self.spawn(extra)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r", "--resume", "s-1",
+                                              "--system-prompt-snapshot", "off"])
+        self.assertNotRegex(self.calls(), r"octo-lite-lock|restore")
+        self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite/archive.log").exists())
+        self.assertEqual(self.archive_runs(), [])
+
+    def test_a_parked_worker_resumes_in_its_pane_with_the_transcript_its_archive_holds(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-resume,
+        # archive-restore, archive-rules (herdr-transport.spec.html
+        # #acceptance-in-pane-rule, acceptance-pane-for-life-rule,
+        # acceptance-goal-wait-rule): the archive run moved a parked worker's
+        # transcript; its owner's message restores it before Claude starts in
+        # the worker's pane, with its whole conversation and its goal, and is
+        # delivered.
+        archived = self.archive_box() / ".claude/projects/-p-s-1/s-1.jsonl"
+        archived.parent.mkdir(parents=True)
+        conversation = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in (
+            {"type": "user", "isSidechain": False, "message": {"role": "user", "content": "take ANN-1"}},
+            {"type": "attachment", "isSidechain": False,
+             "attachment": {"type": "goal_status", "met": False, "condition": "ship ANN-1"}}))
+        archived.write_text(conversation)
+        self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role="implementer")
+        self.panes.write_text("w1:p7\n")
+        self.gone_file.write_text("w1:p7\nimplementer-ann-1\n")
+        r = self.say_to_claude("ok", "ok", pane="w1:p7", message="hi")
+        self.assertEqual((r.returncode, r.stdout), (0, "pane=w1:p7\n"), r.stderr)
+        calls = self.calls()
+        self.assertLess(calls.index("restore s-1\n"), calls.index("agent start "))
+        self.assertNotRegex(calls, r"(tab|workspace) create")
+        self.assertEqual(self.claude_args(), ["--name", "implementer-ann-1", "--agent", "implementer",
+                                              "--resume", "s-1", "--system-prompt-snapshot", "off"])
+        self.assertEqual(re.findall(r"^agent prompt w1:p7 (.*) --wait ", calls, re.M), ["hi", "/goal ship ANN-1"])
+        restored = Path(self.env["HOME"]) / ".claude/projects/-p-s-1/s-1.jsonl"
+        self.assertTrue(restored.read_text().startswith(conversation))
+
+    def test_a_resume_in_neither_place_fails_the_send_leaving_nothing(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-resume-gone,
+        # archive-restore: a parked worker's transcript is deleted from the box
+        # and the archive; its owner's message fails, its error naming the
+        # session and the worker, that its transcript is in neither place, as
+        # the restore says, that its restore and its resume failed, and the
+        # spawn made nothing.
+        self.archive_box()
+        self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role="implementer")
+        self.gone_file.write_text("w1:p7\nimplementer-ann-1\n")
+        r = self.say("implementer-ann-1", "hi", HERDR_WORKSPACE_ID="w1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.splitlines()[-3:],
+                         ["octo-lite-archive: s-1 is neither on the box nor in the archive",
+                          "herdr-spawn: session s-1: its restore from the archive failed; not resumed",
+                          "herdr-say: implementer-ann-1: its resume failed; not sent"])
+        self.assertNotRegex(self.calls(), r"(tab|workspace) create|agent start")
+        self.assertFalse(self.scratch.exists())
+
+    def test_a_resume_after_a_run_stopped_mid_move_gets_the_whole_transcript(self):
+        # spec/domains/disk.spec.html#acceptance-disk-archive-stopped,
+        # archive-check: a run killed mid-move left a transcript copied to the
+        # archive and still on the box, or moved there with its folder still
+        # on the box. Each resume gets the whole transcript, restored only
+        # where the box holds no file of it.
+        archive = self.archive_box()
+        projects = Path(self.env["HOME"]) / ".claude/projects/-p"
+        for sid, on_box in (("s-copied", True), ("s-moved", False)):
+            with self.subTest(sid=sid):
+                self.log.unlink(missing_ok=True)
+                (archive / ".claude/projects/-p").mkdir(parents=True, exist_ok=True)
+                (archive / f".claude/projects/-p/{sid}.jsonl").write_text(f'{{"sessionId":"{sid}"}}\n')
+                (projects / sid / "subagents").mkdir(parents=True)
+                if on_box:
+                    (projects / f"{sid}.jsonl").write_text(f'{{"sessionId":"{sid}"}}\n')
+                r = self.spawn(["--resume", sid])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(f"restore {sid}" in self.calls(), not on_box)
+                self.assertEqual((projects / f"{sid}.jsonl").read_text(), f'{{"sessionId":"{sid}"}}\n')
 
     def test_say_never_resumes_a_lane_parked_in_another_session(self):
         # spec/domains/herdr-transport.spec.html#acceptance-session-wake: the

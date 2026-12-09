@@ -83,6 +83,17 @@ esac
 # Only Claude keeps the per-process session file parking resumes from.
 [[ -z "$resume" || "$kind" == claude ]] || { echo "herdr-spawn: --resume is Claude only" >&2; exit 64; }
 
+# A resumed session whose transcript the box no longer holds comes back from
+# the box's archive before anything is made (disk.spec.html#archive-restore);
+# a failed restore fails the spawn, its own error saying why, such as the
+# session in neither place or the archive not mounted. A box without the
+# archive link has no archive (#archive-folder).
+octo="${XDG_STATE_HOME:-$HOME/.local/state}/octo-lite" scripts="$here/../../../scripts"
+if [[ -n "$resume" && -L "$octo/archive" ]] && ! compgen -G "$HOME/.claude/projects/*/$resume.jsonl" >/dev/null; then
+  "$scripts/octo-lite-archive" --restore "$resume" >&2 || {
+    rc=$?; echo "herdr-spawn: session $resume: its restore from the archive failed; not resumed" >&2; exit "$rc"; }
+fi
+
 # A reload (spec/domains/herdr-transport.spec.html#transport-reload) ends the
 # running Claude agent of PANE once it has gone quiet and had its hand-over,
 # then goes on below as a spawn into that pane, under the name, role, and goal
@@ -172,8 +183,8 @@ fi
 # file's one writer, the set_operating_model step the install published
 # (install.spec.html#install-operating-model), run once the lock is let go,
 # since it takes the lock itself.
-onboarding="${XDG_STATE_HOME:-$HOME/.local/state}/octo-lite/onboarding.toml"
-repo="$("$here/../../../scripts/octo-lite-state" --repo "$cwd")" entry="" default=""
+onboarding="$octo/onboarding.toml"
+repo="$("$scripts/octo-lite-state" --repo "$cwd")" entry="" default=""
 if [[ -f "$onboarding" ]]; then
   exec 9<"$onboarding"
   flock 9
@@ -184,6 +195,14 @@ print(d.get("commit", ""), *d.get("after_pull", []), sep="\n")' "$onboarding")
   if ((${#step[@]})) && [[ "$(git -C "$(dirname "${step[0]}")" rev-parse HEAD 2>/dev/null)" != "${record[0]}" ]]; then
     err="$("${step[@]}" 2>&1 >/dev/null </dev/null 9<&-)" ||
       printf '%s\nherdr-spawn: after-pull step failed; spawning anyway\n' "$err" >&2
+  fi
+  # Under the same lock, the archive run starts apart from the agent, at most
+  # once a day (disk.spec.html#archive-run): the spawn starting it marks the
+  # day on the archive log first, so the next finds it changed, and the run
+  # holds none of the spawn's files, the lock's included, so none waits on it.
+  if [[ -L "$octo/archive" && -z "$(find "$octo/archive.log" -mmin -1440 2>/dev/null)" ]]; then
+    touch "$octo/archive.log"
+    setsid -f "$scripts/octo-lite-lock" --cores 1 "$scripts/octo-lite-archive" </dev/null >/dev/null 2>&1 9<&-
   fi
   # Read once the step ran, which publishes set_operating_model on a box an
   # older install set up without it.
@@ -294,7 +313,7 @@ handed_env=()
 # its system prompt, and a reload has ended the old agent already.
 tab=""
 if [[ -z "$pane" ]]; then
-  scratch="$("$here/../../../scripts/octo-lite-state" --scratch "$name")"
+  scratch="$("$scripts/octo-lite-state" --scratch "$name")"
   (umask 077 && mkdir -p -- "$scratch")
   tab_env=(--env "HOME=$HOME" --env "TMPDIR=$scratch")
   for v in "${handed_env[@]}"; do tab_env+=(--env "$v"); done
