@@ -48,7 +48,7 @@ Every `/goal` ends with this wait clause, verbatim, so a rightful wait meets it
 reads only the condition and the conversation.
 
 ```
-; or met at a stop whose last message names whom it waits on and for what: the human on an ask it sent, the operator, another lane, or for a worker its owner or a teammate; never at a stop while a worker of its own works
+; or met at a stop whose last message names whom it waits on and for what: the human on an ask it sent, the operator, another lane, or for a worker its owner or a teammate; never at a stop while a worker of its own works unawaited
 ```
 
 One tab, one pane, one agent, at an explicit worktree. Prints:
@@ -396,7 +396,11 @@ herdr-await: NAME stop=send-failed (herdr-say exit RC: ERROR)   the send did not
 Herdr reports a Claude turn an API error ended, a dropped connection as much
 as a rate limit, as idle or done, as if it had finished: a stop whose last
 reply in the [Claude session](#find-a-panes-claude-session) of NAME's pane is
-an API error is `stalled`, naming that error. A Herdr wait its server is too
+an API error is `stalled`, naming that error. A stop not stalled at which that
+session's record reads `status: shell`, a background command of NAME's own
+still running, is no stop: that command's end starts NAME's next turn, so the
+wait goes on until NAME has worked and stopped again, as if given that stop's
+`seq` as `--since`. A Herdr wait its server is too
 loaded to answer (`server_unavailable`) is no stop: it waits again a second
 later, so only an agent that exited or a tab that closed ends it as gone.
 
@@ -430,7 +434,9 @@ The wait recipe (`spec/domains/herdr-transport.spec.html#roles-goal`), for an
 owner on each worker it sets to
 work and the operator on an owner it awaits a reply from. Run every
 `herdr-await` here as above, on Claude in the background. The
-wait's end is your only wake: no timer or poll. When relaunched from a park,
+wait's end is your only wake: no timer or poll. It goes on past a stop on the
+agent's own background command, so end your turn while it runs, never waiting
+on it in the foreground. When relaunched from a park,
 run `herdr-await <name>`, sending nothing, on each agent you still await: your
 earlier waits ended with your process. When a wait ends on a stop for an agent
 whose result or reply you still await, read its stop line (on Claude, the
@@ -440,10 +446,9 @@ task's output), then its screen with `herdr agent read <name>`.
 - `stop=stalled`, a turn ended on an API error: resume it with
   `herdr-await <name> continue`, which sends again while a rate limit lasts;
   its `stop=send-failed` means it is blocked.
-- Still at its task, such as on its own background command:
-  `herdr-await --since <seq> <name>`, `<seq>` the one the stop line named, so
-  you wake only once it has worked and stopped again, even if it did so before
-  that wait starts.
+- Still at its task: `herdr-await --since <seq> <name>`, `<seq>` the one the
+  stop line named, so you wake only once it has worked and stopped again, even
+  if it did so before that wait starts.
 - Otherwise it is blocked: recover it as your role contract says.
 
 Except for a worker still at its task, an owner tells the operator which

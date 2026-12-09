@@ -465,6 +465,7 @@ The <a href="./herdr-transport.spec.html#roles-every-role">every-role part</a> s
 <p data-anchor="roles-background" id="roles-background">A command an octo-lite agent runs that may take longer than about half a minute runs in the background, so no agent sits blocked on a command while the human, the fleet operator, or a lane waits on it.
 Such commands include a disk sweep, a remote agent's run, a production read, a build, a test run, and a search over many files, such as agents' transcripts; only a command that returns in seconds runs in the foreground.
 The agent starts it as a background task of its own, whose end its CLI tells it, such as Claude's background shell command, then goes on with its other work, or ends its turn when none is left, and reads the command's result once told it ended, never waiting on it or polling its output in the foreground.
+Its <a href="./herdr-transport.spec.html#roles-goal-wait">goal check</a> lets that stop stand, and its owner's <a href="./herdr-transport.spec.html#transport-await">wait</a> on it reads that stop as none.
 The <a href="./herdr-transport.spec.html#roles-every-role">every-role part</a> states this once, for every role, the fleet operator's included.</p>
 <p data-anchor="roles-one-source" id="roles-one-source">Link to the source, edit the source: every fact, rule, or decision has one source, and anything else that needs it links that source at its anchor and never restates it, so nothing drifts from it.
 A change, or a fix for a wrong line, is made in the source, never as a correction beside a copy.
