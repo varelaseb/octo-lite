@@ -60,6 +60,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -159,6 +160,8 @@ case "$sub" in
     echo "{\"result\":{\"process_info\":{\"pane_id\":\"$4\",\"shell_pid\":${FAKE_SHELL_PID:-null}}}}" ;;
   "agent list")
     echo "${FAKE_AGENT_LIST:-{\}}" ;;
+  "pane list")
+    echo "${FAKE_PANE_LIST:-{\}}" ;;
   "tab close"|"workspace close")
     # Herdr then finds no agent it closed, by name or pane id, and takes
     # longer than a wait's bound to return, so a wait not ended before the
@@ -1211,9 +1214,9 @@ class HerdrWrapperTest(unittest.TestCase):
 
     # --- close -----------------------------------------------------------
 
-    def tagged(self, tab, space="w-none", **env):
+    def tagged(self, tab, space="w-none", cwd=None, **env):
         # setsid, like a detached command child that survives its tab
-        p = subprocess.Popen(["sleep", "600"], start_new_session=True,
+        p = subprocess.Popen(["sleep", "600"], start_new_session=True, cwd=cwd,
                              env={**self.env, "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": space, **env})
         self.addCleanup(lambda: (p.kill(), p.wait()))
         return p
@@ -1243,7 +1246,8 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertTrue(self.gone(mine), "a tab-tagged process survived herdr-close")
         self.assertEqual(mine.returncode, -signal.SIGTERM)
         self.assertIsNone(other.poll(), "killed a process from another tab")
-        self.assertEqual(self.closed_line(r.stdout), {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1})
+        self.assertEqual(self.closed_line(r.stdout),
+                         {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1, "removed": [], "kept": []})
         self.assertEqual(r.stderr, "", "unreadable /proc entries must be silent")
 
     def test_close_of_a_space_ends_every_process_started_in_it(self):
@@ -1256,7 +1260,8 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotIn("tab close", self.log.read_text())
         self.assertTrue(self.gone(owner) and self.gone(worker), "a space process survived herdr-close")
         self.assertIsNone(other.poll(), "killed a process from another space")
-        self.assertEqual(self.closed_line(r.stdout), {"kind": "closed", "space": space, "close_rc": 0, "killed": 2})
+        self.assertEqual(self.closed_line(r.stdout),
+                         {"kind": "closed", "space": space, "close_rc": 0, "killed": 2, "removed": [], "kept": []})
 
     def test_close_stops_only_processes_of_the_callers_session(self):
         # spec/domains/herdr-transport.spec.html#acceptance-session-close:
@@ -3311,7 +3316,8 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertTrue(self.gone(worker))
         self.assertFalse(mine.exists(), "the closed worker's scratch folder is left")
         self.assertEqual(self.tree(owner), {"tmp.x1": None, "tmp.x1/run.log": "made"})
-        self.assertEqual(self.closed_line(r.stdout), {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1})
+        self.assertEqual(self.closed_line(r.stdout),
+                         {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1, "removed": [], "kept": []})
 
     def test_close_removes_a_scratch_folder_holding_folders_its_agent_made_read_only(self):
         # acceptance-disk-scratch-read-only, scratch-end,
@@ -3451,6 +3457,121 @@ class HerdrWrapperTest(unittest.TestCase):
             live.kill()
             live.wait()
 
+    def serving(self, folder):
+        # A server answering with the files of its working folder, folder, as
+        # Python's does; its port.
+        p = subprocess.Popen([sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1"], cwd=folder,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                             env=self.env)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        return int(re.search(r"port (\d+)", p.stdout.readline()).group(1))
+
+    def answer(self, port, name):
+        # What the server on port answers for file name.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/{name}", timeout=10) as r:
+            return r.read().decode()
+
+    def test_close_keeps_a_scratch_folder_a_service_its_agent_started_works_in(self):
+        # acceptance-disk-scratch-close-cwd, scratch-end: started apart from
+        # the worker's tab, so it outlives it, its working folder in the
+        # worker's scratch folder, its TMPDIR elsewhere.
+        tab = f"w1:t-{uuid.uuid4()}"
+        folder = self.made(self.folder("implementer-ann-1"), "site/index.html")
+        worker = self.tagged(tab, "w1", TMPDIR=str(folder))
+        port = self.serving(folder / "site")
+        r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True,
+                           env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"))})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.gone(worker))
+        self.assertEqual(self.tree(folder), {"site": None, "site/index.html": "made"})
+        self.assertEqual(self.answer(port, "index.html"), "made")
+
+    def stale(self, *paths):
+        # Each of paths, and everything under it, last changed 3 days ago.
+        then = time.time() - 3 * 86400
+        for path in paths:
+            for p in (path, *path.rglob("*")):
+                os.utime(p, (then, then), follow_symlinks=False)
+
+    def aged_out(self):
+        # Once every age-out a close or park of this test's Herdr session
+        # started apart has ended.
+        marks = {b"HERDR_CLOSE_AGEING=1", f"HERDR_SESSION={self.env['HERDR_SESSION']}".encode()}
+
+        def ageing():
+            for environ in Path("/proc").glob("[0-9]*/environ"):
+                try:
+                    if marks <= set(environ.read_bytes().split(b"\0")):
+                        return True
+                except OSError:
+                    pass
+            return False
+        self.assertTrue(self.until(lambda: not ageing()), "the age-out never ended")
+
+    def close_worker(self, **env):
+        # The owner closes a consumed worker, which made temporary files.
+        tab = f"w1:t-{uuid.uuid4()}"
+        worker = self.agent_in("implementer-ann-1", tab, "w1")
+        r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True, env={
+            **self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1")), **env})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.closed_line(r.stdout)
+        self.aged_out()
+        self.assertFalse(worker.exists())
+
+    def test_a_close_ages_out_its_callers_own_scratch(self):
+        # acceptance-disk-scratch-age, scratch-age: the owner's own scratch
+        # folder, its TMPDIR, sheds each folder or file at its top in which
+        # nothing changed for 2 days; a folder written in today stays whole,
+        # though it and its other files are 3 days old. The age-out runs
+        # apart, and the close prints only its line.
+        owner = self.made(self.folder("ann45"), "old/frames/1.png", "old.log", "today/old.log", "today/deep/new.log")
+        self.stale(owner / "old", owner / "old.log", owner / "today")
+        (owner / "today/deep/new.log").write_text("today")
+        self.close_worker(TMPDIR=str(owner))
+        self.assertEqual(self.tree(owner), {"today": None, "today/deep": None, "today/deep/new.log": "today",
+                                            "today/old.log": "made"})
+
+    def test_the_age_out_keeps_a_folder_a_live_process_works_in(self):
+        # acceptance-disk-scratch-age-in-use, scratch-age: a server the owner
+        # started has a folder under one at its scratch's top as its working
+        # folder, a suite has another for TMPDIR, each unchanged for 3 days.
+        owner = self.made(self.folder("ann45"), "site/public/index.html", "tmp.run/x", "old/run.log")
+        self.stale(owner / "site", owner / "tmp.run", owner / "old")
+        port = self.serving(owner / "site/public")
+        suite = subprocess.Popen(["sleep", "600"], start_new_session=True,
+                                 env={**self.env, "TMPDIR": str(owner / "tmp.run")})
+        self.addCleanup(lambda: (suite.kill(), suite.wait()))
+        self.close_worker(TMPDIR=str(owner))
+        self.assertEqual(self.tree(owner), {"site": None, "site/public": None, "site/public/index.html": "made",
+                                            "tmp.run": None, "tmp.run/x": "made"})
+        self.assertEqual(self.answer(port, "index.html"), "made")
+        self.assertIsNone(suite.poll())
+
+    def test_a_close_from_no_scratch_folder_ages_nothing_out(self):
+        # scratch-age, scratch-old: a caller whose TMPDIR is no scratch
+        # folder, as the box's own or an agent's from before the update, has
+        # nothing aged out.
+        box = self.made(Path(self.tmp.name) / "box-tmp", "old/run.log")
+        self.stale(box / "old")
+        self.close_worker(TMPDIR=str(box))
+        self.assertEqual(self.tree(box), {"old": None, "old/run.log": "made"})
+
+    def test_a_park_ages_out_its_callers_own_scratch_and_keeps_the_parked_agents(self):
+        # acceptance-disk-scratch-age-operator, scratch-age,
+        # acceptance-disk-own-only-rule: the fleet operator parks a lane owner
+        # idle at a human gate; the parked owner's scratch, as stale, is not
+        # the caller's.
+        ops = self.made(self.folder("ops"), "old/run.log")
+        owner = self.made(self.folder("ann45"), "old/run.log")
+        self.stale(ops / "old", owner / "old")
+        p, r, *_ = self.park(name="ann45", agent="orchestrator", TMPDIR=str(ops))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.aged_out()
+        self.assertEqual(self.tree(ops), {})
+        self.assertEqual(self.tree(owner), {"old": None, "old/run.log": "made"})
+
     def test_closing_an_agent_started_before_the_update_removes_no_file(self):
         # acceptance-disk-scratch-old, scratch-old: it has no scratch folder,
         # in the home or the cache folder, and the close ends it and its
@@ -3466,7 +3587,8 @@ class HerdrWrapperTest(unittest.TestCase):
                            env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"))})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(self.gone(old))
-        self.assertEqual(self.closed_line(r.stdout), {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1})
+        self.assertEqual(self.closed_line(r.stdout),
+                         {"kind": "closed", "tab": tab, "close_rc": 0, "killed": 1, "removed": [], "kept": []})
         self.assertEqual((self.tree(self.scratch), self.tree(self.cached), self.tree(box)), before)
 
     def test_close_removes_the_scratch_folder_an_earlier_octo_lite_put_in_the_cache_folder(self):
@@ -3599,14 +3721,97 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertIsNone(other.poll())
 
-    def test_close_removes_no_packages(self):
-        # park-close: a closed worker's worktree goes whole once integrated.
-        tree = self.lane(self.checkout())
-        before = self.tree(tree)
-        r = subprocess.run([str(CLOSE), "w1:t2"], capture_output=True, text=True, cwd=tree, env={
-            **self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", "w1:t2", "w1"))})
+    def close_in(self, tree, caller=None, listed=True):
+        # The owner, working in folder caller, closes the worker of a new tab,
+        # whose pane works in folder tree, as Herdr gives it, beside the
+        # owner's own pane; Herdr lists no agent in it once parked, unlisted.
+        # The closed line, with the worker's process, which works in tree.
+        space = f"w-{uuid.uuid4()}"
+        tab = f"{space}:t2"
+        worker = self.tagged(tab, space, cwd=tree)
+        panes = [(f"{space}:t1", caller or self.tmp.name), (tab, tree)]
+        r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True, cwd=caller or self.tmp.name, env={
+            **self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, space)) if listed else "{}",
+            "FAKE_PANE_LIST": json.dumps({"result": {"panes": [
+                {"pane_id": f"{t}-p", "tab_id": t, "workspace_id": space, "cwd": str(cwd)} for t, cwd in panes]}})})
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.gone(worker))
+        return self.closed_line(r.stdout)
+
+    def committed(self, tree):
+        # tree with its ticket's work committed: no uncommitted work, only
+        # packages and build output Git ignores.
+        self.git(tree, "add", "notes.txt")
+        self.git(tree, "commit", "-qm", "ticket")
+        return tree
+
+    def test_close_removes_its_agents_own_lane_worktree_and_keeps_its_branch(self):
+        # acceptance-disk-close-worktree, close-worktree, close-worktree-line,
+        # park-close: the worker works in a folder of its own worktree, live
+        # or parked; the lane's worktree, where the owner works, is unchanged.
+        repo = self.checkout()
+        lane = self.committed(self.lane(repo))
+        before = self.tree(lane)
+        for listed in (True, False):
+            mine = self.committed(self.lane(repo, branch=f"ann1-{listed}")).resolve()
+            head = self.git(mine, "rev-parse", "HEAD")
+            line = self.close_in(mine / "web", caller=lane, listed=listed)
+            self.assertFalse(mine.exists(), "the closed worker's worktree is left")
+            self.assertEqual((line["removed"], line["kept"]), ([str(mine)], []))
+            self.assertEqual(self.git(repo, "rev-parse", f"ann1-{listed}"), head)
+            self.assertEqual(self.tree(lane), before)
+
+    def test_close_keeps_a_worktree_holding_uncommitted_work_and_names_it_kept(self):
+        # acceptance-disk-close-worktree-dirty, close-worktree-line: a tracked
+        # file changed, or a file Git neither tracks nor ignores.
+        repo = self.checkout()
+        for work in ("changed", "untracked"):
+            tree = self.lane(repo, branch=f"ann1-{work}").resolve()
+            if work == "changed":
+                self.committed(tree)
+                (tree / "web/app.js").write_text("uncommitted")
+            before = self.tree(tree)
+            line = self.close_in(tree)
+            self.assertEqual((line["removed"], line["kept"]), ([], [str(tree)]), work)
+            self.assertEqual(self.tree(tree), before, work)
+
+    def test_close_keeps_the_lane_worktree_its_owner_works_in(self):
+        # acceptance-disk-close-worktree-shared, close-worktree,
+        # acceptance-disk-own-only-rule: the integrator works in the lane's
+        # worktree, as the owner does, closing it from there, or from
+        # elsewhere while its Claude, or a server another agent started,
+        # works in a folder in it.
+        tree = self.committed(self.lane(self.checkout())).resolve()
+        before = self.tree(tree)
+        line = self.close_in(tree, caller=tree)
+        self.assertEqual((line["removed"], line["kept"]), ([], [str(tree)]))
+        live = subprocess.Popen(["sleep", "600"], cwd=tree / "web", start_new_session=True,
+                                env={**self.env, "HERDR_TAB_ID": "w-other:t1", "HERDR_WORKSPACE_ID": "w-other"})
+        self.addCleanup(lambda: (live.kill(), live.wait()))
+        line = self.close_in(tree)
+        self.assertEqual((line["removed"], line["kept"]), ([], [str(tree)]))
         self.assertEqual(self.tree(tree), before)
+        self.assertIsNone(live.poll())
+
+    def test_close_keeps_a_main_checkout_and_an_install_clone(self):
+        # acceptance-disk-close-worktree-main, acceptance-disk-main-rule,
+        # close-worktree: the agent works in the box's main checkout on its
+        # main branch, in a linked worktree on it, or in a live install clone
+        # on a branch of its own; each stays, every file unchanged, and the
+        # line names none.
+        main = self.install(self.checkout())
+        repo = self.checkout()
+        self.git(repo, "checkout", "-q", "-b", "side")
+        linked = Path(self.tmp.name) / "_main"
+        self.git(repo, "worktree", "add", "-q", str(linked), "main")
+        clone = Path(self.tmp.name) / "octo-lite"
+        self.git(self.tmp.name, "clone", "-q", str(self.checkout()), str(clone))
+        self.git(clone, "checkout", "-q", "-b", "ann7")
+        for tree in (main, self.install(linked), self.install(clone)):
+            before = self.tree(tree)
+            line = self.close_in(tree)
+            self.assertEqual((line["removed"], line["kept"]), ([], []), tree)
+            self.assertEqual(self.tree(tree), before, tree)
 
     def test_a_cleanup_removes_only_what_its_own_lane_or_agent_made(self):
         # Project rule acceptance-disk-own-only-rule: another lane's agent has

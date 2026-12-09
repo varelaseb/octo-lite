@@ -147,21 +147,38 @@ as news of an agent spawned again under the same name
 Then it removes the scratch folder of each agent in it, a parked one's
 included: the `TMPDIR` its tab gave the processes it tags, read before the
 close, unless a live process outside what it closed still has it, or a folder
-under it, for `TMPDIR`. Ids repeat across sessions and that read takes every
-session's processes, so it also reads the folder of another session's agent
-under the same ids, whose own folder that agent keeps; an agent spawned again
-under the name of one whose tab is still open shares the folder, as the Herdr
-server may, and keeps it too. One it closed still running at 5s keeps none.
+under it, as its working folder or `TMPDIR`, as a service the agent started
+there that outlives the tab does. Ids repeat across sessions and that read
+takes every session's processes, so it also reads the folder of another
+session's agent under the same ids, whose own folder that agent keeps; an
+agent spawned again under the name of one whose tab is still open shares the
+folder, as the Herdr server may, and keeps it too. One it closed still
+running at 5s keeps none.
 An agent spawned before scratch folders has none, so its close removes nothing
 (`spec/domains/disk.spec.html#scratch-end`, `#acceptance-disk-own-only-rule`).
+It also removes the worktree each pane in it works in, a parked agent's
+included, by the working folder `herdr pane list` gives the pane before the
+close: only the agent's own lane worktree, as a park counts one (below), and
+only while no live process outside what it closed works in it, your own shell
+included, so the lane worktree you share with the integrator you close stays.
+`git worktree remove`, never forced, keeps one holding uncommitted work or a
+file Git neither tracks nor ignores, and the branch stays
+(`spec/domains/disk.spec.html#close-worktree`).
 Another caller's wait on it ends as gone at its bound. Parking (below) closes
 nothing. Run it from outside
 what it closes: the spawner closes a tab, the operator closes a finished lane's
 own space, or only its owner tab when the lane started in a shared space.
-Prints one closed hand-off line (`at kind tab|space close_rc killed`;
+Prints one closed hand-off line (`at kind tab|space close_rc killed removed
+kept`, the last two the worktrees it removed and kept;
 `spec/domains/herdr-transport.spec.html#transport-close-line`), which an owner
 closing a consumed worker appends to the lane's hand-off log, and exits with
 the close status.
+
+A close or a park also starts, apart, the age-out of your own scratch folder,
+your `TMPDIR` when that is one: each folder or file at its top unchanged for 2
+days that no live process has, or a folder under it, as its working folder or
+`TMPDIR`, goes whole. It never delays the close or adds to its output
+(`spec/domains/disk.spec.html#scratch-age`).
 
 ## Park an idle agent
 
@@ -191,7 +208,8 @@ A park also frees the installed packages of the agent's own lane worktree:
 the `node_modules` folders Git ignores in the worktree it works in, only when
 that is a Git linked worktree, off its repository's main branch (the one
 `origin/HEAD` names, else `main`), that no live process but the pane's shell
-works in once the agent has ended. A main checkout, an install clone, and a
+has, or a folder under it, as its working folder or `TMPDIR` once the agent
+has ended. A main checkout, an install clone, and a
 worktree another agent or a server the parked one left running works in keep
 theirs, and every other file stays. The resumed agent links main's again or
 installs its own, as the every-role part's packages rule says
