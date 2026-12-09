@@ -13,7 +13,7 @@
 <h1>Herdr transport</h1>
 <nav><a href="../index.spec.html">Specifications</a> / Herdr transport</nav>
 <p data-anchor="header-scope" id="header-scope">This spec states how octo-lite places, messages, awaits, parks, and resumes lane agents over Herdr, one Herdr session at a time.</p>
-<p data-anchor="header-related" id="header-related">Lane records, hand-off logs, delivery, and human gates are in the <a href="./octo-lite.spec.html">octo-lite</a> spec; what disk an agent keeps, and what its close or park removes, is in the <a href="./disk.spec.html">Disk</a> spec.</p>
+<p data-anchor="header-related" id="header-related">Lane records, hand-off logs, delivery, and human gates are in the <a href="./octo-lite.spec.html">octo-lite</a> spec; what disk an agent keeps, and what its close or park removes, is in the <a href="./disk.spec.html">Disk</a> spec; which process an out-of-memory kill takes is in the <a href="./memory.spec.html">Memory</a> spec.</p>
 </header>
 
 <section data-spec-section="user-stories" data-anchor="user-stories" id="user-stories">
@@ -257,6 +257,7 @@ An agent given a <code>/goal</code> gets it after its brief: its spawner sends t
 So the agent never acts on its goal before it has read its brief, and the spawner's <a href="#transport-await">wait</a> on it starts with the goal.</p>
 <p data-anchor="transport-spawn-current" id="transport-spawn-current">Before it starts the agent, <code>herdr-spawn</code> runs the install's after-pull step when its clone moved since the install last ran, printing a failing step and going on, as <a href="./install.spec.html#install-after-pull">after-pull</a> states.</p>
 <p data-anchor="transport-spawn-scratch" id="transport-spawn-scratch"><code>herdr-spawn</code> gives each agent its own <a href="./disk.spec.html#scratch-folder">scratch folder</a> as <code>TMPDIR</code>, and <code>herdr-close</code> removes it when it closes that agent; a park keeps it, and removes the installed packages of the agent's own worktree unless a process the park keeps still uses them (<a href="./disk.spec.html#park-modules">parking</a>).</p>
+<p data-anchor="transport-spawn-memory" id="transport-spawn-memory"><code>herdr-spawn</code> starts each agent unprotected from the out-of-memory killer, whatever the Herdr server's protection, so an out-of-memory kill takes the lane process holding the most memory (<a href="./memory.spec.html#score-agent">lane score</a>).</p>
 <p data-anchor="transport-spawn-fail" id="transport-spawn-fail">A failed spawn closes the tab it created, and a failed <code>octo-lite-start</code> closes the lane space it created, so no orphan is left.
 <code>herdr-spawn</code> answers the agent's startup trust dialog at the pane, confirming only once the affirmative row is selected and never a refusal; a dialog that does not clear fails the spawn closed.</p>
 <p data-anchor="transport-no-ack" id="transport-no-ack">There is no acknowledgement step, inbox, or drain.</p>

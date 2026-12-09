@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory</title>
+<link rel="stylesheet" href="../.style/spec.css">
+<script defer src="../.viz/runtime.js"></script>
+</head>
+<body>
+<article class="spec" data-spec-version="1" data-spec-contract="shaped-sections-v1">
+<header data-anchor="header" id="header">
+<h1>Memory</h1>
+<nav><a href="../index.spec.html">Specifications</a> / Memory</nav>
+<p data-anchor="header-scope" id="header-scope">This spec states how octo-lite keeps a box's memory: which process an out-of-memory kill takes when a lane's run uses up the box's memory, and the warning the operator gets before it runs out.</p>
+<p data-anchor="header-related" id="header-related">Spawning agents is in the <a href="./herdr-transport.spec.html#transport-spawn-memory">Herdr transport</a> spec; the hook that checks memory is in the <a href="./command-time.spec.html">Command time</a> spec; how heavy jobs share the box's memory, and the limit each runs under, is in the <a href="./box-lock.spec.html#lock-limit">Box lock</a> spec; the disk warning this one mirrors is in the <a href="./disk.spec.html#warning">Disk</a> spec.</p>
+</header>
+
+<section data-spec-section="user-stories" data-anchor="user-stories" id="user-stories">
+<h2>User stories</h2>
+<p data-user-story data-anchor="user-story-memory-kill" id="user-story-memory-kill" data-user-facing="true" data-guided-journey="no">As an operator, when a lane's run uses up my box's memory, the out-of-memory kill takes the lane process holding the most of it, never sshd, the Herdr server, or my box's services, so one runaway test never cuts me off from my box or stops every lane.</p>
+<p data-user-story data-anchor="user-story-memory-warning" id="user-story-memory-warning" data-user-facing="true" data-guided-journey="no">As an operator, I am told when my box's memory runs low, before anything is killed, with the processes holding the most of it and the lane each runs for, so I can ask that lane to stop its run, and the warning only tells me: it never stops, blocks, or changes anything.</p>
+</section>
+
+<section data-spec-section="acceptance" data-anchor="acceptance" id="acceptance">
+<h2>Acceptance criteria</h2>
+<p data-acceptance-criterion data-anchor="acceptance-memory-score-agent" id="acceptance-memory-score-agent" data-story="user-story-memory-kill"><span data-acceptance-scenario>Given an operator whose box protects its Herdr server from the out-of-memory killer, a fixture that must be added to provide it, When a lane owner spawns a worker, then the worker starts a test,</span> <span data-acceptance-observable>Then neither the worker nor its test is protected from the out-of-memory killer, and the Herdr server still is: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-score-kill" id="acceptance-memory-score-kill" data-story="user-story-memory-kill"><span data-acceptance-scenario>Given an operator whose box protects its Herdr server from the out-of-memory killer, a fixture that must be added to provide it, When a lane owner spawns a worker, then the worker runs a test that takes more memory than the box has,</span> <span data-acceptance-observable>Then the out-of-memory kill ends that test's process, and sshd, the Herdr server, the box's services, and every agent run on: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-score-resume" id="acceptance-memory-score-resume" data-story="user-story-memory-kill"><span data-acceptance-scenario>Given an operator who updates octo-lite while a lane owner's parked worker sits in a pane its Herdr server protects from the out-of-memory killer, a fixture that must be added to provide it, When the owner sends the worker a message, then the resumed worker starts a test,</span> <span data-acceptance-observable>Then neither the worker nor its test is protected from the out-of-memory killer: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-first" id="acceptance-memory-warn-first" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given an operator on a box with memory to spare, a fixture that must be added to provide it, When a lane worker's test takes the box's memory under 15% available, then a lane agent runs a command,</span> <span data-acceptance-observable>Then the operator gets one message saying how much memory is available of the box's total, and naming the three processes holding the most of it, each with its size, and the worker's test with the worker, its pane, and its lane: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-once" id="acceptance-memory-warn-once" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given an operator told that its box's memory is under 15% available, When lane agents run more commands for the next 20 minutes while memory stays under 20% available,</span> <span data-acceptance-observable>Then that one message is the only memory message the operator has: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-again" id="acceptance-memory-warn-again" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given an operator told that its box's memory is under 15% available, When memory is freed to over 20% available, then a lane worker's test takes it under 15% again, then a lane agent runs a command,</span> <span data-acceptance-observable>Then the operator gets a new memory message: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-quiet-ends" id="acceptance-memory-warn-quiet-ends" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given an operator told that its box's memory is under 15% available, When memory stays under 15% available for 30 minutes, then a lane agent runs a command,</span> <span data-acceptance-observable>Then the operator gets a new memory message naming the processes holding the most memory then: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-failed-send" id="acceptance-memory-warn-failed-send" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given an operator whose box's memory is just over 15% available, and whose first memory message fails to send, needs an induced failure: the first send to the operator's pane fails, When a lane worker's test takes memory under 15% available, then lane agents run commands for the next 5 minutes while memory stays under 15%,</span> <span data-acceptance-observable>Then the operator gets the memory message: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-no-operator" id="acceptance-memory-warn-no-operator" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given an agent in a Herdr session with no operator, on a box whose memory is just over 15% available, a fixture that must be added to provide it, When the agent runs a command that takes memory under 15% available,</span> <span data-acceptance-observable>Then the agent is told, beside that command's result, how much memory is available of the box's total: no screen shows it.</span></p>
+<p data-acceptance-criterion data-anchor="acceptance-memory-warn-inform" id="acceptance-memory-warn-inform" data-story="user-story-memory-warning"><span data-acceptance-scenario>Given a lane agent on a box whose memory is under 15% available, a fixture that must be added to provide it, When the agent runs a command,</span> <span data-acceptance-observable>Then the command runs and its result reaches the agent as it would without the warning, and every process on the box runs on: no screen shows it.</span></p>
+</section>
+
+<section data-spec-section="modular-boundaries" data-anchor="modular-boundaries" id="modular-boundaries">
+<h2>Modular boundaries</h2>
+<p data-modular-boundary data-anchor="boundary-memory-score" id="boundary-memory-score">
+<span data-boundary-responsibility><code>herdr-spawn</code> owns the out-of-memory score each agent it starts runs at.</span>
+<span data-boundary-seam>The caller-facing seam is the score of the pane's shell, which the agent and every process it starts inherit, and which the out-of-memory killer, and a box's own early killer such as earlyoom, read to choose what to end.</span>
+<span data-boundary-dependency>Direction is external-provider: it depends on Linux's per-process score, which a process may raise for its own user's processes but only the system may lower; the Herdr server, and every role and skill, depend on none of it.</span>
+<span data-boundary-scope>Observable scope: the score of each agent's pane and of every process the agent starts.</span>
+</p>
+<p data-modular-boundary data-anchor="boundary-memory-warning" id="boundary-memory-warning">
+<span data-boundary-responsibility>octo-lite's command-time hook owns checking the box's memory after each shell command, and sending the warning.</span>
+<span data-boundary-seam>The caller-facing seam is the message the operator's pane receives, or, with no operator, the line beside the agent's command.</span>
+<span data-boundary-dependency>Direction is external-provider: the hook depends on the kernel's count of available memory and of each process's memory, <code>herdr-say</code>, Herdr's record of each agent's name, and each session's <code>operator.toml</code> and <a href="./octo-lite.spec.html#lane-record">lane records</a>; nothing depends on the warning.</span>
+<span data-boundary-scope>Observable scope: the operator's messages and the agent's command line.</span>
+</p>
+</section>
+
+<section data-anchor="score" id="score">
+<h2>Lane score</h2>
+<p data-anchor="score-why" id="score-why">The out-of-memory killer ends the process its score ranks first, mostly by the memory it holds, and a process inherits the score adjustment of the process that started it, <code>oom_score_adj</code>.
+A box that protects its Herdr server, as one at -900 is, so passes that protection to every pane's shell, and through it to every agent and test it starts: an out-of-memory kill then passes over the lane's runaway test and ends the box's small unprotected processes instead, such as sshd and its services, one after another.</p>
+<p data-anchor="score-agent" id="score-agent">Before <code>herdr-spawn</code> starts an agent in a pane, as a spawn, a resume, and a reload each do, it raises the score adjustment of that pane's shell to 0 when it is lower.
+The agent, and every process the agent starts, then runs at 0 or higher, and is never protected from the out-of-memory killer, so the process holding the most memory goes first.
+A pane already at 0 or higher keeps its score.</p>
+<p data-anchor="score-server" id="score-server">The Herdr server keeps its own score, so a box that protects it keeps it, and with it every pane, alive.</p>
+<p data-anchor="score-old" id="score-old">An agent started before its box had this keeps the score it started with until its next start in its pane, as its resume, so a box updates octo-lite whenever it is ready, with nothing to migrate.</p>
+</section>
+
+<section data-anchor="warning" id="warning">
+<h2>Memory warning</h2>
+<p data-anchor="warning-check" id="warning-check">After each shell command any agent runs, octo-lite's <a href="./command-time.spec.html#time-line">command-time hook</a> also reads how much of the box's memory is available, as <code>free</code> shows it in its available column, as a share of the box's total.
+The read is cheap and needs no timer or service: the agents' own commands check it, as they <a href="./disk.spec.html#warning-check">check the disk</a>.</p>
+<p data-anchor="warning-low" id="warning-low">When less than 15% of the box's memory is available, the session's operator, the pane in its <code>operator.toml</code>, gets one message by <code>herdr-say</code>, before the out-of-memory killer, or a box's own early killer at its default of 10%, acts.
+It says how much memory is available of the box's total, names the three processes holding the most of it, each with its size and its command, and says that nothing was stopped.</p>
+<p data-anchor="warning-holder" id="warning-holder">For a process of a lane agent, one whose environment names the Herdr pane it runs for, as every process an agent starts does, the message names the agent, its pane, and its lane, found as a <a href="./disk.spec.html#warning-scratch-agent">scratch folder's agent</a> is.
+A process that names none, such as a box's service, is named by its command alone.</p>
+<figure data-anchor="warning-table-figure">
+<h3 data-anchor="warning-table-heading">When the operator is told</h3>
+<div class="table-scroll" data-anchor="warning-table-wrap">
+<table data-anchor="warning-table">
+<thead><tr><th>A command finds memory available</th><th>The session's operator</th></tr></thead>
+<tbody>
+<tr data-anchor="warning-row-first"><td>Under 15%, not told since memory was last over 20%</td><td>Is told.</td></tr>
+<tr data-anchor="warning-row-quiet"><td>Under 20%, told less than 30 minutes ago</td><td>Is not told again.</td></tr>
+<tr data-anchor="warning-row-reminder"><td>Under 15%, told 30 minutes ago or more</td><td>Is told again, naming the processes holding the most memory then.</td></tr>
+<tr data-anchor="warning-row-rearm"><td>Over 20%</td><td>Is not told, and is told the next time memory is under 15%.</td></tr>
+<tr data-anchor="warning-row-failed"><td>Under 15%, its last message failed to send</td><td>Is told by a later command's check, a few minutes on.</td></tr>
+</tbody>
+</table>
+</div>
+<figcaption data-anchor="warning-table-caption">Memory that hovers near 15% is told once each 30 minutes at most, and memory freed past 20% is told afresh the next time it runs low.</figcaption>
+</figure>
+<p data-anchor="warning-session" id="warning-session">Each session's operator is told on its own, as for the disk.</p>
+<p data-anchor="warning-no-operator" id="warning-no-operator">In a session with no operator, the agent whose command found memory under 15% is told instead, in that command's line, saying how much memory is available of the box's total.</p>
+<p data-anchor="warning-inform" id="warning-inform">The warning only informs, as every hook octo-lite registers does (<a href="./command-time.spec.html#acceptance-hooks-inform-rule">rule</a>): it never stops, blocks, or changes anything, and the operator decides what to stop and asks the lane running it.
+A failed check adds nothing, and the command and its result are as they would be without it.</p>
+</section>
+
+<section data-anchor="not-built" id="not-built">
+<h2>Not built</h2>
+<p data-anchor="not-built-list" id="not-built-list">octo-lite keeps no per-lane memory budget and stops nothing itself: the box lock holds each heavy job to its share of the box's memory (<a href="./box-lock.spec.html#lock-limit">limit</a>), and the out-of-memory killer, with the lane score, ends a runaway process that runs outside it.
+It protects nothing: protecting the Herdr server, sshd, and the box's services is the box's own setup, since only the system may lower a score.
+It has no timer, service, or memory command: the agents' commands check the memory, as they check the disk.
+Its levels are no settings: as shares of the box's memory they fit a small box and a large one alike, with nothing to set, as the disk's levels do.</p>
+<p data-anchor="not-built-install" id="not-built-install">Install: the installer links and registers nothing new for this, since the wrapper and the hook it already installs carry it, so every install run still passes as the first (<a href="./install.spec.html#acceptance-install-again">rule</a>).</p>
+</section>
+</article>
+</body>
+</html>
