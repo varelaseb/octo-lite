@@ -11,12 +11,16 @@ Claude's PostToolUse and PostToolUseFailure inputs carry duration_ms. Codex's
 PostToolUse input has none, so its PreToolUse stamps the start by tool_use_id.
 Records live in octo-lite's state directory, one file per agent session;
 a new session drops every record older than a week but a disk mark, which
-lasts until the disk is under 80% full, or 10 GiB under its multiple.
+lasts until the disk is under 80% full, or 10 GiB under its multiple, and a
+memory mark, which lasts until memory is over 20% available.
 
 After each command it also reads how full the box's disk is, and warns the
 session's operator, or with none the agent, as the levels fill; at each new
 10 GiB of used space it sizes every agent's scratch folder and tells the
 owner of each one over 10 GiB (spec/domains/disk.spec.html#warning).
+It reads the box's available memory too, and under 15% tells the operator, or
+with none the agent, naming the processes holding the most of it
+(spec/domains/memory.spec.html#warning).
 
 Claude also runs it on StopFailure, each turn an API error ended: a lane
 agent's, with no wait on it, is told to the session's operator
@@ -52,6 +56,12 @@ TAIL = "Nothing was removed; each lane frees only what it made."
 # Used space between scratch sizings, and what a scratch folder holds past
 # which its agent's owner is told (disk.spec.html#warning-scratch, -owner).
 TEN = 10 * 2**30
+# Memory shares available: told under LOW, once until over ENOUGH or QUIET
+# seconds on; a failed send is due again RETRY seconds on, as the mark's age
+# says (memory.spec.html#warning-table). COMMAND: the characters of a
+# process's command it is named by, as a script passed whole is no line.
+LOW, ENOUGH, QUIET, RETRY, COMMAND = 15, 20, 30 * 60, 2 * 60, 80
+STOPPED = "Nothing was stopped."
 # What the fleet operator and lane owners load at start, in octo-lite's clone;
 # each operating model the box keeps is added from its onboarding file
 # (octo-lite.spec.html#roles-contract-notice).
@@ -240,6 +250,36 @@ def disk(store: Path) -> str | None:
     return f"octo-lite disk warning: {state}. {TAIL}" if told and not pane else None
 
 
+def memory(store: Path) -> str | None:
+    """The share of the box's memory available, as free's available column
+    shows it, told under LOW: to the operator by a detached sender, else
+    returned for the agent's line. The session's mark, made by the one agent
+    that tells, holds it quiet until memory is over ENOUGH, or it is QUIET
+    old. Only a message due starts a process."""
+    with open("/proc/meminfo") as f:
+        info = dict(line.split()[:2] for line in f)
+    total, available = int(info["MemTotal:"]), int(info["MemAvailable:"])
+    share = available * 100 / total
+    mark = store / f"memory.{name(os.environ.get('HERDR_SESSION') or 'default')}.told"
+    if share > ENOUGH:
+        mark.unlink(missing_ok=True)
+    if share >= LOW:
+        return None
+    try:
+        if mark.stat().st_mtime <= time.time() - QUIET:
+            mark.unlink()
+    except FileNotFoundError:
+        pass  # none, or another agent's check took it
+    if not first(mark):
+        return None
+    state = f"the box's memory is {int(share)}% available, {size(available)} of {size(total)}"
+    pane = operator()
+    if pane:
+        detach(sys.executable, __file__, "--memory-warning", pane, mark, state)
+        return None
+    return f"octo-lite memory warning: {state}. {STOPPED}"
+
+
 def operator(session: str | None = os.environ.get("HERDR_SESSION")) -> str | None:
     """The pane of Herdr session session's operator, by default the caller's,
     None with none."""
@@ -256,15 +296,20 @@ def detach(*argv: object) -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def environ(pid: str) -> dict:
+    """The environment process pid started with, {} for another user's or one ended."""
+    try:
+        text = Path("/proc", pid, "environ").read_bytes().decode(errors="replace")
+    except OSError:
+        return {}
+    return dict(var.partition("=")[::2] for var in text.split("\0"))
+
+
 def environs():
     """The environment each live process of the box's started with, but
     another user's."""
-    for environ in Path("/proc").glob("[0-9]*/environ"):
-        try:
-            text = environ.read_bytes().decode(errors="replace")
-        except OSError:
-            continue  # another user's, or ended
-        yield dict(var.partition("=")[::2] for var in text.split("\0"))
+    for proc in Path("/proc").glob("[0-9]*"):
+        yield environ(proc.name)
 
 
 def awaited(agent: set) -> bool:
@@ -344,9 +389,10 @@ def herdr_env(session: str | None) -> dict:
     return {**env, "HERDR_SESSION": session} if session else env
 
 
-def say(pane: str, message: str, env: dict | None = None) -> None:
-    subprocess.run([HERE.parent / "skills/herdr-comms/assets/herdr-say", pane, message], env=env,
-                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def say(pane: str, message: str, env: dict | None = None) -> int:
+    """herdr-say's exit: 0 for sent."""
+    return subprocess.run([HERE.parent / "skills/herdr-comms/assets/herdr-say", pane, message], env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
 
 def scratch_agents(root: Path) -> dict:
@@ -423,9 +469,31 @@ def tell(pane: str, state: str) -> None:
                        " what its runs no longer need, or stop the run that fills it.", herdr_env(session))
 
 
+def low(pane: str, mark: str, state: str) -> None:
+    """Detached from the hook: the memory warning, sent to the operator's
+    pane, naming the three processes holding the most memory, each with its
+    size and command, and a lane agent's with the agent, its pane, and its
+    lane (memory.spec.html#warning-holder). A failed send leaves the mark
+    due again RETRY on, for a later command's check (#warning-row-failed)."""
+    ps = subprocess.run(["ps", "-e", "-ww", "-o", "rss=,pid=,args="], capture_output=True, text=True).stdout
+    held = []
+    for kib, pid, command in sorted((line.split(None, 2) for line in ps.splitlines()),
+                                    key=lambda proc: int(proc[0]), reverse=True)[:3]:
+        command = command if len(command) <= COMMAND else command[:COMMAND] + "…"
+        env = environ(pid)
+        agent = f", of {who(env.get('HERDR_SESSION'), env['HERDR_PANE_ID'])[0]}" if env.get("HERDR_PANE_ID") else ""
+        held.append(f"`{command}` {size(int(kib))}{agent}")
+    if say(pane, f"octo-lite memory warning: {state}. Processes holding the most: {'; '.join(held)}. {STOPPED}"):
+        due = time.time() - QUIET + RETRY
+        os.utime(mark, (due, due))
+
+
 def main() -> None:
     if sys.argv[1:2] == ["--disk-warning"]:
         tell(*sys.argv[2:4])
+        return
+    if sys.argv[1:2] == ["--memory-warning"]:
+        low(*sys.argv[2:5])
         return
     event = json.load(sys.stdin)
     hook = event.get("hook_event_name")
@@ -449,10 +517,14 @@ def main() -> None:
     except Exception:
         warning = None  # inform only: a failed check adds nothing (disk.spec.html#warning-inform)
     try:
+        short = memory(store)
+    except Exception:
+        short = None  # inform only: a failed check adds nothing (memory.spec.html#warning-inform)
+    try:
         change = notice(event, since)
     except Exception:
         change = None  # inform only: a failed notice adds nothing (command-time.spec.html#time-row-contract-notice)
-    line = " ".join(filter(None, (line, warning, change)))
+    line = " ".join(filter(None, (line, warning, short, change)))
     if line:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": hook, "additionalContext": line}}))
