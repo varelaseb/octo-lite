@@ -81,15 +81,17 @@ scripts/install-octo-lite
 scripts/install-octo-lite --check
 scripts/install-octo-lite --after-pull
 scripts/install-octo-lite --move-aside PATH
+scripts/install-octo-lite --clear-operating-model
 ```
 
 `--check` reads the box, changes nothing, and names every problem it finds,
 never stopping at the first: a link missing or wrong, a leftover link of an
 earlier install, a pinned skill not installed or linked from two clones,
 missing hook entries, a version floor not met, a stale project skill link, a
-[key](#onboarding) missing or refused, or a part of [Aside's rails](#aside)
-missing. Each is one stderr line, the
-problem then `; fix: ` and the step that fixes it, and the check exits non-zero
+[key](#onboarding) missing or refused, a part of [Aside's rails](#aside)
+missing, or an open lane's repository left to
+[another repository's default operating model](spec/domains/install.spec.html#install-operating-model-check).
+Each is one stderr line, the problem then `; fix: ` and the step that fixes it, and the check exits non-zero
 when it finds any. Where one command fixes it, the step is that command alone,
 between backticks, quoted so a host can run it with no shell; any other step is
 words, each command in it between backticks. Every installer command a line
@@ -109,8 +111,9 @@ then installs as a plain run does. Its owner removes it from there. It moves
 only a path octo-lite links, and names any other as a problem.
 
 `--after-pull` installs as a plain run does, asking nothing, then verifies as
-`--check` does, all but keys, and exits non-zero when the verification fails,
-naming each problem with its fix as the check does. A host runs it after
+`--check` does, all but keys and the
+[operating model check](spec/domains/install.spec.html#install-operating-model-check),
+and exits non-zero when the verification fails, naming each problem with its fix as the check does. A host runs it after
 fast-forwarding this clone: every install publishes it as `after_pull` in the
 [onboarding file](#onboarding).
 When no host did, `herdr-spawn`, which `octo-lite-start` also runs, runs it
@@ -171,8 +174,8 @@ main checkout, whichever checkout the last install ran from, with the
 `--prefix`, `--state-home`, and `--project` that install resolved, each in full,
 so a lane worktree's teardown leaves it working and a host with another `HOME`
 or `XDG_STATE_HOME` runs it on the same box. Every run but `--check`, `--undo`,
-and `--operating-model` rewrites it, so the step a host runs next is the pulled
-clone's, and records beside it as `commit` the clone's commit it ran at;
+`--operating-model`, and `--clear-operating-model` rewrites it, so the step a
+host runs next is the pulled clone's, and records beside it as `commit` the clone's commit it ran at;
 `herdr-spawn` runs the step when the clone's commit differs. It also records as
 `checkouts` every checkout an install ran from that is still there, its own
 included, so a later run prunes a link into one once it is removed, such as a
@@ -186,7 +189,10 @@ argument list a host runs, with no shell, to learn octo-lite's setup problems:
 file's path appended, to record that file as the operating model of the
 repository whose clone holds it, in the `operating_models` table beside
 `operating_model`, the box's default
-([operating model](spec/domains/install.spec.html#install-operating-model)).
+([operating model](spec/domains/install.spec.html#install-operating-model)),
+which only `install-octo-lite --clear-operating-model` writes, removing it;
+`--check` names each open lane's repository left to another repository's default
+([check](spec/domains/install.spec.html#install-operating-model-check)).
 Each run that rewrites `after_pull` rewrites each beside it; `--check` and
 `--undo` leave the onboarding file as it is.
 

@@ -76,9 +76,8 @@ ahead of any operating model and by the same hand-over: Claude first in its one
 temporary `--append-system-prompt-file`, Codex first in `developer_instructions`,
 pi as the first `--append-system-prompt FILE`.
 
-`--operating-model FILE` is optional: given none, the spawn hands the operating
-model of the repository `--cwd` is in, or one it inherits, by the order and
-keeping rules of
+`--operating-model FILE` is optional: which model the spawn hands, and which
+given file it keeps, follow
 [operating model](../../spec/domains/herdr-transport.spec.html#roles-operating-model).
 Claude gets it after the part in that one file, Codex gets it ahead of the
 contract in `developer_instructions`, pi gets `--append-system-prompt FILE`
