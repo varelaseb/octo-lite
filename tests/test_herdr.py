@@ -866,23 +866,26 @@ class HerdrWrapperTest(unittest.TestCase):
     def test_setting_one_repositorys_model_never_changes_anothers(self):
         # Project rule spec/domains/herdr-transport.spec.html
         # #acceptance-operating-model-repo-rule: each feature that records an
-        # operating model, the published setter and a spawn given one, records
-        # one for a repository; a lane owner in another spawns a worker given
-        # none. A feature added that records a model joins this list.
+        # operating model, the published setter, given --project or not, and a
+        # spawn given one, records one for a repository, from that repository's
+        # clone or, given --project, from the other's; a lane owner in the
+        # other spawns a worker given none. A feature added that records a
+        # model joins this list.
         self.dialog.write_text("none\n")
         onboarding = self.box_with_onboarding()
         setter = tomllib.loads(onboarding.read_text())["set_operating_model"]
         one, other = self.clone("one", "git@github.com:o/one.git"), self.clone("other", "https://github.com/o/other.git")
         own = self.model_in(other, "# Other\n")
         self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=other).returncode, 0)
+        set_model = lambda *args: subprocess.run([*setter, *args], capture_output=True, text=True, env=self.env)
         records = {
-            "set_operating_model": lambda model: subprocess.run([*setter, str(model)], capture_output=True, text=True,
-                                                                env=self.env),
-            "herdr-spawn": lambda model: self.spawn(["--operating-model", str(model)], cwd=one),
+            "set_operating_model": (one, lambda model: set_model(str(model))),
+            "set_operating_model --project": (other, lambda model: set_model(str(model), "--project", str(one))),
+            "herdr-spawn": (one, lambda model: self.spawn(["--operating-model", str(model)], cwd=one)),
         }
-        for feature, record in records.items():
+        for feature, (clone, record) in records.items():
             with self.subTest(feature=feature):
-                model = self.model_in(one, "# One\n", f"{feature}.md")
+                model = self.model_in(clone, "# One\n", f"{feature}.md")
                 r = record(model)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 r = self.spawn(cwd=other)
