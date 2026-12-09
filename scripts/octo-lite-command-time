@@ -21,6 +21,11 @@ owner of each one over 10 GiB (spec/domains/disk.spec.html#warning).
 Claude also runs it on StopFailure, each turn an API error ended: a lane
 agent's, with no wait on it, is told to the session's operator
 (spec/domains/herdr-transport.spec.html#transport-stall-report).
+
+After each command of the fleet operator, the session in the pane its
+operator.toml names, it names each file the operator or lane owners load at
+start that changed since then, each change once: the change notice
+(spec/domains/octo-lite.spec.html#roles-contract-notice).
 """
 
 import hashlib
@@ -47,11 +52,28 @@ TAIL = "Nothing was removed; each lane frees only what it made."
 # Used space between scratch sizings, and what a scratch folder holds past
 # which its agent's owner is told (disk.spec.html#warning-scratch, -owner).
 TEN = 10 * 2**30
+# What the fleet operator and lane owners load at start, in octo-lite's clone;
+# each operating model the box keeps is added from its onboarding file
+# (octo-lite.spec.html#roles-contract-notice).
+LOADED = {"agents/meta-operator.md": "the meta-operator contract",
+          "agents/orchestrator.md": "the orchestrator contract",
+          "agents/parts/every-role.md": "the every-role part"}
+
+
+def top() -> Path:
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "octo-lite"
+
+
+def state() -> Path:
+    """The caller's Herdr session's state directory, as octo-lite-state
+    derives it, but in process: every command of every agent reads it, and
+    a process costs each ~9ms."""
+    key = os.environ.get("HERDR_SESSION") or "default"
+    return top() if key == "default" else top() / "sessions" / key
 
 
 def records() -> Path:
-    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-    path = Path(state) / "octo-lite/command-time"
+    path = top() / "command-time"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -113,7 +135,7 @@ def output(event: dict) -> str:
     return "\n".join(part for part in parts if isinstance(part, str))
 
 
-def post(event: dict, command: str, store: Path) -> str | None:
+def post(event: dict, command: str, store: Path, session: Path) -> str | None:
     stamp = store / f"{name(event.get('tool_use_id', ''))}.start"
     if event.get("duration_ms") is not None:
         took = event["duration_ms"] / 1000
@@ -133,7 +155,6 @@ def post(event: dict, command: str, store: Path) -> str | None:
         line = f"took {span(took)}."
     line = "octo-lite: this command " + line
 
-    session = store / f"{name(event.get('session_id', ''))}.json"
     if session.exists():
         seen = json.loads(session.read_text())
     else:
@@ -221,11 +242,10 @@ def disk(store: Path) -> str | None:
 
 def operator() -> str | None:
     """The pane of the caller's Herdr session's operator, None with none."""
-    state = subprocess.run([HERE / "octo-lite-state"], capture_output=True, text=True, check=True).stdout
-    path = Path(state.strip()) / "operator.toml"
+    path = state() / "operator.toml"
     if not path.exists():
         return None
-    import tomllib  # only here: its import costs every command ~15ms
+    import tomllib  # only where a file is parsed: its import costs ~15ms
     return tomllib.loads(path.read_text())["pane"]
 
 
@@ -256,6 +276,18 @@ def awaited(agent: set) -> bool:
     return False
 
 
+def claude_session(session: object) -> dict:
+    """Claude's own record of its running session session, {} with none."""
+    for path in (Path.home() / ".claude/sessions").glob("*.json"):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue  # its Claude ended
+        if record.get("sessionId") == session:
+            return record
+    return {}
+
+
 def stall(event: dict) -> None:
     """A Claude turn an API error ended, told to the session's operator by a
     detached herdr-say when it is a lane agent's, no wait is on it, and the
@@ -264,14 +296,8 @@ def stall(event: dict) -> None:
     its Claude session record holds from --name. A Claude a command of the
     pane started, such as a one-shot judge, has a name Claude derived."""
     pane = os.environ.get("HERDR_PANE_ID")
-    name = None
-    for path in (Path.home() / ".claude/sessions").glob("*.json"):
-        try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue  # its Claude ended
-        if record.get("sessionId") == event.get("session_id") and record.get("nameSource") == "user":
-            name = record.get("name")
+    record = claude_session(event.get("session_id"))
+    name = record.get("name") if record.get("nameSource") == "user" else None
     if not pane or not name or awaited({name, pane}):
         return
     told = operator()
@@ -282,6 +308,32 @@ def stall(event: dict) -> None:
     detach(HERE.parent / "skills/herdr-comms/assets/herdr-say", told,
            f"octo-lite: {name} (pane {pane}) stopped on an API error ({error}) with no wait on it."
            f" Resume it: herdr-await {name} continue")
+
+
+def notice(event: dict, since: int | None) -> str | None:
+    """The change notice, the fleet operator's alone: each file it or lane
+    owners load at start whose change is newer than since, the mtime of the
+    session's record before this command rewrote it, so each change is named
+    at the first command after it; before the session's first command, since
+    is its start, in Claude's record of it (octo-lite.spec.html#roles-contract-notice)."""
+    pane = os.environ.get("HERDR_PANE_ID")
+    # Every agent's every command comes here: a plain read rules out each pane
+    # the operator's file does not name, sparing it the parse's ~15ms.
+    if not pane or pane not in (state() / "operator.toml").read_text() or operator() != pane:
+        return None
+    if since is None:
+        since = claude_session(event.get("session_id"))["startedAt"] * 10**6
+    import tomllib
+    kept = tomllib.loads((top() / "onboarding.toml").read_text())
+    files = {HERE.parent / path: label for path, label in LOADED.items()}
+    for model in [kept.get("operating_model"), *kept.get("operating_models", {}).values()]:
+        if model:
+            files[Path(model)] = "the operating model"
+    changed = [f"{label} ({path})" for path, label in files.items()
+               if path.exists() and path.stat().st_mtime_ns > since]
+    if changed:
+        return f"octo-lite change notice: since your session started, the box took a change to {', '.join(changed)}."
+    return None
 
 
 def herdr_env(session: str | None) -> dict:
@@ -390,12 +442,18 @@ def main() -> None:
     if hook == "PreToolUse":
         (store / f"{name(event.get('tool_use_id', ''))}.start").write_text(str(time.time()))
         return
-    line = post(event, command, store)
+    session = store / f"{name(event.get('session_id', ''))}.json"
+    since = session.stat().st_mtime_ns if session.exists() else None  # its last command (notice)
+    line = post(event, command, store, session)
     try:
         warning = disk(store)
     except Exception:
         warning = None  # inform only: a failed check adds nothing (disk.spec.html#warning-inform)
-    line = " ".join(filter(None, (line, warning)))
+    try:
+        change = notice(event, since)
+    except Exception:
+        change = None  # inform only: a failed notice adds nothing (command-time.spec.html#time-row-contract-notice)
+    line = " ".join(filter(None, (line, warning, change)))
     if line:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": hook, "additionalContext": line}}))

@@ -19,7 +19,7 @@ set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 . "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE
 
-argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model=""
+argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" minutes=10
 
 usage() {
   cat <<'EOF'
@@ -27,7 +27,7 @@ usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
     [--operating-model FILE] [--resume SESSION] -- claude|codex|pi
   herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
-  herdr-spawn --reload PANE LAST FIRST
+  herdr-spawn --reload [--now] PANE LAST FIRST
 
 Spawn bare, then send the brief, then any /goal, in the order herdr-comms
 SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
@@ -37,6 +37,8 @@ session (Claude only), with no role when its parked line names none.
 --reload, run by a Claude agent on its own pane as a turn's last step, returns
 at once; once the agent has gone quiet it sends LAST, then replaces the agent
 in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
+--now, for a reload a human asks for from any shell, waits only until the
+agent is idle with nothing typed.
 
 Prints: name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
 EOF
@@ -53,7 +55,9 @@ while (($#)); do
     --operating-model) model="${2:?}"; shift 2 ;;
     --resume) resume="${2:?}"; shift 2 ;;
     --pane) pane="${2:?}"; shift 2 ;;
-    --reload) (($# == 4)) || { usage >&2; exit 64; }; reload="$2" pane="$2" last="$3" first="$4"; set -- claude; break ;;
+    --reload)
+      shift; [[ "${1:-}" != --now ]] || { minutes=0; shift; }
+      (($# == 3)) || { usage >&2; exit 64; }; reload="$1" pane="$1" last="$2" first="$3"; set -- claude; break ;;
     --direct) shift ;;                 # accepted and ignored; kept for callers
     --) shift; break ;;
     *) echo "herdr-spawn: unknown option $1" >&2; exit 64 ;;
@@ -118,7 +122,27 @@ if [[ -n "$reload" ]]; then
       sleep 60
     done
   }
-  quiet 10
+  # A conversation the pane's Claude sent to a background session, as one
+  # started before background sessions were off could, comes home first, so
+  # the hand-over comes from the conversation that ran: that session's record,
+  # of kind bg, holds the jobId the pane's record parked it under. Stopped, its
+  # conversation kept, it resumes in the pane once the pane's Claude has ended.
+  # Claude refuses stop under the background-off env an agent caller passes on.
+  session="$("$here/herdr-claude-session" "$pane")"
+  job="$(jq -r '.parkedJobId // empty' <<<"$session")"
+  bg="$([[ -z "$job" ]] || jq -c --arg j "$job" 'select(.kind == "bg" and .jobId == $j)' \
+    "$HOME"/.claude/sessions/[0-9]*.json 2>/dev/null | head -1 || :)"
+  if [[ -n "$bg" ]]; then
+    env -u CLAUDE_CODE_DISABLE_AGENT_VIEW claude stop "$job" >/dev/null
+    kill -TERM "$(jq -r .pid <<<"$session")"
+    sid="$(jq -r .sessionId <<<"$bg")"
+    transcript="$(printf '%s' "$HOME"/.claude/projects/*/"$sid".jsonl)"
+    role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
+    freed "$pane"
+    "$here/herdr-spawn" --pane "$pane" --name "$(jq -r .name <<<"$session")" ${role:+--role "$role"} \
+      --cwd "$cwd" --resume "$sid" -- claude >/dev/null
+  fi
+  quiet "$minutes"
   "$here/herdr-say" "$pane" "$last" >/dev/null
   quiet 0
   # It ends the agent at once, so nothing reaches it between the last quiet
@@ -197,7 +221,12 @@ contract="not-found"
 if [[ "$kind" == claude ]]; then
   contract="loaded-by-agent-flag"
   # --name puts the Herdr name in Claude's own session list, resumed too.
-  launch_argv=(--name "$name")
+  # Background sessions are off, so the conversation stays in its pane
+  # (herdr-transport.spec.html#transport-in-pane): set in the settings' env,
+  # it reaches a start into an existing pane, which takes no tab --env, and
+  # every command the agent runs, so /background is an unknown command and a
+  # claude --bg refuses. Claude merges it into the user settings' env.
+  launch_argv=(--name "$name" --settings '{"env":{"CLAUDE_CODE_DISABLE_AGENT_VIEW":"1"}}')
   [[ -z "$role" ]] || launch_argv+=(--agent "$role")
   # A resume renders the system prompt as it is now, so a changed contract,
   # every-role part, or operating model reaches the resumed agent
@@ -299,7 +328,7 @@ while :; do
   sleep "$delay"; [[ "$delay" == 0.5 ]] && delay=1 || delay=2
 done
 
-# Answer the startup dialogs, then verify they actually cleared.
+# Answer the startup dialogs at the pane, until the agent is ready for prompts.
 #
 # Two agents, two shapes. Claude marks the selected row with U+276F and offers
 # "Yes, I trust this folder"; Codex marks it with U+203A and offers
@@ -321,9 +350,15 @@ dialog_state() {
   local text
   text="$(pane_text)" || return 2
   grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Press t to trust' <<<"$text" && return 0
+  is_auto_mode_offer <<<"$text" && return 0
   is_appearance_wizard <<<"$text" && return 0
   return 1
 }
+
+# Claude's offer to teach auto mode about the box, on a box that never
+# dismissed it. Accepting runs a scan of the box, so it is declined with esc,
+# which confirms no row, whichever is highlighted.
+is_auto_mode_offer() { grep -qiE 'Teach auto mode about your environment\?'; }
 
 # Claude's first-run appearance wizard. Every option is a preference and none of
 # them is destructive, so unlike a trust dialog this one may be confirmed as it
@@ -343,41 +378,25 @@ send_key() {
     close_orphan_tab; exit 69; }
 }
 
-cleared=0 tries="${HERDR_SPAWN_TRUST_RETRIES:-14}"
-# A pane spawned into, a resume's or a reload's, is at a folder trusted
-# already, and its screen still shows the old conversation, which no dialog
-# may be read from.
-[[ -n "$tab" ]] || cleared=1 tries=0
-for _ in $(seq 1 "$tries"); do
-  state=0; dialog_state || state=$?
-  [[ "$state" == 1 ]] && { cleared=1; break; }
-  if [[ "$state" == 0 ]]; then
-    if pane_text | grep -qiE 'Press t to trust'; then
-      # hook trust: a single key, not a menu
-      herdr pane send-text "$pane" "t" >/dev/null 2>&1 || send_key t
-    elif pane_text | is_appearance_wizard; then
-      send_key Enter
-    elif selected_row | grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes'; then
-      send_key Enter
-    else
-      send_key Down
-    fi
+# One keystroke toward clearing the dialog open on screen, if one is; returns
+# the state dialog_state read.
+answer_dialog() {
+  local state=0
+  dialog_state || state=$?
+  [[ "$state" == 0 ]] || return "$state"
+  if pane_text | grep -qiE 'Press t to trust'; then
+    # hook trust: a single key, not a menu
+    herdr pane send-text "$pane" "t" >/dev/null 2>&1 || send_key t
+  elif pane_text | is_auto_mode_offer; then
+    send_key esc
+  elif pane_text | is_appearance_wizard; then
+    send_key Enter
+  elif selected_row | grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes'; then
+    send_key Enter
+  else
+    send_key Down
   fi
-  sleep 1
-done
-if [[ "$cleared" != 1 ]]; then
-  state=0; dialog_state || state=$?
-  case "$state" in
-    1) : ;;
-    2) echo "herdr-spawn: could not read the pane to verify the dialog; failing closed" >&2
-       close_orphan_tab; exit 69 ;;
-    *) # Print what was actually on screen: an unrecognised dialog shape is a
-       # fixable report, where a bare "did not clear" is a guessing game.
-       echo "herdr-spawn: a startup dialog did not clear; failing closed. Pane showed:" >&2
-       pane_text | grep -vE '^[[:space:]]*$' | tail -12 >&2
-       close_orphan_tab; exit 69 ;;
-  esac
-fi
+}
 
 # The dialogs clearing does not mean the agent can accept a prompt yet: it may
 # still be booting, and a prompt fired into that window is never reacted to -
@@ -385,21 +404,43 @@ fi
 # until the agent reports its own status before calling the spawn done. Herdr
 # reports a Claude agent idle a few seconds after its process starts, drawn or
 # not, so a Claude agent is ready once its session record (herdr-claude-session)
-# holds the status Claude writes there once its prompt takes input.
-provider_session_id=""; ready=""
-for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-20}"); do
+# holds the status Claude writes there once its prompt takes input. Claude's
+# auto mode offer may draw a moment after that, and a brief sent then lands in
+# it, so a Claude agent in a new tab is ready only once the pane has shown no
+# dialog at $settle reads in a row with its status reported.
+# A pane spawned into, a resume's or a reload's, is at a folder trusted
+# already, and its screen still shows the old conversation, which no dialog
+# may be read from.
+provider_session_id=""; ready="" calm=0 settle="${HERDR_SPAWN_SETTLE_READS:-5}"
+[[ -n "$tab" && "$kind" == claude ]] || settle=1
+for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-30}"); do
+  state=1
+  if [[ -n "$tab" ]]; then state=0; answer_dialog || state=$?; fi
   info="$(herdr agent get "$name" 2>/dev/null || true)"
   provider_session_id="$(jq -r '.result.agent.agent_session.value // empty' <<<"$info" 2>/dev/null || true)"
   agent_status="$(jq -r '.result.agent.agent_status // empty' <<<"$info" 2>/dev/null || true)"
   # Readiness is the reported status, not the session id: Herdr resolves a
   # provider session on some hosts and not others, but a status means the agent
   # is attached.
-  [[ -n "$agent_status" ]] && { [[ "$kind" != claude ]] ||
-    "$here/herdr-claude-session" "$pane" 2>/dev/null | jq -e .status >/dev/null; } && { ready=1; break; }
+  if [[ "$state" == 1 && -n "$agent_status" ]] && { [[ "$kind" != claude ]] ||
+    "$here/herdr-claude-session" "$pane" 2>/dev/null | jq -e .status >/dev/null; }; then
+    ((++calm < settle)) || { ready=1; break; }
+  else
+    calm=0
+  fi
   sleep 1
 done
 if [[ -z "$ready" ]]; then
-  echo "herdr-spawn: agent never reported a status; it is not ready for prompts" >&2
+  state=1
+  if [[ -n "$tab" ]]; then state=0; dialog_state || state=$?; fi
+  case "$state" in
+    0) # Print what was actually on screen: an unrecognised dialog shape is a
+       # fixable report, where a bare "did not clear" is a guessing game.
+       echo "herdr-spawn: a startup dialog did not clear; failing closed. Pane showed:" >&2
+       pane_text | grep -vE '^[[:space:]]*$' | tail -12 >&2 ;;
+    2) echo "herdr-spawn: could not read the pane to verify the dialog; failing closed" >&2 ;;
+    *) echo "herdr-spawn: agent never reported a status; it is not ready for prompts" >&2 ;;
+  esac
   close_orphan_tab; exit 69
 fi
 [[ -n "$provider_session_id" ]] || provider_session_id="herdr:$name"

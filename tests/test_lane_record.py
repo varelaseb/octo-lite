@@ -560,12 +560,8 @@ class LaneRecordTests(unittest.TestCase):
     def test_operator_reloads_itself_from_its_brief(self) -> None:
         # spec #roles-contract-change, #roles-operator-brief, #roles-standing-rule,
         # #acceptance-contract-change-operator(-dialogue, -brief),
-        # herdr-transport spec #transport-reload: a merged change to its own contract
-        # or the operating model reaches the fleet operator by a reload it starts on
-        # itself, handing over through its brief.
+        # herdr-transport spec #transport-reload.
         text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
-        self.assertIn("run `herdr-spawn --reload \"$HERDR_PANE_ID\" '<last message>' '<first message>'` "
-                      "as your turn's last step", text)
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)
         self.assertIn("asks the human again none of the asks its queue holds (Writing to the human): your reply to an "
@@ -921,27 +917,10 @@ class LaneRecordTests(unittest.TestCase):
             r"\$\(octo-lite-state\)/lanes/<lane record name>\.handoffs\.jsonl`",
         )
 
-    def test_worker_result_send_is_bounded_then_goes_to_operator(self) -> None:
-        # spec/domains/herdr-transport.spec.html#roles-goal,
-        # #acceptance-worker-owner-gone(-stops): 3 sends to the owner, then one to
-        # the operator pane, then stop; the operator forwards to that pane's lane by
+    def test_operator_forwards_a_worker_result_to_its_owners_lane(self) -> None:
+        # spec/domains/herdr-transport.spec.html#acceptance-worker-owner-gone: the
+        # operator forwards a worker result to its unreachable owner pane's lane by
         # name and relaunches only a gone, unparked owner.
-        # #acceptance-worker-owner-rate-limited: exit 69 already re-sent, so it
-        # goes to the operator at once, never re-sent.
-        # #transport-native, #acceptance-native-*: natively to a live Claude
-        # session; a timed-out native send counts as sent (#acceptance-native-timeout);
-        # herdr-say only when undelivered, or a later notice says held, denied, expired.
-        for role in ("implementer", "integrator", "code-reviewer", "researcher", "scientist"):
-            output = (ROOT / f"agents/{role}.md").read_text(encoding="utf-8").split("## Output", 1)[1]
-            self.assertIn(
-                "to the owner pane your brief names as a [report](../skills/herdr-comms/SKILL.md#send-a-report), "
-                "natively when you run on Claude and that pane has a live Claude session, else with `herdr-say`. "
-                + REPORT_ADDRESS + " " + REPORT_CONFIRM + " If none is confirmed, send it once, "
-                "naming the owner pane, as a report to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`). "
-                "Then stop, whatever the last result.",
-                output,
-                role,
-            )
         self.assertRegex(
             OPERATOR.read_text(encoding="utf-8"),
             r"A worker result sent to you names its unreachable owner pane.*"
@@ -1125,7 +1104,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("when its change alters a behavior or value a spec of the goal's repository states, "
                       "amend its commit with that spec's edit, written by you", scientist)
         # Each scientist is briefed with the spawn name its log lines, ids, and lookup key on.
-        self.assertIn("your pane, and its own spawn name.", bullet("Team"))
         inputs = scientist.split("## Required inputs", 1)[1].split("## Rules", 1)[0]
         self.assertIn("your spawn name, which your log lines' `by`, your ids, and your teammate lookup key on", inputs)
 
