@@ -2120,8 +2120,6 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.claude_args(), ["--name", "implementer-ann-1", "--agent", "implementer",
                                               "--resume", "s-1", "--system-prompt-snapshot", "off"])
         self.assertEqual(re.findall(r"^agent prompt w1:p7 (.*) --wait ", calls, re.M), ["hi", "/goal ship ANN-1"])
-        restored = Path(self.env["HOME"]) / ".claude/projects/-p-s-1/s-1.jsonl"
-        self.assertTrue(restored.read_text().startswith(conversation))
 
     def test_a_resume_in_neither_place_fails_the_send_leaving_nothing(self):
         # spec/domains/disk.spec.html#acceptance-disk-archive-resume-gone,
@@ -2161,7 +2159,36 @@ class HerdrWrapperTest(unittest.TestCase):
                 r = self.spawn(["--resume", sid])
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(f"restore {sid}" in self.calls(), not on_box)
-                self.assertEqual((projects / f"{sid}.jsonl").read_text(), f'{{"sessionId":"{sid}"}}\n')
+
+    def test_a_resume_that_starts_the_run_keeps_its_transcript_on_the_box(self):
+        # spec/domains/disk.spec.html#archive-transcripts, archive-run: a
+        # resume of a session parked 6 days, its transcript on the box, starts
+        # the day's run, the real one, which ends before Claude starts and
+        # writes its session record. The run leaves the transcript Claude
+        # resumes from.
+        self.archive_box(link=False)
+        shutil.copy(ROOT / "scripts/octo-lite-archive", self.root / "scripts/octo-lite-archive")
+        mount = tempfile.TemporaryDirectory(dir="/dev/shm")
+        self.addCleanup(mount.cleanup)
+        state = Path(self.env["XDG_STATE_HOME"]) / "octo-lite"
+        (state / "archive").symlink_to(mount.name)
+        transcript = Path(self.env["HOME"]) / ".claude/projects/-p/s-1.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text('{"sessionId":"s-1"}\n')
+        os.utime(transcript, (time.time() - 6 * 86400,) * 2)
+        gate = Path(self.tmp.name) / "gate"
+        spawn = subprocess.Popen(
+            [str(self.root / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", "a1", "--label", "L",
+             "--cwd", str(self.cwd), "--role", "r", "--resume", "s-1", "--", "claude"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**self.env, "FAKE_START_GATE": str(gate)})
+        self.addCleanup(spawn.kill)
+        log = state / "archive.log"
+        self.assertTrue(self.until(lambda: log.exists() and "moved" in log.read_text()), "the run never ended")
+        gate.touch()
+        _, err = spawn.communicate(timeout=60)
+        self.assertEqual(spawn.returncode, 0, err)
+        self.assertTrue(transcript.is_file())
+        self.assertIn("moved the transcripts of 0 sessions", log.read_text())
 
     def test_say_never_resumes_a_lane_parked_in_another_session(self):
         # spec/domains/herdr-transport.spec.html#acceptance-session-wake: the

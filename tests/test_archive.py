@@ -43,6 +43,17 @@ def copy(src, dst):
         f.write(b"!")
 archive.copy = copy
 """
+# A session resumed while the run moves it: Claude appends a turn to each file
+# once its copy matched, before the run would remove it.
+RESUMED = """
+real = archive.place
+def place(src, dst):
+    placed = real(src, dst)
+    with open(src, "a") as f:
+        f.write("turn\\n")
+    return placed
+archive.place = place
+"""
 # The mount drops once the run checked it twice: at its start and its first file.
 DROPS = """
 checks = iter([True, True])
@@ -227,6 +238,18 @@ class RunTest(ArchiveCase):
         self.assertFalse(self.archived(transcript).exists())
         self.assertIn(f"kept {transcript}: its copy did not match", self.line())
 
+    def test_a_session_resumed_while_it_moves_stays_on_the_box(self) -> None:
+        """#archive-transcripts, #archive-check: a file written after the run
+        checked it stays, its session's folder too."""
+        made = self.session("worker", days=6)
+        transcript = self.projects / "worker.jsonl"
+        ran = self.run_archive(induce=RESUMED)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        self.assertTrue(transcript.is_file())
+        made.pop(transcript)
+        self.assert_on_box(made)
+        self.assertIn(f"kept {transcript}: it changed while it moved", self.line())
+
     def test_an_archive_not_mounted_takes_nothing(self) -> None:
         """#acceptance-disk-archive-unmounted: its mount point a plain folder
         on the box's own disk, said so with nothing to move too; a restore
@@ -307,11 +330,14 @@ class RestoreTest(ArchiveCase):
         self.assert_on_box(made)
         self.assertLess(time.time() - (self.projects / "worker.jsonl").stat().st_mtime, DAY)
 
-    def test_a_session_in_neither_place_is_named(self) -> None:
-        """#acceptance-disk-archive-resume-gone, the restore's half."""
-        restored = self.run_archive("--restore", "0f4c-gone")
-        self.assertNotEqual(0, restored.returncode)
-        self.assertIn("0f4c-gone is neither on the box nor in the archive", restored.stderr)
+    def test_a_session_or_path_in_neither_place_is_named(self) -> None:
+        """#acceptance-disk-archive-resume-gone, the restore's half; a path
+        outside the home folder, which the archive never mirrors, too."""
+        for gone in ("0f4c-gone", str(self.home.parent / "nothing")):
+            with self.subTest(gone=gone):
+                restored = self.run_archive("--restore", gone)
+                self.assertNotEqual(0, restored.returncode)
+                self.assertIn(f"{gone} is neither on the box nor in the archive", restored.stderr)
 
 
 if __name__ == "__main__":

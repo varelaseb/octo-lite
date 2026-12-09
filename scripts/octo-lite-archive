@@ -143,15 +143,19 @@ class Run:
         self.sessions = self.lanes = self.freed = 0
         self.kept: list[str] = []
 
-    def move(self, path: Path) -> bool:
-        """Move one box file to its path in the archive; False, its reason
-        kept for the line, when it stays."""
+    def move(self, path: Path, cut: float) -> bool:
+        """Move one box file, unchanged since CUT, to its path in the archive;
+        False, its reason kept for the line, when it stays, as when it changed
+        once checked, such as a session resumed meanwhile (#archive-transcripts)."""
         if not mounted(self.root):
             raise Unmounted
         try:
             room = path.stat().st_blocks * 512
             if not place(path, mirror(self.root, path)):
                 self.kept.append(f"kept {path}: its copy did not match")
+                return False
+            if not old([path], cut):
+                self.kept.append(f"kept {path}: it changed while it moved")
                 return False
             path.unlink()
         except OSError as e:
@@ -173,9 +177,9 @@ class Run:
                 on_box = transcript.is_file()
                 if not old(([transcript] if on_box else []) + files(folder), cut):
                     continue
-                if on_box and not self.move(transcript):
+                if on_box and not self.move(transcript, cut):
                     continue
-                moved = [self.move(p) for p in files(folder)]
+                moved = [self.move(p, cut) for p in files(folder)]
                 prune(folder)
                 self.sessions += on_box or any(moved)
 
@@ -194,7 +198,7 @@ class Run:
                     except OSError as e:
                         self.kept.append(f"kept {folder}: {e.strerror}")
                         continue
-                moved = [self.move(p) for p in files(folder) if p.relative_to(folder).parts[0] != "reports"]
+                moved = [self.move(p, cut) for p in files(folder) if p.relative_to(folder).parts[0] != "reports"]
                 prune(folder)
                 self.lanes += any(moved)
 
@@ -241,7 +245,8 @@ def restore(arg: str) -> int:
         projects = sorted({p.parent.relative_to(base) for base in bases for name in names
                            for p in (base / ".claude/projects").glob(f"*/{glob.escape(name)}")})
         paths = [home / d / name for name in names for d in projects]
-    archived = [f for p in paths if root for f in
+    # The archive mirrors only the home folder (#archive-mirror).
+    archived = [f for p in paths if root and p.is_relative_to(home) for f in
                 ([mirror(root, p)] if mirror(root, p).is_file() else files(mirror(root, p)))]
     if not archived and not any(os.path.lexists(p) for p in paths):
         print(f"octo-lite-archive: {arg} is neither on the box nor in the archive", file=sys.stderr)
