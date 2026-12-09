@@ -392,6 +392,10 @@ class OnboardingTest(unittest.TestCase):
         (p / ".claude/skills/tdd").symlink_to(twin / "agents/skills/tdd")
         foreign = p / ".claude/skills/someone-elses"
         foreign.symlink_to(p.parent / "gone")
+        (root / "AGENTS.md").write_text("# Default\n")
+        self.onboarding.write_text(f'operating_model = "{root}/AGENTS.md"\n{self.onboarding.read_text()}')
+        (self.onboarding.parent / "lanes").mkdir()
+        (self.onboarding.parent / "lanes/ann1-project.toml").write_text('repository = "o/project"\n')
         r = self.check("--project", str(checkout))
         self.assertEqual(r.returncode, 1, r.stderr)
         named = [re.fullmatch(r"((?:(?!; fix: ).)+?)(?::| \()(?:(?!; fix: ).)*; fix: ((?:(?!; fix: ).)+)",
@@ -402,7 +406,8 @@ class OnboardingTest(unittest.TestCase):
                        "prototype-video not installed", "Stageshow not installed"]
         self.assertCountEqual([problem for problem, _ in named], [
             *one_command, "missing source", "hook settings not readable as settings, left untouched",
-            "herdr missing", "missing X token"], r.stderr)
+            "herdr missing", "missing X token", "lanes left to another repository's default operating model"],
+            r.stderr)
         for problem, step in named:
             if problem not in one_command:
                 continue
@@ -688,11 +693,24 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(onboarding.read_text())["commit"], head)
         self.assertFalse(other.exists())
 
-    def set_model(self, model):
+    def set_model(self, model, *extra):
         # The published setter, run as a host runs it (install.spec.html#install-operating-model).
         argv = tomllib.loads(self.onboarding.read_text())["set_operating_model"]
-        return subprocess.run([*argv, str(model)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                              env=self.env)
+        return subprocess.run([*argv, str(model), *map(str, extra)], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, env=self.env)
+
+    def other_repository(self, name):
+        # A clone of o/NAME, its origin as GitHub writes it.
+        clone = self.prefix.parent / name
+        self.git(self.prefix.parent, "init", "-q", str(clone))
+        self.git(clone, "config", "remote.origin.url", f"git@github.com:o/{name}.git")
+        return clone
+
+    def lane(self, path, repository):
+        # A lane record (octo-lite.spec.html#lane-record) under the box's state.
+        record = self.onboarding.parent / path
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(f'owner = "w1:p1"\nrepository = "{repository}"\nissue = "ANN-1"\n')
 
     def handed(self):
         # What the last spawned Claude read as its every-role part and model.
@@ -739,6 +757,66 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
                          {str(self.upstream): str(model), "o/other": str(others)})
+
+    def test_set_operating_model_with_a_clone_of_another_repository_is_its_model_too(self):
+        # spec/domains/install.spec.html#acceptance-set-operating-model-shared:
+        # the file is from a clone of o/other, whose lanes start with it.
+        other = self.other_repository("other")
+        shared = self.model_in(other, "# Shared\n")
+        self.assertEqual(self.set_model(shared).returncode, 0)
+        r = self.set_model(shared, "--project", self.clone)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.started(self.spawn("w1"))
+        self.assertEqual(self.handed(), PART.read_text() + "\n# Shared\n")
+        self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
+                         {"o/other": str(shared), str(self.upstream): str(shared)})
+
+    def test_clearing_the_default_starts_a_repository_with_no_model_of_its_own_with_none(self):
+        # spec/domains/install.spec.html#acceptance-clear-operating-model: the
+        # box keeps a default and o/other's own; this repository keeps none.
+        default = self.model_in(self.prefix.parent, "# Default\n")
+        others = self.model_in(self.other_repository("other"), "# Other\n")
+        kept = f'{self.onboarding.read_text()}\n[operating_models]\n"o/other" = "{others}"\n\n[consent]\npush = true\n'
+        self.onboarding.write_text(f'operating_model = "{default}"\n{kept}')
+        r = subprocess.run([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix),
+                            "--clear-operating-model"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           env=self.env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.onboarding.read_text(), kept)
+        spawn = self.spawn("w1")
+        out, err = spawn.communicate()
+        self.assertEqual(spawn.returncode, 0, err)
+        self.assertIn("operating_model=none", out)
+        self.assertEqual(self.handed(), PART.read_text())
+
+    def test_check_names_an_open_lanes_repository_left_to_another_repositorys_default(self):
+        # spec/domains/install.spec.html#acceptance-check-operating-model: lanes
+        # of every Herdr session; o/kept keeps o/default's file as its own, an
+        # archived lane is closed, and o/default's lanes take their own file.
+        self.assertEqual(self.after_pull().returncode, 0)
+        default = self.model_in(self.other_repository("default"), "# Default\n")
+        text = self.onboarding.read_text()
+        self.onboarding.write_text(f'operating_model = "{default}"\n{text}\n[operating_models]\n"o/kept" = "{default}"\n')
+        self.lane("lanes/ann1-project.toml", "O/Project")
+        self.lane("lanes/ann2-default.toml", "o/default")
+        self.lane("lanes/archive/ann3-closed.toml", "o/closed")
+        self.lane("sessions/two/lanes/ann4-second.toml", "o/second")
+        self.lane("sessions/two/lanes/ann5-kept.toml", "o/kept")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        installer = self.clone / "scripts/install-octo-lite"
+        set_model = install_command(installer, self.prefix, "--operating-model")[:-1]
+        clear = install_command(installer, self.prefix, "--clear-operating-model")
+        self.assertEqual(r.stderr.splitlines(), [
+            f"lanes left to another repository's default operating model: {repo} ({default}); fix: record"
+            f" {repo}'s own with {set_model} <its file> --project <a clone of {repo}>`, or clear the default"
+            f" with {clear}" for repo in ("o/project", "o/second")])
+        # project rule #acceptance-update-keeps-box: the after-pull step leaves it out
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.run_ok(shlex.split(clear[1:-1]))
+        r = self.check()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_a_spawn_after_a_pull_starts_with_the_boxs_default_model(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-default,
