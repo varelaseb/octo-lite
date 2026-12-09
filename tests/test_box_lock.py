@@ -1058,6 +1058,21 @@ class QueueTest(BoxLockCase):
             rf"ok box lock job running: {self.job('full')}, on 4 CPUs for 11m \d\ds, process {self.jobs['full'].pid}",
             rf"ok box lock job in line: place 1, {self.job('next')}, waiting 11m \d\ds, process {self.jobs['next'].pid}"])
 
+    def test_the_read_names_a_job_in_a_folder_utf8_cannot_encode(self):
+        # #lock-queue-lines: a box of 4 CPUs held by a job of 4; a job of 2 in
+        # line in a folder whose name holds a byte UTF-8 cannot encode
+        odd = self.lane(os.fsdecode(b"bad\xffdir"))
+        self.start("full", "--cores", "4", cpus=4)
+        self.wait_ran("full")
+        self.start("odd", "--cores", "2", cpus=4, cwd=odd)
+        self.wait_on("odd", "heavy-line.lock")
+        shown = Path(str(odd).encode("utf-8", "backslashreplace").decode())
+        self.assert_lines(self.queue(), [
+            rf"ok box lock queue: 1 job in line, 0 merge-path, the longest waiting {AGO} \(budget 10 min\)",
+            rf"ok box lock job running: {self.job('full')}, on 4 CPUs for {AGO}, process {self.jobs['full'].pid}",
+            rf"ok box lock job in line: place 1, {self.job('odd', shown)}, waiting {AGO}, "
+            rf"process {self.jobs['odd'].pid}"])
+
     def test_the_read_names_no_job_once_every_job_ended(self):
         # #acceptance-lock-queue-ended: a box of 4 CPUs held by a job of 4, a
         # job of 4 lined up behind it, a short job beside them, all ended, their

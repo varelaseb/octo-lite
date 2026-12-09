@@ -432,6 +432,8 @@ def box_of(home: str | None = None) -> Path:
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--queue"] and len(argv) <= 2:
+        # a folder or argv may hold a byte UTF-8 cannot encode: shown escaped, as on stderr (tell)
+        sys.stdout.reconfigure(errors="backslashreplace")
         print(*queue(box_of(*argv[1:])), sep="\n")
         return 0
     asks = {}
