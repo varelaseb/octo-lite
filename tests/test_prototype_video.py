@@ -536,6 +536,30 @@ console.log(JSON.stringify({ scrolled: like(color(last, { x: 600, y: 400 }), '#d
 """)
                 self.assertEqual(seen, {"scrolled": False, "tip": True})
 
+    def test_press_far_down_a_body_that_scrolls_scrolls_it_into_view_and_lands(self):
+        """#delivery-round-video: Go lies 1500 px down a body that scrolls, as html hides what overflows it, or, where
+        html shows it, the frame scrolls in the body's place; either scrolls Go into view, and its press turns it green."""
+        for route in ("/body/", "/body/?frame"):
+            with self.subTest(route=route):
+                seen = self.probe(mockup(route, ("chat", "The chat", ""),
+                                         ("sent", "Go, far below &rarr; sent", '<li data-press=".go">')), "desktop", """
+const press = of('down').at(-1)
+console.log(JSON.stringify(like(color(frames.at(-1), { x: press.x - 200, y: press.y }), '#16a34a')))
+""")
+                self.assertTrue(seen)
+
+    def test_item_partly_hidden_in_a_fixed_modal_list_scrolls_only_the_list(self):
+        """#delivery-round-video: the sixth reel lies partly below the bottom of a list that scrolls in a fixed modal;
+        the list scrolls it whole into view, and the page behind, under which it already lies whole, stays still."""
+        seen = self.probe(mockup("/modal/", ("reels", "The reels", ""),
+                                 ("picked", "The sixth reel picked", '<li data-press=".list .sixth">')), "desktop", """
+const press = of('down').at(-1)
+const last = frames.at(-1)
+console.log(JSON.stringify({ scrolled: like(color(last, { x: 100, y: 100 }), '#dc2626'),
+                             picked: like(color(last, { x: press.x - 150, y: press.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"scrolled": False, "picked": True})
+
     def test_key_shows_its_cap_while_down_then_the_dialog_closes(self):
         """#acceptance-video-key: Escape goes down and up with the cursor at rest; the video shows its cap at the
         screen's bottom middle while the dialog is still open, then the dialog closed on the page under it, the cap still

@@ -341,10 +341,12 @@ async function record(browser, url, steps, viewport, file, signIn) {
 // What the frame shows of `part`, none while it has no box: whether it lies whole inside every scroller holding it a
 // person can scroll, on each side it scrolls, and the frame, within a px of their edges as layout rounds; where its
 // middle lies (`away`) when off the frame; and the middle of what shows of it, x and y, inside every box that clips it
-// too, as one that hides what overflows it, which no person scrolls. With `ms`, when it lies not whole, the page first
-// scrolls it smoothly to the middle of each of those scrollers, as far as each scrolls, the innermost first, moving no
-// other box, then tells what shows; the scroll ends as each that moves ends, at once when none moves, as for a part
-// larger than the frame already at its middle, and at the latest in `ms`.
+// too, as one that hides what overflows it, which no person scrolls. The body is such a box only while html hides what
+// overflows it, else CSS hands the body's overflow to the frame. With `ms`, when it lies not whole, the page first
+// scrolls it smoothly to the middle of each of those scrollers it does not lie whole in once those inside have moved
+// it, as far as each scrolls, the innermost first, moving no other box, then tells what shows; the scroll ends as each
+// that moves ends, at once when none moves, as for a part larger than the frame already at its middle, and at the
+// latest in `ms`.
 async function sight(part, ms) {
   const box = part.getBoundingClientRect()
   if (!box.width || !box.height) return null
@@ -355,7 +357,9 @@ async function sight(part, ms) {
   const frame = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
   const shows = { ...frame }
   const scrollers = []
-  for (let el = part.parentElement; el && el !== document.body; el = el.parentElement) {
+  const root = document.documentElement
+  const end = getComputedStyle(root).overflow === 'visible' ? document.body : root
+  for (let el = part.parentElement; el && el !== end; el = el.parentElement) {
     const style = getComputedStyle(el)
     const { left, top } = el.getBoundingClientRect()
     const sides = { left: left + el.clientLeft, top: top + el.clientTop }
@@ -369,12 +373,15 @@ async function sight(part, ms) {
     }
   }
   scrollers.push({ el: document.scrollingElement, sides: frame, axes })
-  const whole = scrollers.every(({ sides, axes }) =>
-    axes.every(({ from, to }) => box[from] >= sides[from] - 1 && box[to] <= sides[to] + 1))
+  const inside = ({ sides, axes }, moved = { left: 0, top: 0 }) =>
+    axes.every(({ from, to }) => box[from] - moved[from] >= sides[from] - 1 && box[to] - moved[from] <= sides[to] + 1)
+  const whole = scrollers.every(scroller => inside(scroller))
   if (ms && !whole) {
     const moved = { left: 0, top: 0 } // how far the scrollers inside one move the part
     const ends = []
-    for (const { el, sides, axes } of scrollers) {
+    for (const scroller of scrollers) {
+      if (inside(scroller, moved)) continue
+      const { el, sides, axes } = scroller
       const by = {}
       for (const { from, to, at, length, size } of axes) {
         const off = (box[from] + box[to] - sides[from] - sides[to]) / 2 - moved[from]
