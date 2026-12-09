@@ -544,7 +544,9 @@ fi
 # herdr-spawn can tell the clone moved since (install.spec.html
 # #install-after-pull). check is the argv a host runs, no shell, to learn the
 # setup problems of the box this run set up (#install-setup-check); the clone's
-# own script, so a pull changes it at once. set_operating_model is the argv a
+# own script, so a pull changes it at once. doctor is the argv a host runs, no
+# shell, to read how the box lock's queue stands, in this run's state home
+# (#install-doctor). set_operating_model is the argv a
 # host runs, no shell, with a file's path appended, to set the operating model
 # of the file's repository (#install-operating-model). Every other run keeps
 # operating_model, the box's default, and every table, [operating_models] and
@@ -581,9 +583,10 @@ if [[ "$check" != true ]]; then
   main="${main:-$root}/scripts/install-octo-lite"
   kept=("$root")
   for c in "${checkouts[@]}"; do [[ ! -d "$c" || "$c" == "$root" ]] || kept+=("$c"); done
-  printf 'status = %s\ndoc = %s\nafter_pull = %s\ncheck = %s\nset_operating_model = %s\ncommit = %s\ncheckouts = %s\n%s%s' \
+  printf 'status = %s\ndoc = %s\nafter_pull = %s\ncheck = %s\ndoctor = %s\nset_operating_model = %s\ncommit = %s\ncheckouts = %s\n%s%s' \
     "$(toml_str "$status")" "$(toml_str "https://github.com/varelaseb/octo-lite/blob/main/README.md#onboarding")" \
     "$(toml_list "$main" --after-pull "${scope[@]:1}")" "$(toml_list "$main" --check "${scope[@]:1}")" \
+    "$(toml_list "${main%/*}/octo-lite-lock" --queue "$state_home")" \
     "$(toml_list "$main" "${installer[@]:1}" --operating-model)" "$(toml_str "$commit")" "$(toml_list "${kept[@]}")" \
     "$model" "$tables" >"$onboarding"
   echo "onboarding $status: $onboarding"
