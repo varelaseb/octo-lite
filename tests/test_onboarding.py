@@ -745,7 +745,7 @@ class AfterPullTest(unittest.TestCase):
 
     def test_set_operating_model_in_another_repository_keeps_this_ones(self):
         # spec/domains/install.spec.html#acceptance-set-operating-model-other
-        model = self.model_in(self.prefix, "# Model\n")
+        model = self.model_in(self.lane_worktree(), "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
         other = self.prefix.parent / "other"
         self.git(self.prefix.parent, "init", "-q", str(other))
@@ -885,6 +885,14 @@ class AfterPullTest(unittest.TestCase):
         model.write_text(text)
         return model.resolve()
 
+    def lane_worktree(self):
+        # A lane worktree of the clone, so a model in it is from a clone of the
+        # spawn's repository, which a spawn given it keeps
+        # (herdr-transport.spec.html#roles-operating-model).
+        worktree = self.prefix.parent / "lane"
+        self.git(self.clone, "worktree", "add", "-q", "--detach", str(worktree))
+        return worktree
+
     def test_every_install_run_keeps_each_repositorys_operating_model_and_the_default(self):
         # spec/domains/install.spec.html#install-consent: the box's default an
         # older install kept and the model a spawn was given, kept as its
@@ -894,7 +902,7 @@ class AfterPullTest(unittest.TestCase):
         installer = [str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix)]
         default = self.model_in(self.prefix.parent, "# Default\n")
         self.onboarding.write_text(f'{self.onboarding.read_text()}operating_model = "{default}"\n')
-        model = self.model_in(self.prefix, "# Model\n")
+        model = self.model_in(self.lane_worktree(), "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
         kept = {"operating_model": str(default), "operating_models": {str(self.upstream): str(model)}}
         consent = {"push": True, "pull_request": False, "issues": True}
@@ -909,10 +917,10 @@ class AfterPullTest(unittest.TestCase):
     def test_a_spawn_keeps_its_model_on_a_box_installed_before_set_operating_model(self):
         # spec/domains/install.spec.html#install-operating-model: the step the
         # moved clone runs publishes the writer the older install did not; the
-        # model, though in no repository, is kept as the spawn's repository's.
+        # model, from a lane worktree of the spawn's repository, is kept as its.
         text = self.onboarding.read_text()
         self.onboarding.write_text(re.sub(r"(?m)^set_operating_model = .*\n", "", text))
-        model = self.model_in(self.prefix, "# Model\n")
+        model = self.model_in(self.lane_worktree(), "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"], {str(self.upstream): str(model)})
 
