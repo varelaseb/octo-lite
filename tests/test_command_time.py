@@ -777,7 +777,11 @@ class MemoryWarningTests(LaneCase):
         hooks = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                   env=self.env) for _ in range(6)]
         for n, hook in enumerate(hooks):
-            hook.communicate(json.dumps({**payload, "session_id": f"s{n}", "tool_use_id": f"u{n}"}))
+            hook.stdin.write(json.dumps({**payload, "session_id": f"s{n}", "tool_use_id": f"u{n}"}))
+            hook.stdin.close()
+        for hook in hooks:
+            with hook:
+                hook.stdout.read()
         self.run_at(12, HERDR_SESSION="s2")
         self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.messages(3, within=2)))
 
