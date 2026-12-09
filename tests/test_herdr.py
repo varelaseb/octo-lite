@@ -197,7 +197,10 @@ case "$sub" in
       codexquit)  printf ' Do you trust the contents of this directory?\n   1. Trust and continue\n \xe2\x80\xba 2. Quit\n' ;;
       codextrust) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Trust and continue\n   2. Quit\n' ;;
       theme)    printf ' Choose the text style\n   1. Auto\n \xe2\x9d\xaf 2. Dark mode\n   3. Light mode\n' ;;
-      automode) printf ' Teach auto mode about your environment?\n Claude Code reads this project and your recent Claude sessions.\n \xe2\x9d\xaf 1. Yes, teach it\n   2. Not now\n' ;;
+      # Written a line at a time, as Herdr may write a read, the pause letting
+      # a reader that quits at the offer's first line always cut the read off.
+      automode) printf ' Teach auto mode about your environment?\n'; "$FAKE_SLEEP" 0.2
+        printf ' Claude Code reads this project and your recent Claude sessions.\n \xe2\x9d\xaf 1. Yes, teach it\n   2. Not now\n' ;;
       # FAKE_PROMPT holds a Claude agent's input line, as Herdr reads it.
       *)   printf 'root@box:/tmp# \n'; [[ ! -f "${FAKE_PROMPT:-}" ]] || cat "$FAKE_PROMPT" ;;
     esac ;;

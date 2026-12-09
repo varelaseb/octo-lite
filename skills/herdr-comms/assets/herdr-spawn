@@ -355,12 +355,15 @@ done
 # closed rather than reporting a session that is really still trapped.
 pane_text() { herdr pane read "$pane" --source visible --lines 60 2>/dev/null; }
 
+# Each step reads the pane once, into $screen, and every check reads that.
+# A read piped into a check that quits at its first match may lose the read's
+# later lines, and pipefail then reads the match as a miss.
+screen=""
 dialog_state() {
-  local text
-  text="$(pane_text)" || return 2
-  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Press t to trust' <<<"$text" && return 0
-  is_auto_mode_offer <<<"$text" && return 0
-  is_appearance_wizard <<<"$text" && return 0
+  screen="$(pane_text)" || return 2
+  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Press t to trust' <<<"$screen" && return 0
+  is_auto_mode_offer <<<"$screen" && return 0
+  is_appearance_wizard <<<"$screen" && return 0
   return 1
 }
 
@@ -379,7 +382,7 @@ is_appearance_wizard() {
 }
 
 # The row the CLI has highlighted, for either marker.
-selected_row() { pane_text | grep -E '^[[:space:]]*(❯|›)' | head -1; }
+selected_row() { grep -m1 -E '^[[:space:]]*(❯|›)' <<<"$screen"; }
 
 send_key() {
   herdr pane send-keys "$pane" "$1" >/dev/null 2>&1 || {
@@ -393,14 +396,14 @@ answer_dialog() {
   local state=0
   dialog_state || state=$?
   [[ "$state" == 0 ]] || return "$state"
-  if pane_text | grep -qiE 'Press t to trust'; then
+  if grep -qiE 'Press t to trust' <<<"$screen"; then
     # hook trust: a single key, not a menu
     herdr pane send-text "$pane" "t" >/dev/null 2>&1 || send_key t
-  elif pane_text | is_auto_mode_offer; then
+  elif is_auto_mode_offer <<<"$screen"; then
     send_key esc
-  elif pane_text | is_appearance_wizard; then
+  elif is_appearance_wizard <<<"$screen"; then
     send_key Enter
-  elif selected_row | grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes'; then
+  elif grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes' <<<"$(selected_row)"; then
     send_key Enter
   else
     send_key Down
