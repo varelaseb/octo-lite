@@ -171,7 +171,7 @@ RULES = {
     "own process": "octo-lite: Own processes: an agent stopping a process it started itself by"
     " that process's id, such as `kill -- -<pid>` on the pid file it wrote at start, its own"
     " server, queued `octo-lite-lock` job, or test run, is allowed; killing by a broad pattern"
-    " (`pkill -f`, `killall`) is not (its octo-lite role contract, as agents/implementer.md).",
+    " (`pkill -f`, `killall`) is not (octo-lite's every-role part, agents/parts/every-role.md).",
     "X token": "octo-lite: X search: a researcher searching X with octo-lite's `x-search`,"
     " which reads the box's X token from ~/.config/workbench/x.env itself before each search"
     " and sends it only to X's API, is allowed; printing, copying, or writing the token"

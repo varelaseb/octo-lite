@@ -178,8 +178,8 @@ session of PANE, a pane of the caller's session, by `herdr-claude-session`
 terminal, its waits among them. The caller's own waits on it end first,
 sending no message. It closes nothing: the pane stays at its shell prompt in
 its tab and space under its id, the agent's scratch folder stays, and what the
-agent started apart from its terminal, as the role contracts' server rule
-starts a server, runs on until the tab closes. Herdr then lists no agent in
+agent started apart from its terminal, as the every-role part starts a
+server, runs on until the tab closes. Herdr then lists no agent in
 the pane. Prints one parked line (`at kind pane name role cwd session`) on
 stdout and nothing else. The role is the session record's, else the one a
 worker's spawn name `<role>-<ticket>` carries, a numbered one's with its number

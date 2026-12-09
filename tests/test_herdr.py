@@ -1210,7 +1210,8 @@ class HerdrWrapperTest(unittest.TestCase):
         # acceptance-disk-park-server, transport-park, park-own: the owner's
         # Claude, a task it runs, and its own wait, run as Claude runs one
         # once its session record is there, end; its shell and the prototype
-        # it started apart from its terminal, as the server rule does, run on,
+        # it started apart from its terminal, as the every-role part starts a
+        # server, run on,
         # and the lane worktree that server works in keeps its packages.
         tree = self.cwd = self.lane(self.checkout())
         before = self.tree(tree)
