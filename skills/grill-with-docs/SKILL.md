@@ -33,8 +33,8 @@ drafts, specs, ADRs, repo docs, code, and configuration.
   never amend a committed one.
 - Do not batch durable terminology or behavior updates until the end.
 - Do not mutate Linear or GitHub tracker state until shaping reaches its final
-  mutation step, then only as [consent](../octo-lite-github/SKILL.md#consent)
-  allows. In Linear-first repos, do not mutate GitHub
+  mutation step, then as the target's instructions allow (octo-lite spec
+  `#delivery-publish`). In Linear-first repos, do not mutate GitHub
   issues unless the operator explicitly requested a GitHub issue operation.
 
 ## Domain Awareness

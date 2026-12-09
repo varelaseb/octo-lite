@@ -202,7 +202,10 @@ case "$sub" in
       codexquit)  printf ' Do you trust the contents of this directory?\n   1. Trust and continue\n \xe2\x80\xba 2. Quit\n' ;;
       codextrust) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Trust and continue\n   2. Quit\n' ;;
       theme)    printf ' Choose the text style\n   1. Auto\n \xe2\x9d\xaf 2. Dark mode\n   3. Light mode\n' ;;
-      automode) printf ' Teach auto mode about your environment?\n Claude Code reads this project and your recent Claude sessions.\n \xe2\x9d\xaf 1. Yes, teach it\n   2. Not now\n' ;;
+      # Written a line at a time, as Herdr may write a read, the pause letting
+      # a reader that quits at the offer's first line always cut the read off.
+      automode) printf ' Teach auto mode about your environment?\n'; "$FAKE_SLEEP" 0.2
+        printf ' Claude Code reads this project and your recent Claude sessions.\n \xe2\x9d\xaf 1. Yes, teach it\n   2. Not now\n' ;;
       # FAKE_PROMPT holds a Claude agent's input line, as Herdr reads it.
       *)   printf 'root@box:/tmp# \n'; [[ ! -f "${FAKE_PROMPT:-}" ]] || cat "$FAKE_PROMPT" ;;
     esac ;;
@@ -713,7 +716,7 @@ class HerdrWrapperTest(unittest.TestCase):
         onboarding = state / "onboarding.toml"
         setter = [str(ROOT / "scripts/install-octo-lite"), "--state-home", self.env["XDG_STATE_HOME"], "--operating-model"]
         onboarding.write_text(f'status = "done"\nset_operating_model = {json.dumps(setter)}\ncommit = ""\n\n'
-                              '[consent]\npush = true\n')
+                              '[aside]\nhost = "stub-mac"\n')
         return onboarding
 
     def clone(self, name, origin):
@@ -749,7 +752,7 @@ class HerdrWrapperTest(unittest.TestCase):
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
         self.assertNotIn("operating_model", state)
-        self.assertEqual(state["consent"], {"push": True})
+        self.assertEqual(state["aside"], {"host": "stub-mac"})
 
     def test_a_recorded_model_since_deleted_counts_as_none(self):
         # roles-operating-model: a lane worktree's model, kept as its
@@ -926,6 +929,35 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[6:8], ["w3:p7", "--"])
         self.assertEqual(self.claude_args(),
                          ["--name", "implementer-ann-1", "--agent", "implementer", "--resume", "s-1", "--system-prompt-snapshot", "off"])
+
+    def exported_in(self, pane):
+        # The operating model pane's shell holds once it has run, as typed,
+        # each command the spawn ran there before the agent's start; none, "".
+        calls = self.calls().splitlines()
+        start = next(i for i, c in enumerate(calls) if c.startswith("agent start "))
+        ran = [m[1] for c in calls[:start] if (m := re.fullmatch(rf"pane run {re.escape(pane)} (.*)", c))]
+        env = {k: v for k, v in os.environ.items() if k != "OCTO_LITE_OPERATING_MODEL"}
+        return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + 'printf %s "${OCTO_LITE_OPERATING_MODEL-}"'],
+                              capture_output=True, text=True, env=env, check=True).stdout
+
+    def test_a_resume_in_its_pane_exports_the_model_it_hands_into_the_panes_shell(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model: an
+        # agent started in an existing pane carries the model it was handed in
+        # its env, as one in a new tab does, so the box's model check sees it;
+        # handed none, the spawn runs nothing in the pane.
+        self.dialog.write_text("none\n")
+        lane = Path(self.tmp.name) / "a lane"
+        lane.mkdir()
+        model = self.model_in(lane, "# Model\n")
+        for given in ([], ["--operating-model", str(model)]):
+            with self.subTest(given=given):
+                self.log.unlink(missing_ok=True)
+                r = subprocess.run([str(SPAWN), "--pane", "w3:p7", "--name", "a1", "--role", "r", "--resume", "s-1",
+                                    *given, "--", "claude"], capture_output=True, text=True, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.exported_in("w3:p7"), str(model) if given else "")
+                if not given:
+                    self.assertNotIn("pane run", self.calls())
 
     def test_a_resume_naming_no_role_starts_claude_with_no_agent(self):
         # transport-resume, acceptance-park-no-role: a parked line naming no
@@ -1573,6 +1605,13 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotIn("closing tab", shown, "a reload closes no tab")
         self.assertNotIn(f"delivered {pane} contract changed: read your brief", calls)
 
+    def test_reload_exports_the_model_it_hands_into_the_panes_shell(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model,
+        # transport-reload: the fresh Claude carries the model in its env too.
+        model = self.model_in(self.cwd, "# Model\n")
+        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model))
+        self.assertEqual(self.exported_in(pane), str(model))
+
     def test_reload_refuses_a_pane_with_no_claude_session_ending_nothing(self):
         # spec/domains/herdr-transport.spec.html#transport-reload: a Codex or
         # pi agent keeps no Claude session to end.
@@ -2160,9 +2199,8 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_await_since_a_stop_ends_only_once_the_agent_worked_and_stopped_again(self):
         # spec/domains/herdr-transport.spec.html#roles-goal, transport-await: a
-        # worker still at its task (idle on its own background command) at the
-        # stop its owner read never wakes the owner again until it has worked
-        # and stopped.
+        # worker still at its task at the stop its owner read never wakes the
+        # owner again until it has worked and stopped.
         r = self.awaits("--since", "42", "implementer-ann-1")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertIsNone(self.woken(within=0.5), "woke on a worker that has not moved")
@@ -2307,6 +2345,30 @@ class HerdrWrapperTest(unittest.TestCase):
         record({"type": "user"})
         record({"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}})
         self.assertEqual(self.awaits("implementer-ann-1").stdout, "herdr-await: implementer-ann-1 stop=idle seq=42\n")
+
+    def test_await_waits_past_a_stop_on_the_agents_own_background_command(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-await-own-command,
+        # transport-await: a Claude worker that ends its turn while a background
+        # command of its own runs, which Herdr reports done and its session
+        # record reads status shell, has not stopped: its Claude owner's wait
+        # goes on, and ends once, on its stop after it has worked again.
+        self.claude_caller()
+        worker = self.claude("w9:p1", "w9:t1", "w9", "s-w")
+        record = Path(self.env["HOME"]) / f".claude/sessions/{worker.pid}.json"
+        status = lambda s: record.write_text(json.dumps({**json.loads(record.read_text()), "status": s}))
+        status("shell")
+        tab = f"w5:t-{uuid.uuid4()}"
+        self.addCleanup(self.reap, tab)
+        p = subprocess.Popen([str(AWAIT), "implementer-ann-1"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True,
+                             env={**self.env, "HERDR_PANE_ID": "w5:p2", "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w5",
+                                  "FAKE_WAIT_STATUS": "done"})
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.until(lambda: p.poll() is not None or "agent wait implementer-ann-1 --until working" in self.calls())
+        self.assertIsNone(p.poll(), "woke its caller on the worker's own command")
+        status("idle")
+        Path(self.env["FAKE_WORKED"]).touch()
+        self.assertEqual((p.wait(timeout=10), p.stdout.read()), (0, "herdr-await: implementer-ann-1 stop=done seq=44\n"))
 
     def test_await_waits_out_a_herdr_server_too_loaded_to_answer(self):
         # spec/domains/herdr-transport.spec.html#transport-await,
