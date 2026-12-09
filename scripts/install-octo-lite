@@ -393,13 +393,15 @@ aside_install="curl -fsSL https://releases.aside.com/install.sh | bash"
 # live or dangling, is octo-lite's; anything else there is another's.
 route_ours() { [[ -L "$route_link" && "$(readlink "$route_link")" == */scripts/octo-lite-aside-route ]]; }
 route_there() { [[ -e "$route_link" || -L "$route_link" ]]; }
-# The [aside] table's KEY; nothing for none.
+route_another() { route_there && ! route_ours; }
+# The [aside] table's value of each KEY, one a line; nothing for none.
 aside_get() {
-  python3 -c 'import sys, tomllib
-print(tomllib.load(open(sys.argv[1], "rb")).get("aside", {}).get(sys.argv[2], ""))' "$onboarding" "$1" 2>/dev/null || true
+  python3 -I -S -c 'import sys, tomllib
+aside = tomllib.load(open(sys.argv[1], "rb")).get("aside", {})
+print(*(aside.get(key, "") for key in sys.argv[2:]), sep="\n")' "$onboarding" "$@" 2>/dev/null || true
 }
 # The door's key and the signer's, each its type and base64, or nothing.
-door_key() { python3 -c 'import sys
+door_key() { python3 -I -S -c 'import sys
 for line in open(sys.argv[1]):
     if line.startswith(sys.argv[2]): print(*line[len(sys.argv[2]):].split()[:2]); break' "$authorized" "$door_mark" 2>/dev/null || true; }
 signer_key() { awk '{ print $(NF - 1), $NF; exit }' "$signers" 2>/dev/null || true; }
@@ -424,11 +426,16 @@ PY
 }
 # The Aside account's hosts as JSON, or fail with Aside's own words.
 aside_hosts() { aside host list --json 2>&1 </dev/null; }
+# The check's call starts with the check and runs beside it, as the X token's
+# search does, unless another's route leaves Aside unchecked; aside_check reads
+# its exit and words when it makes the call.
+[[ "$check" != true ]] || route_another ||
+  exec {aside_proof}< <(status=0; said="$(aside_hosts)" || status=$?; printf '%s\n%s' "$status" "$said")
 first_line() { sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}' <<<"$1"; }
 # Each Mac those HOSTS list, or only the one with id ID: its id, name, and
 # whether Aside can reach it now, online or offline, tab-separated.
 aside_macs() {
-  python3 -c 'import json, sys
+  python3 -I -S -c 'import json, sys
 for h in json.loads(sys.argv[1]).get("hosts", []):
     if sys.argv[2:] in ([], [h.get("id")]):
         print(h.get("id"), h.get("deviceName") or h.get("id"),
@@ -458,7 +465,7 @@ aside_setup="Set the Mac up for this box's rails (octo-lite onboarding):
 # Anything that stops it leaves the box not set up for Aside, saying why.
 onboard_aside() {
   local hosts email macs host n door_at key answer
-  if route_there && ! route_ours; then
+  if route_another; then
     echo "Aside not set up: the browser-job route is another browser agent's: $route_link"; return; fi
   command -v aside >/dev/null ||
     { echo "Aside not set up: Aside's tool not found; install it with \`$aside_install\`, then onboard again"; return; }
@@ -513,15 +520,19 @@ onboard_aside() {
 # any install links again; a Mac Aside cannot reach now is no problem. A route
 # another browser agent's setup put there leaves the rest unchecked.
 aside_check() {
-  local onboard_fix hosts host door_at mac key
-  if route_there && ! route_ours; then
+  local onboard_fix status hosts host door_at mac key door
+  if route_another; then
     echo "browser-job route is another browser agent's: $route_link; Aside's rails not checked"; return; fi
   onboard_fix="$(one_command "${scope[@]}" --onboard)"
   command -v aside >/dev/null || {
     problem "Aside's tool missing" "install it with \`$aside_install\`, then run $onboard_fix"; return; }
-  hosts="$(aside_hosts)" || { problem "Aside sign-in refused: $(first_line "$hosts")" "$onboard_fix"; return; }
+  # The box's own parts are read while Aside answers.
+  { IFS= read -r host; IFS= read -r door_at; } < <(aside_get host door) || true
+  key="$(signer_key)" door="$(door_key)"
+  IFS= read -r status <&"$aside_proof"
+  IFS= read -r -d '' hosts <&"$aside_proof" || true
+  [[ "$status" == 0 ]] || { problem "Aside sign-in refused: $(first_line "$hosts")" "$onboard_fix"; return; }
   echo "Aside sign-in proved by Aside"
-  host="$(aside_get host)" door_at="$(aside_get door)"
   [[ -n "$host" && -n "$door_at" ]] || { problem "no Mac picked for Aside: $onboarding" "$onboard_fix"; return; }
   mac="$(aside_macs "$hosts" "$host")"
   case "$mac" in
@@ -532,9 +543,8 @@ aside_check() {
   if ! route_there; then problem "Aside route missing: $route_link" "$onboard_fix"
   elif [[ ! -e "$route_link" ]]; then problem "Aside route dangling: $route_link -> $(readlink "$route_link")" "$fix"
   fi
-  key="$(signer_key)"
-  if [[ -z "$(door_key)" ]]; then problem "Aside's door missing: $authorized" "$onboard_fix"
-  elif [[ -n "$key" && "$(door_key)" != "$key" ]]; then
+  if [[ -z "$door" ]]; then problem "Aside's door missing: $authorized" "$onboard_fix"
+  elif [[ -n "$key" && "$door" != "$key" ]]; then
     problem "Aside's door names another key than its signer: $authorized, $signers" "$onboard_fix"
   fi
   [[ -n "$key" ]] || problem "Aside's signer missing: $signers" "$onboard_fix"
@@ -545,20 +555,15 @@ aside_check() {
 # operating model of its own while the box's default is a file from no clone of
 # it, is one problem; which model its lanes take is the operator's call, so the
 # fix is words. The key a record's repository, owner/name, matches is
-# octo-lite-state's, lower case.
+# octo-lite-state's, lower case. One read gives the default and each lane's
+# repository with no entry; the default's own repository is no problem.
 model_check() {
-  local default repo setter clear
-  default="$(python3 -I -S -c 'import sys, tomllib
-print(tomllib.load(open(sys.argv[1], "rb")).get("operating_model", ""))' "$onboarding" 2>/dev/null)" || true
-  [[ -f "$default" ]] || return 0
-  setter="$(argv_text "${installer[@]}") --operating-model <its file> --project"
-  clear="$(one_command "${installer[@]}" --clear-operating-model)"
-  while IFS= read -r repo; do
-    problem "lanes left to another repository's default operating model: $repo ($default)" \
-      "record $repo's own with \`$setter <a clone of $repo>\`, or clear the default with $clear"
-  done < <(python3 -I -S -c 'import glob, sys, tomllib
-onboarding, state, default = sys.argv[1:]
-kept = {default, *tomllib.load(open(onboarding, "rb")).get("operating_models", {})}
+  local found default own repo setter clear
+  mapfile -t found < <(python3 -I -S -c 'import glob, sys, tomllib
+onboarding, state = sys.argv[1:]
+box = tomllib.load(open(onboarding, "rb"))
+print(box.get("operating_model", ""))
+kept = {*box.get("operating_models", {})}
 repos = set()
 for record in glob.glob(f"{glob.escape(state)}/lanes/*.toml") + glob.glob(f"{glob.escape(state)}/sessions/*/lanes/*.toml"):
     try:
@@ -568,7 +573,17 @@ for record in glob.glob(f"{glob.escape(state)}/lanes/*.toml") + glob.glob(f"{glo
     if isinstance(repo, str) and repo and repo.lower() not in kept:
         repos.add(repo.lower())
 for repo in sorted(repos):
-    print(repo)' "$onboarding" "$state_home/octo-lite" "$("$root/scripts/octo-lite-state" --repo "$(dirname "$default")")")
+    print(repo)' "$onboarding" "$state_home/octo-lite" 2>/dev/null)
+  default="${found[0]-}"
+  [[ -f "$default" ]] || return 0
+  own="$("$root/scripts/octo-lite-state" --repo "$(dirname "$default")")"
+  setter="$(argv_text "${installer[@]}") --operating-model <its file> --project"
+  clear="$(one_command "${installer[@]}" --clear-operating-model)"
+  for repo in "${found[@]:1}"; do
+    [[ "$repo" == "$own" ]] ||
+      problem "lanes left to another repository's default operating model: $repo ($default)" \
+        "record $repo's own with \`$setter <a clone of $repo>\`, or clear the default with $clear"
+  done
 }
 
 if [[ "$undo" == true ]]; then
