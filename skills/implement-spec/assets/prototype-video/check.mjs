@@ -78,9 +78,9 @@ export const SHAPES = {
 // cursor and its mark past it.
 export function drawn({ size, luma, off }, probes) {
   const at = ([dx, dy]) => (HALF + dy) * size + HALF + dx
-  const inside = probes.filter(probe => !off?.[at(probe)])
-  const read = inside.filter(probe => probe[2] ? luma[at(probe)] > LIGHT : luma[at(probe)] < DARK)
-  return inside.length > 0 && read.length >= SHOWN * inside.length
+  const framed = probes.filter(probe => !off[at(probe)])
+  const read = framed.filter(probe => probe[2] ? luma[at(probe)] > LIGHT : luma[at(probe)] < DARK)
+  return framed.length > 0 && read.length >= SHOWN * framed.length
 }
 
 // Whether a crop shows the cursor, on a phone the touch, at its point, and with `mark` its press mark there.

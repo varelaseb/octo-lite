@@ -67,7 +67,7 @@ export async function main(argv) {
     const videos = join(args.values.spool ?? `${realpathSync(mockup)}.review`, 'videos')
     files = viewports.map(viewport => ({ viewport, part: join(videos, `.${commit}-${viewport}.part.webm`), name: join(videos, `${commit}-${viewport}`) }))
     mkdirSync(videos, { recursive: true })
-    const signIn = setup && (page => setup(page, address))
+    const signIn = args.values.setup && (async page => setup(page, address))
     for (const file of files) file.captions = await record(browser, url, steps, file.viewport, file.part, signIn)
     for (const { part, name, captions } of files) {
       writeFileSync(`${name}.vtt`, captions)
@@ -340,28 +340,31 @@ async function record(browser, url, steps, viewport, file, signIn) {
 }
 
 // What the frame shows of `part`, none while it has no box: whether it lies whole inside the frame and every scroller
-// holding it, within a px of their edges as layout rounds; where its middle lies (`away`) when off the frame; and the
-// middle of what shows of it, x and y.
+// holding it a person can scroll, within a px of their edges as layout rounds; where its middle lies (`away`) when off
+// the frame; and the middle of what shows of it, x and y, inside every box that clips it too, as one that hides what
+// overflows it, which no person scrolls.
 function sight(part) {
   const box = part.getBoundingClientRect()
   if (!box.width || !box.height) return null
   const shows = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
+  const scrolls = { ...shows }
+  const clips = overflow => overflow === 'visible' ? [] : /auto|scroll/.test(overflow) ? [shows, scrolls] : [shows]
   for (let el = part.parentElement; el && el !== document.body; el = el.parentElement) {
     const style = getComputedStyle(el)
     const { left, top } = el.getBoundingClientRect()
-    if (style.overflowX !== 'visible') {
-      shows.left = Math.max(shows.left, left + el.clientLeft)
-      shows.right = Math.min(shows.right, left + el.clientLeft + el.clientWidth)
+    for (const sides of clips(style.overflowX)) {
+      sides.left = Math.max(sides.left, left + el.clientLeft)
+      sides.right = Math.min(sides.right, left + el.clientLeft + el.clientWidth)
     }
-    if (style.overflowY !== 'visible') {
-      shows.top = Math.max(shows.top, top + el.clientTop)
-      shows.bottom = Math.min(shows.bottom, top + el.clientTop + el.clientHeight)
+    for (const sides of clips(style.overflowY)) {
+      sides.top = Math.max(sides.top, top + el.clientTop)
+      sides.bottom = Math.min(sides.bottom, top + el.clientTop + el.clientHeight)
     }
   }
   const middle = { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 }
   return {
-    whole: box.left >= shows.left - 1 && box.top >= shows.top - 1
-      && box.right <= shows.right + 1 && box.bottom <= shows.bottom + 1,
+    whole: box.left >= scrolls.left - 1 && box.top >= scrolls.top - 1
+      && box.right <= scrolls.right + 1 && box.bottom <= scrolls.bottom + 1,
     away: middle.x < 0 || middle.y < 0 || middle.x >= innerWidth || middle.y >= innerHeight ? middle : null,
     x: Math.round((Math.max(box.left, shows.left) + Math.min(box.right, shows.right)) / 2),
     y: Math.round((Math.max(box.top, shows.top) + Math.min(box.bottom, shows.bottom)) / 2),

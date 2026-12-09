@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reels</title>
+<style>
+  body { margin: 0; padding: 40px 20px; font: 16px system-ui, sans-serif; background: #f6f6f4 }
+  .title { width: 200px; padding: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #fff;
+           border: 1px solid #ccc }
+  .title a { display: inline-block; width: 300px; color: #111 }
+  .tip { display: none; position: fixed; left: 20px; top: 200px; width: 350px; height: 80px; background: #7c3aed }
+  .title:has(a:hover) + .tip { display: block }
+  body.scrolled { background: #dc2626 }
+</style>
+<!-- A reel's title, a 300 px link its 200 px card cuts short, which no person can scroll; resting on it shows its tip.
+     The page turns red once the card scrolls. -->
+<div class="title"><a href="#">A very long title that the card cuts short</a></div>
+<div class="tip"></div>
+<script>
+  document.querySelector('.title').addEventListener('scroll', () => document.body.classList.add('scrolled'))
+</script>

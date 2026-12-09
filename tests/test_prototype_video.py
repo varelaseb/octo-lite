@@ -77,7 +77,7 @@ const { verify } = await import(check)
 const crop = file => {
   const data = readFileSync(file)
   const [header, size] = data.toString('latin1').match(/^P5\\s+(\\d+)\\s+\\d+\\s+255\\s/)
-  return { size: Number(size), luma: data.subarray(header.length) }
+  return { size: Number(size), luma: data.subarray(header.length), off: new Uint8Array(size ** 2) }
 }
 for (const step of steps) {
   const [name, file] = step.split('=')
@@ -520,6 +520,19 @@ console.log(JSON.stringify(green(0, -28) && green(0, 28) && green(-190, 0) && gr
 """)
         self.assertTrue(seen)
 
+    def test_link_a_card_cuts_short_is_rested_on_with_no_scroll(self):
+        """#delivery-round-video: the title's 300 px link lies on the screen, cut short by its 200 px card, which hides
+        what overflows it and no person can scroll; the cursor rests on what shows of it with no scroll, which would
+        slide the title with no cause on screen, and its tip shows."""
+        seen = self.probe(mockup("/clipped/", ("title", "The reel's title, cut short", ""),
+                                 ("tip", "Resting on the title &rarr; its tip", '<li data-hover=".title a">')),
+                          "desktop", """
+const last = frames.at(-1)
+console.log(JSON.stringify({ scrolled: like(color(last, { x: 600, y: 400 }), '#dc2626'),
+                             tip: like(color(last, { x: 190, y: 240 }), '#7c3aed') }))
+""")
+        self.assertEqual(seen, {"scrolled": False, "tip": True})
+
     def test_key_shows_its_cap_while_down_then_the_dialog_closes(self):
         """#acceptance-video-key: Escape goes down and up with the cursor at rest; the video shows its cap at the
         screen's bottom middle while the dialog is still open, then the dialog closed on the page under it, the cap still
@@ -555,6 +568,13 @@ console.log(JSON.stringify({
 console.log(JSON.stringify(frames.length > 0 && frames.every(frame => like(color(frame, { x: 100, y: 100 }), '#16a34a'))))
 """, args=("--setup", "sign-in.mjs"))
         self.assertTrue(seen)
+
+    def test_setup_with_no_default_export_fails_rather_than_record_signed_out(self):
+        (self.repo / "sign-in.mjs").write_text("export const signIn = async () => {}\n")
+        result = self.record(mockup("/private/", ("home", "The home, signed in", "")), "desktop",
+                             args=("--setup", "sign-in.mjs"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("the sign-in setup fails at the desktop viewport", result.stderr)
 
     def test_select_picks_its_option_with_a_mark_and_no_list_opened(self):
         """#acceptance-video-select: the cursor presses the select, its mark checked by the recorder, with no press
