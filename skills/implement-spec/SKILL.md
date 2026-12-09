@@ -78,8 +78,10 @@ The lane owner keeps its lane record current as the lane-record hook in `agents/
    implementation ticket, and one changelog line: `Changelog: <entry title>`,
    or `Changelog: none: <reason>` when the lane makes no change the
    convention logs or the target declares no convention.
-5. Before dispatch, run the spec validator, backslash-artifact scan, and
-   tag-balance scan. Repo tests run in delivery, never during shaping, but for the design system's checks a prototype round runs (spec `#delivery-implement`). Run one short cross-source conflict check: does the spec
+5. Before dispatch, run the spec validator,
+   `python3 <spec-chat-shape>/scripts/validate-style.py <repository> <spec-html> <base>`
+   ([shape-spec](https://github.com/0xTomDaniel/spec-chat/blob/main/skill/shape-spec/SKILL.md#shape)
+   step 5), `<base>` the lane branch's merge-base with main. Repo tests run in delivery, never during shaping, but for the design system's checks a prototype round runs (spec `#delivery-implement`). Run one short cross-source conflict check: does the spec
    contradict another canonical spec, merged main, or an open PR?
 
 ## Herdr workers
