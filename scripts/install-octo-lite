@@ -9,6 +9,7 @@ undo=false
 after_pull=false
 project=""
 operating_model=""
+clear_model=false
 aside=()
 while (($#)); do
   case "$1" in
@@ -22,8 +23,10 @@ while (($#)); do
     # The path itself, never what a link there resolves to.
     --move-aside) aside+=("$(readlink -m "$(dirname "${2:?}")")/$(basename "$2")"); shift 2 ;;
     --operating-model) operating_model="${2:?}"; shift 2 ;;
+    --clear-operating-model) clear_model=true; shift ;;
     *) echo "usage: install-octo-lite [--prefix PATH] [--state-home PATH] [--project CHECKOUT]" \
-         "[--check | --onboard | --after-pull | --undo | --move-aside PATH [--move-aside PATH]... | --operating-model FILE]" >&2; exit 64 ;;
+         "[--check | --onboard | --after-pull | --undo | --move-aside PATH [--move-aside PATH]... | --operating-model FILE" \
+         "| --clear-operating-model]" >&2; exit 64 ;;
   esac
 done
 
@@ -68,6 +71,21 @@ if [[ -n "$operating_model" ]]; then
   [[ "$put" == true ]] || text+="${text:+$'\n'}[operating_models]"$'\n'"$key$(toml_str "$file")"$'\n'
   printf '%s' "$text" >"$onboarding"
   echo "operating model of $repo set: $onboarding"
+  exit 0
+fi
+# --clear-operating-model (install.spec.html#install-operating-model): the one
+# writer of the box's default, operating_model at the file's top level, removes
+# it, in place, under the same lock, every other line as found.
+if [[ "$clear_model" == true ]]; then
+  exec 9<>"$onboarding"
+  flock 9
+  text="" top=true
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    [[ "$l" != \[* ]] || top=false
+    [[ "$top" == true && "$l" == "operating_model = "* ]] || text+="$l"$'\n'
+  done <"$onboarding"
+  printf '%s' "$text" >"$onboarding"
+  echo "default operating model cleared: $onboarding"
   exit 0
 fi
 
@@ -522,6 +540,37 @@ aside_check() {
   [[ -n "$key" ]] || problem "Aside's signer missing: $signers" "$onboard_fix"
 }
 
+# --check (install.spec.html#install-operating-model-check): each repository of
+# an open lane, read from the lane records of every Herdr session, with no
+# operating model of its own while the box's default is a file from no clone of
+# it, is one problem; which model its lanes take is the operator's call, so the
+# fix is words. The key a record's repository, owner/name, matches is
+# octo-lite-state's, lower case.
+model_check() {
+  local default repo setter clear
+  default="$(python3 -I -S -c 'import sys, tomllib
+print(tomllib.load(open(sys.argv[1], "rb")).get("operating_model", ""))' "$onboarding" 2>/dev/null)" || true
+  [[ -f "$default" ]] || return 0
+  setter="$(argv_text "${installer[@]}") --operating-model <its file> --project"
+  clear="$(one_command "${installer[@]}" --clear-operating-model)"
+  while IFS= read -r repo; do
+    problem "lanes left to another repository's default operating model: $repo ($default)" \
+      "record $repo's own with \`$setter <a clone of $repo>\`, or clear the default with $clear"
+  done < <(python3 -I -S -c 'import glob, sys, tomllib
+onboarding, state, default = sys.argv[1:]
+kept = {default, *tomllib.load(open(onboarding, "rb")).get("operating_models", {})}
+repos = set()
+for record in glob.glob(f"{glob.escape(state)}/lanes/*.toml") + glob.glob(f"{glob.escape(state)}/sessions/*/lanes/*.toml"):
+    try:
+        repo = tomllib.load(open(record, "rb")).get("repository")
+    except (OSError, ValueError):
+        continue
+    if isinstance(repo, str) and repo and repo.lower() not in kept:
+        repos.add(repo.lower())
+for repo in sorted(repos):
+    print(repo)' "$onboarding" "$state_home/octo-lite" "$("$root/scripts/octo-lite-state" --repo "$(dirname "$default")")")
+}
+
 if [[ "$undo" == true ]]; then
   hook_settings undo
   [[ -f "$wake_file" ]] && echo "kept wake provider: $wake_file (spec-chat depends on it)"
@@ -536,9 +585,9 @@ fi
 # Onboarding (install.spec.html#install-onboarding): octo-lite asks no consent
 # question and keeps no answer; its one onboarding file publishes status done
 # for any reader. after_pull is the argv a host runs, no shell, after
-# fast-forwarding this clone; every run but --check, --undo, and
-# --operating-model rewrites it from this run's scope, in the main checkout
-# (git names it first), whichever checkout ran this one, so a lane worktree's
+# fast-forwarding this clone; every run but --check, --undo, --operating-model,
+# and --clear-operating-model rewrites it from this run's scope, in the main
+# checkout (git names it first), whichever checkout ran this one, so a lane worktree's
 # teardown leaves it. commit records this clone's commit it ran at, so
 # herdr-spawn can tell the clone moved since (install.spec.html
 # #install-after-pull). check is the argv a host runs, no shell, to learn the
@@ -748,11 +797,12 @@ done
 # npm's record, which the next npm ci, the one way a new driver arrives,
 # removes, so the check starts no Node. The recorder's lockfile sits at this
 # clone's root, where Node finds its dependencies from the recorder's folder,
-# so none lands in a skill folder; each run but --check removes those an
-# earlier install left in the recorder's folder.
+# so none lands in a skill folder; every run that gets this far but --check
+# removes those an earlier install left in the recorder's folder.
 # A failed step leaves Stageshow out, leaves the recorder linked, and
 # everything else still links; every mode then fails naming why, last.
-# Only --check skips the fetch, so only a fetch failure is install's alone.
+# Of the runs that get this far, only --check skips the fetch, so only a fetch
+# failure is install's alone.
 stageshow="$root/agents/skills/stageshow"
 recorder="$root/skills/implement-spec/assets/prototype-video"
 [[ "$check" == true ]] || rm -rf "$recorder/node_modules"
@@ -831,7 +881,8 @@ fi
 # #install-peers), each mirrored into every platform skills dir; octo-lite's own
 # skills link from skills/ alone. An earlier install's skillfile also copied
 # each own skill there and never prunes the copy, which goes stale the moment
-# the source is edited: each run but --check removes it, --check names it.
+# the source is edited: every run that gets this far but --check removes it,
+# --check names it.
 managed_skills=""
 if [[ -d "$root/agents/skills" ]]; then
   for source in "$root"/agents/skills/*; do
@@ -1012,7 +1063,7 @@ if [[ "$verify" == true ]]; then
   echo "version floors:"
   check_floors
 fi
-[[ "$check" != true ]] || { each_key check_key; aside_check; }
+[[ "$check" != true ]] || { each_key check_key; aside_check; model_check; }
 # Last, so it is the line an operator sees: a pinned skill or the recorder not
 # installed fails every mode alike (install.spec.html#install-peers,
 # #install-recorder). Any problem this run named fails it.
