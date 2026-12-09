@@ -38,6 +38,9 @@ live Herdr 0.9.0:
     records a slash command transformed, never as typed
   * a wake send outliving Spec Chat's bound fails after Spec Chat counted it
     sent, so only the operator can be told
+  * a box that protects its Herdr server from the out-of-memory killer passes
+    that protection to every pane's shell, and through it to each agent and
+    its tests, which only root may lower again
   * a background command's end invokes only a Claude caller, and a message
     typed to a Claude caller reads as the operator's, so a wait on an agent
     ends a Claude caller's own task, wakes any other by message, and ends
@@ -167,6 +170,8 @@ case "$sub" in
     [[ -f "$FAKE_START_COUNT" ]] && n="$(cat "$FAKE_START_COUNT")"
     n=$((n + 1)); echo "$n" >"$FAKE_START_COUNT"
     printf '%s\0' "$@" >"$FAKE_START_ARGV"
+    # The out-of-memory score adjustment the agent inherits from its pane's shell.
+    cat "/proc/$FAKE_SHELL_PID/oom_score_adj" >"$FAKE_START_ARGV.score" 2>/dev/null || :
     if held; then
       echo '{"error":{"code":"agent_name_taken","message":"agent name is already used; status=Done"},"id":"cli:agent:start"}' >&2; exit 1
     fi
@@ -378,15 +383,18 @@ esac
 
 def fake_herdr_env(test, d):
     """The env FAKE_HERDR reads, its files in folder d. Every Claude its agent
-    start runs ends with test. A spawn waits out no late dialog, as none
-    draws but where a test poses one."""
+    start runs ends with test, as does the stand-in for its panes' shell. A
+    spawn waits out no late dialog, as none draws but where a test poses one."""
     env = {name: str(d / file) for name, file in (
         ("FAKE_LOG", "calls.log"), ("FAKE_CLOSED", "closed.log"), ("FAKE_WRONG", "wrong.log"),
         ("FAKE_DIALOG", "dialog"), ("FAKE_START_COUNT", "count"), ("FAKE_START_ARGV", "start.argv"),
         ("FAKE_GONE", "gone"), ("FAKE_BLOCKED", "blocked"), ("FAKE_WORKED", "worked"),
         ("FAKE_CLAUDES", "claudes"), ("FAKE_PANES", "panes"))}
     test.addCleanup(end_claudes, d / "claudes")
-    return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1"}
+    shell = subprocess.Popen([shutil.which("sleep"), "600"], start_new_session=True)
+    test.addCleanup(lambda: (shell.kill(), shell.wait()))
+    return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1",
+            "FAKE_SHELL_PID": str(shell.pid)}
 
 
 def end_claudes(claudes):
@@ -1013,6 +1021,60 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.spawn(FAKE_NO_SESSION="1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("provider_session_id=herdr:a1", r.stdout)
+
+    # --- out-of-memory score ---------------------------------------------
+
+    def score_file(self):
+        # The pane's shell's out-of-memory score adjustment.
+        return Path(f"/proc/{self.env['FAKE_SHELL_PID']}/oom_score_adj")
+
+    def protect_pane(self):
+        # The pane's shell as a box that protects its Herdr server starts
+        # every pane's, at -900: root sets that, as only root may lower a score.
+        r = subprocess.run(["sudo", "-n", "tee", str(self.score_file())], input="-900",
+                           capture_output=True, text=True)
+        if r.returncode:
+            self.skipTest(f"posing a protected pane needs root: {r.stderr.strip()}")
+
+    def started_score(self):
+        # The score the agent started at, its pane's shell's then.
+        return Path(self.env["FAKE_START_ARGV"] + ".score").read_text().strip()
+
+    def test_a_spawn_and_a_resume_raise_a_protected_panes_score_to_zero_before_the_agent_starts(self):
+        # spec/domains/memory.spec.html#score-agent, boundary-memory-score,
+        # acceptance-memory-score-agent, acceptance-memory-score-resume: a
+        # spawn into a new tab and a resume into its pane raise the pane's
+        # shell, which the agent and every process it starts inherit.
+        self.dialog.write_text("none\n")
+        resume = [str(SPAWN), "--pane", "w3:p7", "--name", "implementer-ann-1", "--resume", "s-1", "--", "claude"]
+        for start in (self.spawn, lambda: subprocess.run(resume, capture_output=True, text=True, env=self.env)):
+            self.protect_pane()
+            r = start()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.started_score(), "0")
+
+    def test_a_reload_raises_a_protected_panes_score_to_zero_before_the_fresh_agent_starts(self):
+        # memory.spec.html#score-agent, score-old: an agent started before its
+        # box had this runs unprotected from its next start in its pane.
+        self.protect_pane()
+        self.reloaded({})
+        self.assertEqual(self.started_score(), "0")
+
+    def test_a_pane_at_zero_or_higher_keeps_its_score(self):
+        # memory.spec.html#score-agent: a score is raised, never lowered.
+        self.dialog.write_text("none\n")
+        self.score_file().write_text("500")
+        r = self.spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.started_score(), "500")
+
+    def test_a_pane_whose_shell_herdr_does_not_name_fails_the_spawn_and_closes_its_tab(self):
+        # transport-spawn-fail: no agent starts protected, and no tab is left.
+        r = self.spawn(FAKE_SHELL_PID="null")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("out-of-memory score", r.stderr)
+        self.assertEqual(self.closed.read_text(), "CLOSED\n")
+        self.assertNotIn("agent start", self.calls())
 
     # --- close -----------------------------------------------------------
 
