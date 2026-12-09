@@ -425,11 +425,10 @@ PY
 }
 # The Aside account's hosts as JSON, or fail with Aside's own words.
 aside_hosts() { aside host list --json 2>&1 </dev/null; }
-# The check's call starts with the check, when the check will make it, and runs
-# beside it, as the X token's search does; aside_check reads its exit and words.
-if [[ "$check" == true ]] && ! { route_there && ! route_ours; } && command -v aside >/dev/null; then
+# The check's call starts with the check and runs beside it, as the X token's
+# search does; aside_check reads its exit and words when it makes the call.
+[[ "$check" != true ]] ||
   exec {aside_proof}< <(status=0; said="$(aside_hosts)" || status=$?; printf '%s\n%s' "$status" "$said")
-fi
 first_line() { sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}' <<<"$1"; }
 # Each Mac those HOSTS list, or only the one with id ID: its id, name, and
 # whether Aside can reach it now, online or offline, tab-separated.
@@ -575,7 +574,7 @@ for repo in sorted(repos):
     print(repo)' "$onboarding" "$state_home/octo-lite" 2>/dev/null)
   default="${found[0]-}"
   [[ -f "$default" ]] || return 0
-  own="$("$root/scripts/octo-lite-state" --repo "${default%/*}")"
+  own="$("$root/scripts/octo-lite-state" --repo "$(dirname "$default")")"
   setter="$(argv_text "${installer[@]}") --operating-model <its file> --project"
   clear="$(one_command "${installer[@]}" --clear-operating-model)"
   for repo in "${found[@]:1}"; do
