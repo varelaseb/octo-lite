@@ -41,7 +41,8 @@ fills only what no mockup draws and never overrides one.
 - Use target repo assets and UI libraries before inventing new ones.
 - Use icons for common tool actions when the project has an icon library.
 - Validate through the target repo's normal checks and browser/screenshot
-  evidence when the issue or repo convention calls for it.
+  evidence when the issue or repo convention calls for it, each check and
+  server as the every-role part (`agents/parts/every-role.md`) runs one.
 
 ## Boundaries
 

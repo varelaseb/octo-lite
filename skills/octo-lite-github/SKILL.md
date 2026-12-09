@@ -138,7 +138,10 @@ gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --matc
   checks pass is that merge after `gh pr checks <pr> --watch --fail-fast &&`,
   never `--auto`, so a commit the go does not cover, pushed after it, is never
   merged; a pinned merge that finds a moved head does not happen, and you
-  report it. On Claude, run it as a background task of your own.
+  report it. On Claude, run it as a background task of your own. For a fix
+  PR, or one whose QA the target's QA rules skip, start it as soon as its
+  review is clear and every other step is done, so it merges or queues the
+  moment checks pass (spec `#delivery-green`).
 - The merge completes the worklane only once `gh pr view <pr> --json state`
   reads `MERGED`, a queue entry watched until it merges or the queue refuses
   it (the head then changes, as above). Move the primary Linear issue to Done, the

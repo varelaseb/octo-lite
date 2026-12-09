@@ -8,6 +8,7 @@ X is tests/floor-bin/curl, which fails a token on its command line."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -54,6 +55,19 @@ class XSearchTest(unittest.TestCase):
         self.assertIn("https://api.x.com/2/tweets/search/recent", argv)
         self.assertIn("query=octo-lite -is:retweet", argv)
         self.assertNotIn("secret", "".join(argv))
+
+    def test_prints_a_long_post_in_full_in_its_text(self) -> None:
+        # X cuts a post over 280 characters in its text and gives it whole only
+        # in note_tweet, when asked for (octo-lite.spec.html#roles-research)
+        r = self.search("X_BEARER_TOKEN=long-post-token\n")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        answer = json.loads(r.stdout)
+        long, short = answer["data"]
+        self.assertGreater(len(long["text"]), 280)
+        self.assertTrue(long["text"].endswith("the end of the post is here."), long["text"])
+        self.assertEqual(sorted(long), ["author_id", "created_at", "id", "text"])
+        self.assertEqual(short["text"], "A short post.")
+        self.assertEqual(answer["includes"]["users"][0]["username"], "ada")
 
     def test_no_token_names_the_file_and_asks_x_nothing(self) -> None:
         for held in (None, "", "X_BEARER_TOKEN=\n", "TOKEN=kept\n"):
