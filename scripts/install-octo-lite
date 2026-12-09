@@ -810,12 +810,12 @@ done
 # npm's record, which the next npm ci, the one way a new driver arrives,
 # removes, so the check starts no Node. The recorder's lockfile sits at this
 # clone's root, where Node finds its dependencies from the recorder's folder,
-# so none lands in a skill folder; each run but --check, --operating-model,
-# and --clear-operating-model removes those an earlier install left in the
-# recorder's folder.
+# so none lands in a skill folder; every run that gets this far but --check
+# removes those an earlier install left in the recorder's folder.
 # A failed step leaves Stageshow out, leaves the recorder linked, and
 # everything else still links; every mode then fails naming why, last.
-# Only --check skips the fetch, so only a fetch failure is install's alone.
+# Of the runs that get this far, only --check skips the fetch, so only a fetch
+# failure is install's alone.
 stageshow="$root/agents/skills/stageshow"
 recorder="$root/skills/implement-spec/assets/prototype-video"
 [[ "$check" == true ]] || rm -rf "$recorder/node_modules"
@@ -894,8 +894,8 @@ fi
 # #install-peers), each mirrored into every platform skills dir; octo-lite's own
 # skills link from skills/ alone. An earlier install's skillfile also copied
 # each own skill there and never prunes the copy, which goes stale the moment
-# the source is edited: each run but --check, --operating-model, and
-# --clear-operating-model removes it, --check names it.
+# the source is edited: every run that gets this far but --check removes it,
+# --check names it.
 managed_skills=""
 if [[ -d "$root/agents/skills" ]]; then
   for source in "$root"/agents/skills/*; do
