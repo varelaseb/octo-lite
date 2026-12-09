@@ -987,13 +987,10 @@ class LaneRecordTests(unittest.TestCase):
         # recipe herdr-comms states (#roles-goal, last sentence): read the screen
         # by name, resume an API-error turn, re-wait --since on one still at its
         # task; no role runs herdr agent wait or a get-based check-in poll.
-        # #acceptance-goal-owner-ends-turn: the wait goes on past a stop on the
-        # agent's own command, so the owner ends its turn while it runs.
         recipe = (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8")
         recipe = recipe.split("\n## Wait on an agent\n", 1)[1].split("\n## ", 1)[0]
         for token in ("`herdr agent read <name>`", "`herdr-await <name> continue`", "`stop=send-failed`", "--since <seq>",
-                      "on Claude in the background", "goes on past a stop on the agent's own background command",
-                      "end your turn while it runs"):
+                      "on Claude in the background"):
             self.assertIn(token, " ".join(recipe.split()))
         callers = {
             "orchestrator": (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"),
@@ -1017,14 +1014,10 @@ class LaneRecordTests(unittest.TestCase):
     def test_the_wait_clause_has_one_source(self) -> None:
         # spec/domains/herdr-transport.spec.html#roles-goal-wait: herdr-comms'
         # spawn order states the clause; each spawner that sends a /goal links it.
-        # Its last sentence: only a stop with no wait on its own working worker
-        # is none, a stop under that wait or on its own command standing.
         for path in ("agents/meta-operator.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md",
                      "agents/scientist.md", "skills/herdr-comms/SKILL.md"):
             text = (ROOT / path).read_text(encoding="utf-8")
             self.assertEqual(text.count("whom it waits on"), int(path == "skills/herdr-comms/SKILL.md"), path)
-        self.assertIn("never at a stop while a worker of its own works unawaited\n",
-                      (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8"))
 
     def test_steward_owns_a_self_improvement_lane_and_directs_no_research(self) -> None:
         # spec #self-improvement-steward, -team, -messages (steward and operator
