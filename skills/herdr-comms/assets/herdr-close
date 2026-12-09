@@ -228,10 +228,13 @@ exited
 for dir in "${scratch[@]}"; do
   used "$dir" tagged || wipe "$dir"
 done
+# Each, but one a live process still uses, or one on no branch, whose commits
+# only it holds.
 removed=() kept=()
 while IFS= read -r top; do
   [[ -n "$top" ]] || continue
-  if ! used "$top" tagged && git -C "$top" worktree remove "$top" >/dev/null 2>&1; then
+  if ! used "$top" tagged && git -C "$top" symbolic-ref -q HEAD >/dev/null &&
+     git -C "$top" worktree remove "$top" >/dev/null 2>&1; then
     removed+=("$top")
   else
     kept+=("$top")

@@ -3762,14 +3762,19 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(self.tree(lane), before)
 
     def test_close_keeps_a_worktree_holding_uncommitted_work_and_names_it_kept(self):
-        # acceptance-disk-close-worktree-dirty, close-worktree-line: a tracked
-        # file changed, or a file Git neither tracks nor ignores.
+        # acceptance-disk-close-worktree-dirty, close-worktree-line,
+        # user-story-disk-worktree-close: a tracked file changed, a file Git
+        # neither tracks nor ignores, or a commit on a detached HEAD, on no
+        # branch.
         repo = self.checkout()
-        for work in ("changed", "untracked"):
+        for work in ("changed", "untracked", "detached"):
             tree = self.lane(repo, branch=f"ann1-{work}").resolve()
             if work == "changed":
                 self.committed(tree)
                 (tree / "web/app.js").write_text("uncommitted")
+            if work == "detached":
+                self.git(tree, "checkout", "-q", "--detach")
+                self.committed(tree)
             before = self.tree(tree)
             line = self.close_in(tree)
             self.assertEqual((line["removed"], line["kept"]), ([], [str(tree)]), work)
