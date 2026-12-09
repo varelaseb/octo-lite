@@ -991,7 +991,7 @@ class LaneRecordTests(unittest.TestCase):
         recipe = recipe.split("\n## Wait on an agent\n", 1)[1].split("\n## ", 1)[0]
         for token in ("`herdr agent read <name>`", "`herdr-await <name> continue`", "`stop=send-failed`", "--since <seq>",
                       "on Claude in the background"):
-            self.assertIn(token, " ".join(recipe.split()))
+            self.assertIn(token, recipe)
         callers = {
             "orchestrator": (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"),
             "implement-spec": (ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8"),
