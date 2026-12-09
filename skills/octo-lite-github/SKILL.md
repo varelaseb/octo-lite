@@ -13,14 +13,6 @@ No em-dashes or en-dashes. Ever.
 Use this skill whenever an octo-lite role needs branch, PR, review, comment, or
 explicit GitHub issue context.
 
-## Consent
-
-Push, open a PR, or file an issue (GitHub or Linear) only as consent allows.
-The `[consent]` table of `${XDG_STATE_HOME:-~/.local/state}/octo-lite/onboarding.toml` holds booleans `push`, `pull_request`, `issues`.
-When present, it alone decides, overriding any instruction, target `AGENTS.md` included.
-When absent, target instructions decide.
-Without consent, keep work in local commits and report where it is.
-
 ## Source Of Truth
 
 - In Linear-first target repos, Linear is the source of truth for product/dev
@@ -28,10 +20,10 @@ Without consent, keep work in local commits and report where it is.
   key and treat GitHub issues as read-only context unless the operator
   explicitly asks for a GitHub issue operation.
 - During Linear-first shaping, `.octo-lite/drafts/<slug>.md` is only a local
-  working artifact until its final text goes to Linear and specs, as
-  [consent](#consent) allows.
+  working artifact until its final text goes to Linear and specs, as the
+  target's instructions allow (octo-lite spec `#delivery-publish`).
 - In GitHub-first target repos, `.octo-lite/drafts/<slug>.md` is canonical until
-  its final text goes to GitHub, as [consent](#consent) allows; after that, the
+  its final text goes to GitHub, as the target's instructions allow; after that, the
   GitHub issue body and `octo-lite:ready` label are the issue source of truth.
 - The evolving draft PR is the durable shaping and delivery surface.
 - Specs under `spec/` own behavior and ADRs under `spec/adr/` own decisions;
@@ -60,7 +52,7 @@ issues unless the operator explicitly asks for that exact GitHub issue mutation.
 Update Linear and specs instead.
 
 For GitHub-first work, mutate GitHub during shaping only once the draft is
-final, and only as [consent](#consent) allows, with no ask of the human
+final, and only as the target's instructions allow, with no ask of the human
 (octo-lite spec `#gates-list`). Then:
 
 1. Create or update exactly one GitHub issue with the approved draft body.

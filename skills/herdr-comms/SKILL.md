@@ -87,7 +87,7 @@ or `none`.
 
 A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's
-home: git identity, consent, and sessions.
+home: git identity and sessions.
 
 Each agent gets an empty scratch folder of its own, exported into its tab as
 `TMPDIR`, so every program it runs puts its temporary files there.

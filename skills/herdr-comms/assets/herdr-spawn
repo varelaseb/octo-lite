@@ -278,8 +278,8 @@ else
 fi
 
 # A tab starts with the Herdr server's environment, not the caller's. HOME is
-# forwarded so the agent and every descendant keep the caller's git identity,
-# consent, and sessions; the operating model it hands likewise
+# forwarded so the agent and every descendant keep the caller's git identity
+# and sessions; the operating model it hands likewise
 # (herdr-transport.spec.html#roles-operating-model). TMPDIR is the agent's own
 # scratch folder, named after its session and name, where every program it
 # runs puts its temporary files, and herdr-close removes it with the agent

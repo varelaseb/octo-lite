@@ -20,7 +20,7 @@ Integrate named worker commits onto the lane integration branch, and return the 
 ## Authority
 
 - Merge or cherry-pick the named commits, only inside the worktree it was spawned in.
-- Push the lane integration branch, only as [consent](../skills/octo-lite-github/SKILL.md#consent) allows.
+- Push the lane integration branch, as the target's instructions allow (spec `#delivery-publish`).
 
 ## Required inputs
 

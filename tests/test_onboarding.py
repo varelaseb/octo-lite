@@ -1,6 +1,6 @@
 """Fresh-install test of octo-lite's own onboarding (ADR peer boundaries):
-consent asked and kept, onboarding.toml published in octo-lite's own state,
-and the start command installed on PATH."""
+nothing asked, onboarding.toml published in octo-lite's own state, and the
+start command installed on PATH."""
 
 import os
 import re
@@ -46,35 +46,27 @@ class OnboardingTest(unittest.TestCase):
         self.installer = INSTALLER
         give_keys(self.prefix)
 
-    def run_installer(self, *extra, answers=""):
+    def run_installer(self, *extra):
         r = subprocess.run([str(self.installer), "--prefix", str(self.prefix), *extra],
-                           input=answers, capture_output=True, text=True, env=self.env)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env)
         self.assertEqual(problems(r), [], r.stderr)
         return r
 
-    def install(self, *extra, answers=""):
-        self.run_installer(*extra, answers=answers)
+    def install(self, *extra):
+        self.run_installer(*extra)
         return tomllib.loads(self.onboarding.read_text())
 
-    def test_plain_install_is_pending_and_asks_nothing(self):
-        state = self.install()
-        self.assertEqual(state["status"], "pending")
-        self.assertTrue(state["doc"].endswith("README.md#onboarding"))
-        self.assertNotIn("consent", state)
-
-    def test_onboard_keeps_consent_in_onboarding_file_and_is_done(self):
-        state = self.install("--onboard", answers="y\nn\n\n")
-        self.assertEqual(state["status"], "done")
-        kept = {"push": True, "pull_request": False, "issues": False}
-        self.assertEqual(state["consent"], kept)
+    def test_onboarding_with_nothing_on_its_input_asks_nothing_and_is_done(self):
+        # spec/domains/install.spec.html#acceptance-install-no-ask; a plain
+        # install after it is done too (#install-onboarding)
+        for run in (("--onboard",), ()):
+            state = self.install(*run)
+            self.assertEqual(state["status"], "done")
+            self.assertTrue(state["doc"].endswith("README.md#onboarding"))
+            self.assertNotIn("consent", state)
         # beside it only the Aside rails give_keys set up (install.spec.html#install-aside)
         self.assertEqual(sorted(p.name for p in self.onboarding.parent.iterdir()),
                          ["browser-job", "decision-signers", "onboarding.toml"])
-        # kept: a second onboarding does not ask again or change the answers
-        self.assertEqual(self.install("--onboard", answers="n\ny\ny\n")["consent"], kept)
-        # a plain install keeps the answers and the done status
-        state = self.install()
-        self.assertEqual((state["status"], state["consent"]), ("done", kept))
         self.assertFalse((self.prefix / ".config/octo-lite").exists())
 
     def test_after_pull_runs_the_main_checkout_with_the_last_roots_and_project(self):
@@ -86,11 +78,11 @@ class OnboardingTest(unittest.TestCase):
         main = main_installer(INSTALLER)
         roots = ["--prefix", str(self.prefix.resolve()), "--state-home", str(self.onboarding.parents[1].resolve())]
         project = ["--project", str(checkout.resolve())]
-        state = self.install("--onboard", *project, answers="y\ny\ny\n")
+        state = self.install("--onboard", *project)
         self.assertEqual(state["after_pull"], [main, "--after-pull", *roots, *project])
         self.assertEqual(state["check"], [main, "--check", *roots, *project])
         self.assertEqual(state["set_operating_model"], [main, *roots, "--operating-model"])
-        # every run rewrites them, below a kept [consent] table
+        # every run rewrites them
         state = self.install()
         self.assertEqual((state["after_pull"], state["check"], state["status"]),
                          ([main, "--after-pull", *roots], [main, "--check", *roots], "done"))
@@ -140,7 +132,7 @@ class OnboardingTest(unittest.TestCase):
 
     def test_prefix_writes_nothing_under_exported_xdg(self):
         self.with_herdr()
-        self.install("--onboard", answers="y\ny\ny\n")
+        self.install("--onboard")
         self.assertTrue(self.wake.exists())
         self.assertEqual(list(self.sentinel.iterdir()), [])
 
@@ -667,12 +659,12 @@ class AfterPullTest(unittest.TestCase):
         # spec/domains/install.spec.html#acceptance-set-operating-model: the
         # file is in a worktree of the clone's repository, whose key is its
         # origin as configured, a local path; the onboarding file holds another
-        # repository's entry, the box's default, and kept answers.
+        # repository's entry, the box's default, and the Aside rails' table.
         worktree = self.prefix.parent / "lane"
         self.git(self.clone, "worktree", "add", "-q", "--detach", str(worktree))
         model = self.model_in(worktree, "# Model\n")
         self.onboarding.write_text(f'operating_model = "{self.prefix}/default.md"\n{self.onboarding.read_text()}\n'
-                                   '[operating_models]\n"o/other" = "/other/AGENTS.md"\n\n[consent]\npush = true\n')
+                                   '[operating_models]\n"o/other" = "/other/AGENTS.md"\n')
         before = tomllib.loads(self.onboarding.read_text())
         r = self.set_model(model)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -772,26 +764,29 @@ class AfterPullTest(unittest.TestCase):
         model.write_text(text)
         return model.resolve()
 
-    def test_every_install_run_keeps_each_repositorys_operating_model_and_the_default(self):
-        # spec/domains/install.spec.html#install-consent: the box's default an
-        # older install kept and the model a spawn was given, kept as its
-        # repository's, stay through the spawn's own after-pull step, a plain
-        # run with no consent table, an onboarding run that adds one, and a
-        # plain run after it.
+    def test_every_install_run_keeps_each_repositorys_operating_model_and_drops_consent(self):
+        # spec/domains/install.spec.html#acceptance-install-no-consent-kept,
+        # #install-onboarding: the box's default an older install kept, the
+        # model a spawn was given, kept as its repository's, and consent
+        # answers refusing push an older install kept beside them. The
+        # after-pull step drops the answers and keeps both models, as a plain
+        # run and an onboarding run after it do.
         installer = [str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix)]
         default = self.model_in(self.prefix.parent, "# Default\n")
         self.onboarding.write_text(f'{self.onboarding.read_text()}operating_model = "{default}"\n')
         model = self.model_in(self.prefix, "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
+        self.onboarding.write_text(self.onboarding.read_text().replace(
+            "[operating_models]", "[consent]\npush = false\npull_request = false\nissues = false\n\n[operating_models]"))
+        state = tomllib.loads(self.onboarding.read_text())
+        self.assertEqual(state["consent"]["push"], False)
         kept = {"operating_model": str(default), "operating_models": {str(self.upstream): str(model)}}
-        consent = {"push": True, "pull_request": False, "issues": True}
-        for argv, answers, answered in ((installer, "", None), ([*installer, "--onboard"], "y\nn\ny\n", consent),
-                                        (installer, "", consent)):
-            r = subprocess.run(argv, input=answers, capture_output=True, text=True, env=self.env)
+        for argv in (state["after_pull"], installer, [*installer, "--onboard"]):
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env)
             self.assertEqual(r.returncode, 0, r.stderr)
             state = tomllib.loads(self.onboarding.read_text())
             self.assertEqual({key: state.get(key) for key in kept}, kept)
-            self.assertEqual((state.get("consent"), state["status"]), (answered, "done" if answered else "pending"))
+            self.assertEqual((state.get("consent"), state["status"]), (None, "done"))
 
     def test_a_spawn_keeps_its_model_on_a_box_installed_before_set_operating_model(self):
         # spec/domains/install.spec.html#install-operating-model: the step the
