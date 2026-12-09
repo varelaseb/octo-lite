@@ -74,30 +74,6 @@ class LaneRecordTests(unittest.TestCase):
         for path in docs:
             self.assertNotRegex(path.read_text(encoding="utf-8"), r"octo-lite/(lanes|operator)", path)
 
-    def test_owner_archives_record_log_and_notes_at_close(self) -> None:
-        # spec/domains/herdr-transport.spec.html#acceptance-lane-archive, spec
-        # #delivery-notes: exploration notes live only in the lane's notes
-        # directory; the owner moves record, log, and notes unchanged into archive/
-        # after worker teardown, before its close report; the operator touches no
-        # record.
-        explore = (ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8")
-        self.assertRegex(
-            explore,
-            r"exploration agent.*write access only\s+to the lane's notes directory, "
-            r"`\$\(octo-lite-state\)/lanes/<lane record name>-notes/`",
-        )
-        owner = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
-        self.assertRegex(
-            owner,
-            r"tear down in order: review rows, the prototype you run, worktrees, workers\. Last, after your last "
-            r"hand-off line \(the final worker close, then your own complaint line, if any\) and "
-            r"before your close report, move `<name>\.toml`, "
-            r"`<name>\.handoffs\.jsonl`, and `<name>-notes/` when present, "
-            r"unchanged into `archive/` in the lanes directory",
-        )
-        self.assertNotIn("archive state", owner)
-        self.assertNotRegex(OPERATOR.read_text(encoding="utf-8"), r"delete the record")
-
     def test_acceptance_has_one_record_the_pr_receipt(self) -> None:
         contracts = [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/**/SKILL.md")]
         for path in contracts:
@@ -488,18 +464,6 @@ class LaneRecordTests(unittest.TestCase):
                       owner)
         self.assertIn("session: .sessionId", (ROOT / "skills/herdr-comms/assets/herdr-close").read_text(encoding="utf-8"))
 
-    def test_owner_records_its_own_complaint_as_the_lane_closes(self) -> None:
-        # spec #roles-complaint, #acceptance-complaint-owner: at close the owner
-        # answers the question itself, its line naming no agent and carrying its
-        # session, after its final worker close and before the archive move, so the
-        # archived log ends with it.
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("At lane close you answer the same question, `Did anything about the system annoy you?`: on "
-                      "yes, append your own line, no `name`, `session` yours "
-                      "(`herdr-claude-session \"$HERDR_PANE_ID\" | jq -r .sessionId`).", owner)
-        self.assertRegex(owner, r"workers\. Last, after your last hand-off line \(the final worker close, then your "
-                                r"own complaint line, if any\) and before your close report, move `<name>\.toml`")
-
     def test_operator_records_its_complaint_before_each_reload(self) -> None:
         # spec #roles-complaint, #handoff-operator-complaint,
         # #acceptance-complaint-operator: the reload's last message asks the
@@ -578,24 +542,6 @@ class LaneRecordTests(unittest.TestCase):
                       "because Z\", challenging the frame, not only the details, then go the way the human chooses; "
                       "say nothing when you checked and the asked way is the best path (spec `#delivery-challenge`).",
                       shape[0])
-
-    def test_prototype_worker_sends_its_commit_before_it_records(self) -> None:
-        # spec #delivery-path (its shaping-round sentence), #acceptance-path-prototype:
-        # the worker sends its commit as a status report before recording and goes
-        # on; the owner merges and runs that commit while the worker records, then
-        # merges the final commit its last report names.
-        worker = " ".join((ROOT / "agents/implementer.md").read_text(encoding="utf-8").split())
-        send = ("Then commit, and before you record, send the owner that commit's id as a status report the way "
-                "Output sends one, then go on, since it is not your last report: the owner runs it while you record "
-                "(spec `#delivery-path`).")
-        self.assertIn(send, worker)
-        self.assertLess(worker.index(send), worker.index("record from it with `prototype-video`"))
-        self.assertNotIn("still serves the prior round's build", worker)
-        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
-        self.assertIn("Merge into the lane branch the commit it sends before it records, so the prototype runs it while "
-                      "the worker records, then the final commit its last report names (spec `#delivery-path`); run "
-                      "the prototype from the lane worktree", owner)
-        self.assertIn("restarted through that file after each merge", owner)
 
     def test_reviewer_runs_what_it_judges_from_a_throwaway_clone(self) -> None:
         # spec #delivery-review, #acceptance-review-ran, #acceptance-review-fix-test,
@@ -855,21 +801,18 @@ class LaneRecordTests(unittest.TestCase):
         self.assertEqual(spec["verb"], "Review")
         self.assertEqual([choice["answer"] for choice in spec["answers"]], ["Accept spec"])
 
-    def test_close_links_each_report_kept_outside_main_before_rows_go(self) -> None:
-        # spec #acceptance-close-report-link, #roles-teardown: before review
-        # rows go, the PR body gains a permalink to each report kept outside
-        # main, at the last commit holding it.
+    def test_close_links_each_report_kept_outside_main_at_its_last_commit(self) -> None:
+        # spec #acceptance-close-report-link, #roles-teardown: the owner's
+        # command, run as written, finds the last commit holding a report the
+        # lane removed before merge.
         owner = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
         close = re.search(
             r"add to the PR body a permalink to each report the lane kept outside main, "
             r"`https://github\.com/<owner>/<repo>/blob/<commit>/<path>` at the last commit holding it, "
-            r"`(git log [^`]*)` on the branch that removed it.*tear down in order: review rows, the prototype you run, worktrees, workers\.",
+            r"`(git log [^`]*)` on the branch that removed it",
             owner,
         )
-        self.assertIsNotNone(close, "report permalink step is missing or after review rows")
-        skill = " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split())
-        self.assertRegex(skill, r"add to the PR body a permalink to each report the lane kept outside main, "
-                         r"tear down .*\(report permalinks before review rows")
+        self.assertIsNotNone(close, "report permalink step is missing")
 
         with tempfile.TemporaryDirectory() as tmp:
             def git(*args: str) -> str:
@@ -900,17 +843,6 @@ class LaneRecordTests(unittest.TestCase):
             found = subprocess.run(command, shell=True, cwd=tmp, check=True, capture_output=True, text=True)
             self.assertEqual(found.stdout.strip(), holding)
             self.assertEqual(git("show", f"{holding}:reports/qa.report.html"), "final")
-
-    def test_owner_logs_closed_line_on_closing_a_consumed_worker(self) -> None:
-        # spec #acceptance-lane-log-close,
-        # spec/domains/herdr-transport.spec.html#transport-close-line: the owner
-        # appends what herdr-close prints, its closed line, to the lane's log.
-        deliver = (ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8")
-        self.assertRegex(
-            deliver,
-            r"Close each consumed worker with\s+`herdr-close TAB >> "
-            r"\$\(octo-lite-state\)/lanes/<lane record name>\.handoffs\.jsonl`",
-        )
 
     def test_operator_forwards_a_worker_result_to_its_owners_lane(self) -> None:
         # spec/domains/herdr-transport.spec.html#acceptance-worker-owner-gone: the

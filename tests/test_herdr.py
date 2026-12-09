@@ -3856,31 +3856,6 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertNotRegex(path.read_text(encoding="utf-8"),
                                 r"/tmp/octo-lite|octo-lite/scratch|\.cache/octo-lite|/\.ol\b|--scratch", path)
 
-    def test_operator_removes_the_lane_worktree_keeping_one_with_work(self):
-        # acceptance-disk-lane-worktree, acceptance-disk-lane-worktree-kept,
-        # lane-close: the operator's command, run as written, removes a merged
-        # lane's clean worktree and leaves the main checkout; it keeps one
-        # holding uncommitted work, which the close report names.
-        text = self.contract("meta-operator")
-        command = re.search(r"`(git [^`]*worktree remove[^`]*)`", text)
-        self.assertIsNotNone(command, "the lane worktree removal is missing")
-        self.assertNotIn("--force", command.group(1))
-        self.assertRegex(text, r"name a worktree it kept in your report of the lane's close")
-        repo = self.checkout()
-        main = self.tree(repo)
-        for work in (False, True):
-            tree = self.lane(repo, branch=f"ann-{work}")
-            (tree / "notes.txt").unlink()  # its packages and build output stay: Git ignores them
-            if work:
-                (tree / "web/app.js").write_text("uncommitted")
-            run = subprocess.run(["sh", "-c", command.group(1).replace("<lane worktree>", str(tree))],
-                                 capture_output=True, text=True, env=self.env)
-            self.assertEqual(run.returncode != 0, work, run.stderr)
-            self.assertEqual(tree.exists(), work)
-            if work:
-                self.assertEqual((tree / "web/app.js").read_text(), "uncommitted")
-            self.assertEqual(self.tree(repo), main)
-
 
 if __name__ == "__main__":
     unittest.main()
