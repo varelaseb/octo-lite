@@ -60,6 +60,12 @@ older octo-lite does, so either counts the other, and no file of the line nor
 any CPU's, so older jobs run beside it as before. Each job also holds
 heavy.lock shared, so a job that locks it whole, as flock does by default,
 waits for an empty box and holds all of it (#lock-old).
+
+octo-lite-lock --queue [STATE_HOME] writes how the queue stands as doctor
+lines (#lock-queue), in the box lock of STATE_HOME, by default the one a job
+takes: the queue's, slow past the wait's budget, then each job running, then
+each in line in its turn. It reads those records as a waiting job does, taking
+no lock and creating no file (#lock-queue-read-only), and exits 0.
 """
 
 import fcntl
@@ -79,7 +85,9 @@ CORES = 4  # CPUs a job naming no number gets, what a full suite needs (#lock-co
 MEMINFO = Path("/proc/meminfo")
 POLL = 1  # seconds between tries while what a job waits for is held
 TOLD = "BOX_HEAVY_CORES"
-USAGE = "usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]"
+USAGE = ("usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
+         "       octo-lite-lock --queue [STATE_HOME]")
+BUDGET = 10  # minutes the longest wait in line may take, about a full suite's run (#lock-queue-budget)
 CPU = "heavy-cpu-*.lock"  # the CPUs jobs in line take and hold
 ONE = "heavy-one-*.lock"  # the places for short jobs, one for each CPU (#lock-light)
 IN_LINE = "heavy-in-line-*.lock"  # the jobs in line (#lock-holder)
@@ -176,12 +184,19 @@ def records(box: Path, family: str) -> list[dict]:
 
 def holders(box: Path, family: str) -> dict[int, dict]:
     """The other jobs holding CPUs of family, by pid, each one's record since
-    the earliest it took."""
+    the earliest it took, with how many files of family it holds."""
     jobs: dict[int, dict] = {}
     for record in records(box, family):
-        job = jobs.setdefault(record["pid"], record)
+        job = jobs.setdefault(record["pid"], {**record, "held": 0})
         job["since"] = min(job["since"], record["since"])
+        job["held"] += 1
     return jobs
+
+
+def turn(job: dict) -> tuple:
+    """A job in line's turn: merge-path ones first, each kind in the order it
+    asked (#lock-merge)."""
+    return not job["merge"], job["since"], job["pid"]
 
 
 def old(box: Path) -> bool:
@@ -306,7 +321,6 @@ def standing(box: Path, state: dict) -> tuple[tuple, list[str]]:
         case ("resource", resource, count):
             said.append(f"waiting for {resource}, which fits {count} jobs at once, all running")
     if (me := state["line"]) is not None:
-        turn = lambda job: (not job["merge"], job["since"], job["pid"])
         ahead = sorted((job for job in records(box, IN_LINE) if turn(job) < turn(me)), key=turn)
         key.append(tuple(job["pid"] for job in ahead))
         place = f"place {len(ahead) + 1} in line"
@@ -341,6 +355,36 @@ def ago(seconds: float) -> str:
 
 def gb(size: int) -> str:
     return f"{size / 10**9:.1f} GB"
+
+
+def counted(count: int, thing: str) -> str:
+    return f"{count} {thing}{'s' * (count != 1)}"
+
+
+def queue(box: Path) -> list[str]:
+    """How the queue of the box lock in box stands, in doctor lines
+    (#lock-queue-lines): the queue's, then each job running, then each in line
+    in its turn, each on one line, its whitespace folded as a waiting job's
+    line folds it (tell)."""
+    now = time.time()
+    line = sorted(records(box, IN_LINE), key=turn)
+    in_line = {job["pid"] for job in line}
+    running = [(job, job["held"], "") for job in holders(box, CPU).values()
+               if job["pid"] not in in_line]  # the first in line holds CPUs as they come free
+    # an older octo-lite's one-CPU job names none of its CPUs
+    running += [(job, len(job.get("cpus", [0])), "short, ") for job in records(box, ONE)]
+    longest = max((now - job["since"] for job in line), default=0)
+    found = (f"{counted(len(line), 'job')} in line, {sum(job['merge'] for job in line)} merge-path, "
+             f"the longest waiting {ago(longest)}") if line else "no job in line"
+    status, fix = ("slow", "; fix: stop a job no lane still needs: kill the process its line names, "
+                           "the lock command running it") if longest > BUDGET * 60 else ("ok", "")
+    lines = [f"{status} box lock queue: {found} (budget {BUDGET} min){fix}"]
+    lines += [f"ok box lock job running: {named(job)}, {short}on {counted(cpus, 'CPU')} "
+              f"for {ago(now - job['since'])}, process {job['pid']}"
+              for job, cpus, short in sorted(running, key=lambda each: each[0]["since"])]
+    lines += [f"ok box lock job in line: place {place}, {named(job)}, {'merge-path, ' * job['merge']}"
+              f"waiting {ago(now - job['since'])}, process {job['pid']}" for place, job in enumerate(line, 1)]
+    return [" ".join(text.split()) for text in lines]
 
 
 def scoped(limit: int, argv: list[str]) -> list[str]:
@@ -380,7 +424,18 @@ def head() -> str | None:
     return run.stdout.strip() if run.returncode == 0 else None
 
 
+def box_of(home: str | None = None) -> Path:
+    """The box lock's folder, octo-lite's box state directory in home, by
+    default the XDG state home."""
+    return Path(home or os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state", "octo-lite")
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--queue"] and len(argv) <= 2:
+        # a folder or argv may hold a byte UTF-8 cannot encode: shown escaped, as on stderr (tell)
+        sys.stdout.reconfigure(errors="backslashreplace")
+        print(*queue(box_of(*argv[1:])), sep="\n")
+        return 0
     asks = {}
     # a repeated ask stays in argv, refused as an unknown flag
     while argv[:1] in (["--cores"], ["--cap"], ["--merge"], ["--short"]) and argv[0] not in asks:
@@ -397,7 +452,7 @@ def main(argv: list[str]) -> int:
         return 64
     start = time.monotonic()
     lined = head()
-    box = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state", "octo-lite")
+    box = box_of()
     if TOLD in os.environ or old(box):  # under a heavy job already: on its CPUs, at once, under its limit
         held, share = sorted(os.sched_getaffinity(0))[:int(want[0])], None
     else:
