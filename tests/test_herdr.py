@@ -708,7 +708,7 @@ class HerdrWrapperTest(unittest.TestCase):
         onboarding = state / "onboarding.toml"
         setter = [str(ROOT / "scripts/install-octo-lite"), "--state-home", self.env["XDG_STATE_HOME"], "--operating-model"]
         onboarding.write_text(f'status = "done"\nset_operating_model = {json.dumps(setter)}\ncommit = ""\n\n'
-                              '[consent]\npush = true\n')
+                              '[aside]\nhost = "stub-mac"\n')
         return onboarding
 
     def clone(self, name, origin):
@@ -744,7 +744,7 @@ class HerdrWrapperTest(unittest.TestCase):
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
         self.assertNotIn("operating_model", state)
-        self.assertEqual(state["consent"], {"push": True})
+        self.assertEqual(state["aside"], {"host": "stub-mac"})
 
     def test_a_recorded_model_since_deleted_counts_as_none(self):
         # roles-operating-model: a lane worktree's model, kept as its

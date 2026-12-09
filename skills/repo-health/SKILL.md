@@ -32,9 +32,9 @@ A consequence is what the issue will cost or break, named concretely, such as
 
 ## Tracker
 
-Write tickets, comments, and states only as
-[consent](../octo-lite-github/SKILL.md#consent) `issues` allows; without it,
-file nothing and name that as the blocker in your report.
+Write tickets, comments, and states as the target's instructions allow (spec
+[`#delivery-publish`](https://github.com/varelaseb/octo-lite/blob/main/spec/domains/octo-lite.spec.html#delivery-publish));
+where they allow none, file nothing and name that as the blocker in your report.
 
 ```sh
 tid=$(linear api 'query($t:String!){team(id:$t){id}}' --variable t="$(linear team id)" | jq -r .data.team.id)

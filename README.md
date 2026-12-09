@@ -158,14 +158,13 @@ scripts/install-octo-lite --onboard
 octo-lite-start --cwd WORKTREE [--name LANE] [--runtime claude|codex|pi] [--operating-model FILE]
 ```
 
-`--onboard` first asks whether agents may push, open pull requests, and file
-issues, each defaulting to no, then installs the links. Every install publishes
-octo-lite's one onboarding file,
-`${XDG_STATE_HOME:-~/.local/state}/octo-lite/onboarding.toml`: `status`
-(`pending` until consent is kept, then `done`), `doc`, a link here, and the
-kept answers as a `[consent]` table (see
-[consent](skills/octo-lite-github/SKILL.md#consent)). Kept answers are not asked
-again, and a plain install keeps them; delete the file to answer afresh.
+octo-lite asks no consent question: agents push, open pull requests, and file
+issues as the target repository's own instructions say
+([publishing](spec/domains/octo-lite.spec.html#delivery-publish)). Every install
+publishes octo-lite's one onboarding file,
+`${XDG_STATE_HOME:-~/.local/state}/octo-lite/onboarding.toml`: `status`,
+which reads `done`, and `doc`, a link here
+([onboarding](spec/domains/install.spec.html#install-onboarding)).
 `after_pull` is the argument list a host runs, with no shell, after
 fast-forwarding this clone: `install-octo-lite --after-pull` in the clone's
 main checkout, whichever checkout the last install ran from, with the
@@ -191,11 +190,11 @@ repository whose clone holds it, in the `operating_models` table beside
 Each run that rewrites `after_pull` rewrites each beside it; `--check` and
 `--undo` leave the onboarding file as it is.
 
-`--onboard` then asks for each key an octo-lite feature needs, today the X
+`--onboard` asks for each key an octo-lite feature needs, today the X
 token researchers search X with, kept as `X_BEARER_TOKEN=<token>` in
 `~/.config/workbench/x.env`, mode 0600. It adopts a file already there and
 never overwrites it, takes the key from its variable (`X_BEARER_TOKEN`) when
-set, and else asks only at a terminal, so piped consent answers are never read
+set, and else asks only at a terminal, so a line a host pipes in is never read
 as a key; skipping writes nothing. `--check` proves each key with the cheapest
 call that uses it, for X one recent search through `x-search`: a missing or
 refused key is a problem, X's 429 or X not answering a stdout line. `--undo`

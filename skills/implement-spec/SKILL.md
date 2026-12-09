@@ -55,7 +55,7 @@ The lane owner keeps its lane record current as the lane-record hook in `agents/
 ## Start
 
 1. After spec acceptance, file the dependency-linked tickets under the spec
-   issue as [consent](../octo-lite-github/SKILL.md#consent) allows, else keep
+   issue as the target's instructions allow (spec `#delivery-publish`), else keep
    the graph in the local brief: one outcome each, spec anchors, real blockers
    only. Before filing, read the target's changelog convention (file,
    format, which changes get an entry, by default every change its users can
@@ -71,9 +71,9 @@ The lane owner keeps its lane record current as the lane-record hook in `agents/
    linked from the relevant tickets.
 4. Continue the draft PR the orchestrator opened while shaping, else create the
    integration branch from the target base and open one draft PR.
-   Push, open PRs, and file issues only as
-   [consent](../octo-lite-github/SKILL.md#consent) allows; otherwise the lane stays on local
-   branches and ends at a local integration head.
+   Push, open PRs, and file issues as the target's instructions allow
+   (spec `#delivery-publish`); otherwise the lane stays on local branches and
+   ends at a local integration head.
    Put `Closes <issue-key>` lines in the PR body for the spec issue and every
    implementation ticket, and one changelog line: `Changelog: <entry title>`,
    or `Changelog: none: <reason>` when the lane makes no change the
@@ -144,10 +144,10 @@ When an implementer completes:
 2. Give it the ticket, worker commit, integration branch, and spec pointers.
 3. Have it merge or cherry-pick the worker commit, resolve only integration
    conflicts, run proportionate validation, push the integration branch as
-   [consent](../octo-lite-github/SKILL.md#consent) allows, and send the
+   the target's instructions allow, and send the
    resulting commit to the owner pane as a [report](../herdr-comms/SKILL.md#send-a-report).
 4. Mark the ticket Done only after its change is integrated (and pushed when
-   consent allows). If the merge fails or validation is red, reflect that
+   the lane may push). If the merge fails or validation is red, reflect that
    truth in Linear and return the ticket to active work.
 5. Recompute the frontier and immediately fill newly available capacity.
 
