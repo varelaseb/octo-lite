@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Aside's command-line tool as octo-lite's rails run it (spec/domains/aside.spec.html,
+install.spec.html#install-aside): tests put this folder first on PATH, so no test
+reaches Aside, its account, or the human's Mac. Its output and exits are Aside
+2.26's. Without ASIDE_STUB it is signed in and lists one Mac, stub-mac, online,
+whose every task answers `Done`. ASIDE_STUB names a folder whose files change
+that, and where it records what it was asked:
+  signed-out   present: every call but login fails as Aside does signed out;
+               login --email removes it, keeping the email in `email`
+  hosts.json   the hosts `host list --json` lists
+  offline      N: the next N `host list` calls list every Mac offline, and an
+               exec meanwhile is not sent
+  answer       the answer every task ends with
+  answer.N     the answer the Nth prompt ends its task with, over answer
+  broken       N: exec breaks off once its task starts, which then runs for N
+               more inspects
+  never-ends   present: a task never ends
+  tasks/N      the Nth prompt, from an exec's or a `session resume`'s standard
+               input; tasks/N.args its arguments
+  stopped      each session `session stop` stopped, one a line
+`session resume <id>` runs as an exec of that session, as Aside's does; a
+session no exec started it refuses.
+"""
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HOSTS = {"defaultHost": "local", "hosts": [
+    {"id": "stub-mac", "deviceName": "Stub-MacBook.local", "platform": "macos",
+     "online": True, "remoteControlEnabled": True}]}
+SIGNED_OUT = ("Error: Aside isn't running on this machine. Ask the user to open Aside, then retry the same"
+              " command.\n  - Or control another machine / Aside Cloud instead: run 'aside login' once,"
+              " then 'aside exec --host <host>' (see 'aside host list').")
+OFFLINE = ("Error: The command was not sent: the remote host is offline. Make sure Aside Browser is"
+           " running on that machine with Remote Control enabled, then retry.")
+stub = Path(os.environ["ASIDE_STUB"]) if os.environ.get("ASIDE_STUB") else None
+args = sys.argv[1:]
+
+
+def read(name, default=None):
+    return (stub / name).read_text() if stub and (stub / name).exists() else default
+
+
+def write(name, text):
+    if stub:
+        (stub / name).parent.mkdir(parents=True, exist_ok=True)
+        (stub / name).write_text(text)
+
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def fail(text, code=1):
+    print(text, file=sys.stderr)
+    sys.exit(code)
+
+
+if args[:1] == ["login"]:
+    print("To sign in, confirm the code STUB-CODE in Aside: Settings > Account > Devices.")
+    write("email", option("--email") or "")
+    if stub and (stub / "signed-out").exists():
+        (stub / "signed-out").unlink()
+    sys.exit(0)
+if read("signed-out") is not None:
+    fail(SIGNED_OUT)
+
+offline = int(read("offline", "0") or 0)
+if args[:2] == ["host", "list"]:
+    hosts = json.loads(read("hosts.json", json.dumps(HOSTS)))
+    if offline:
+        write("offline", str(offline - 1))
+        for host in hosts["hosts"]:
+            host["online"] = False
+    print(json.dumps(hosts))
+    sys.exit(0)
+
+session = lambda id: f"sessions/{id}.json"
+answer = read("answer", "Done")
+resume = args[:2] == ["session", "resume"]
+if args[:1] == ["exec"] or resume:
+    if offline:
+        fail(OFFLINE)
+    if resume and read(session(args[2])) is None:
+        fail(f"Error: Session {args[2]} not found.")
+    prompt = sys.stdin.read()
+    n = len([p for p in (stub / "tasks").glob("*") if p.suffix != ".args"]) + 1 if stub and (stub / "tasks").exists() else 1
+    write(f"tasks/{n}", prompt)
+    write(f"tasks/{n}.args", json.dumps(args))
+    id = args[2] if resume else f"ses_stub{n}"
+    print(f"{'continuing existing' if resume else 'created new'} session: {id}", file=sys.stderr, flush=True)
+    answer = read(f"answer.{n}", answer)
+    broken = int(read("broken", "0") or 0)
+    if read("never-ends") is not None:
+        write(session(id), json.dumps({"status": "running", "left": -1, "answer": answer}))
+        timeout = option("--timeout")
+        time.sleep(float(timeout.rstrip("s")) if timeout else 0)
+        fail(f"Error: Stopped waiting after {timeout}; session {id} keeps running.")
+    if broken:
+        write(session(id), json.dumps({"status": "running", "left": broken, "answer": answer}))
+        fail("Error: The connection to the remote host was lost.")
+    write(session(id), json.dumps({"status": "idle", "left": 0, "answer": answer}))
+    print(answer)
+    sys.exit(0)
+
+if args[:2] == ["session", "inspect"]:
+    id = args[-1]
+    state = json.loads(read(session(id), json.dumps({"status": "idle", "left": 0})))
+    answer = state.get("answer", answer)
+    if state["left"] > 0:
+        state["left"] -= 1
+        if not state["left"]:
+            state["status"] = "idle"
+        write(session(id), json.dumps(state))
+        state["status"] = "running"
+    done = state["status"] != "running"
+    print(json.dumps({"session": {"id": id, "status": state["status"]},
+                      "answer": answer if done else None, "error": None}))
+    sys.exit(0)
+
+if args[:2] == ["session", "stop"]:
+    id = args[-1]
+    write("stopped", read("stopped", "") + id + "\n")
+    write(session(id), json.dumps({"status": "interrupted", "left": 0}))
+    print(f"Stopped session {id} (interrupted)")
+    sys.exit(0)
+
+fail(f"aside stub: unknown command {' '.join(args)}", 2)

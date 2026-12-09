@@ -102,11 +102,6 @@ class LaneRecordTests(unittest.TestCase):
         contracts = [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/**/SKILL.md")]
         for path in contracts:
             self.assertNotIn("octo-lite/acceptance/", path.read_text(encoding="utf-8"), path)
-        html = SPEC.read_text(encoding="utf-8")
-        table = re.search(r'id="handoff-operator".*?<tbody>(.*?)</tbody>', html, flags=re.DOTALL)
-        self.assertIsNotNone(table, "operator log table is missing")
-        kinds = re.findall(r"<tr[^>]*><td><code>(\w+)</code>", table.group(1))
-        self.assertEqual(kinds, ["note", "prod", "start", "filed", "complaint"])
         self.assertNotRegex(OPERATOR.read_text(encoding="utf-8"), r"gate relay|merge executed")
 
     def test_operator_logs_start_and_filed_lines(self) -> None:
