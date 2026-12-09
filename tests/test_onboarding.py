@@ -1,6 +1,6 @@
 """Fresh-install test of octo-lite's own onboarding (ADR peer boundaries):
-consent asked and kept, onboarding.toml published in octo-lite's own state,
-and the start command installed on PATH."""
+nothing asked, onboarding.toml published in octo-lite's own state, and the
+start command installed on PATH."""
 
 import os
 import re
@@ -8,10 +8,12 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 import unittest
 from pathlib import Path
 
+from tests.test_box_lock import DOCTOR
 from tests.test_herdr import FAKE_HERDR, PART, fake_herdr_env
 from tests.test_install_keys import give_keys, install_command, main_installer
 
@@ -46,54 +48,49 @@ class OnboardingTest(unittest.TestCase):
         self.installer = INSTALLER
         give_keys(self.prefix)
 
-    def run_installer(self, *extra, answers=""):
+    def run_installer(self, *extra):
         r = subprocess.run([str(self.installer), "--prefix", str(self.prefix), *extra],
-                           input=answers, capture_output=True, text=True, env=self.env)
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env)
         self.assertEqual(problems(r), [], r.stderr)
         return r
 
-    def install(self, *extra, answers=""):
-        self.run_installer(*extra, answers=answers)
+    def install(self, *extra):
+        self.run_installer(*extra)
         return tomllib.loads(self.onboarding.read_text())
 
-    def test_plain_install_is_pending_and_asks_nothing(self):
-        state = self.install()
-        self.assertEqual(state["status"], "pending")
-        self.assertTrue(state["doc"].endswith("README.md#onboarding"))
-        self.assertNotIn("consent", state)
-
-    def test_onboard_keeps_consent_in_onboarding_file_and_is_done(self):
-        state = self.install("--onboard", answers="y\nn\n\n")
-        self.assertEqual(state["status"], "done")
-        kept = {"push": True, "pull_request": False, "issues": False}
-        self.assertEqual(state["consent"], kept)
+    def test_onboarding_with_nothing_on_its_input_asks_nothing_and_is_done(self):
+        # spec/domains/install.spec.html#acceptance-install-no-ask; a plain
+        # install after it is done too (#install-onboarding)
+        for run in (("--onboard",), ()):
+            state = self.install(*run)
+            self.assertEqual(state["status"], "done")
+            self.assertTrue(state["doc"].endswith("README.md#onboarding"))
+            self.assertNotIn("consent", state)
         # beside it only the Aside rails give_keys set up (install.spec.html#install-aside)
         self.assertEqual(sorted(p.name for p in self.onboarding.parent.iterdir()),
                          ["browser-job", "decision-signers", "onboarding.toml"])
-        # kept: a second onboarding does not ask again or change the answers
-        self.assertEqual(self.install("--onboard", answers="n\ny\ny\n")["consent"], kept)
-        # a plain install keeps the answers and the done status
-        state = self.install()
-        self.assertEqual((state["status"], state["consent"]), ("done", kept))
         self.assertFalse((self.prefix / ".config/octo-lite").exists())
 
     def test_after_pull_runs_the_main_checkout_with_the_last_roots_and_project(self):
         # spec/domains/install.spec.html#install-after-pull, #install-setup-check,
-        # #install-operating-model
+        # #install-doctor, #install-operating-model
         checkout = self.prefix.parent / "project"
         checkout.mkdir()
         (checkout / "AGENTS.md").write_text("# project\n")
         main = main_installer(INSTALLER)
-        roots = ["--prefix", str(self.prefix.resolve()), "--state-home", str(self.onboarding.parents[1].resolve())]
+        state_home = str(self.onboarding.parents[1].resolve())
+        roots = ["--prefix", str(self.prefix.resolve()), "--state-home", state_home]
         project = ["--project", str(checkout.resolve())]
-        state = self.install("--onboard", *project, answers="y\ny\ny\n")
+        doctor = [str(Path(main).with_name("octo-lite-lock")), "--queue", state_home]
+        state = self.install("--onboard", *project)
         self.assertEqual(state["after_pull"], [main, "--after-pull", *roots, *project])
         self.assertEqual(state["check"], [main, "--check", *roots, *project])
+        self.assertEqual(state["doctor"], doctor)
         self.assertEqual(state["set_operating_model"], [main, *roots, "--operating-model"])
-        # every run rewrites them, below a kept [consent] table
+        # every run rewrites them
         state = self.install()
-        self.assertEqual((state["after_pull"], state["check"], state["status"]),
-                         ([main, "--after-pull", *roots], [main, "--check", *roots], "done"))
+        self.assertEqual((state["after_pull"], state["check"], state["doctor"], state["status"]),
+                         ([main, "--after-pull", *roots], [main, "--check", *roots], doctor, "done"))
 
     def test_check_writes_no_state(self):
         self.install()
@@ -140,7 +137,7 @@ class OnboardingTest(unittest.TestCase):
 
     def test_prefix_writes_nothing_under_exported_xdg(self):
         self.with_herdr()
-        self.install("--onboard", answers="y\ny\ny\n")
+        self.install("--onboard")
         self.assertTrue(self.wake.exists())
         self.assertEqual(list(self.sentinel.iterdir()), [])
 
@@ -475,6 +472,7 @@ class AfterPullTest(unittest.TestCase):
         shutil.copy2(ROOT / "scripts/x-search", self.upstream / "scripts/x-search")  # the X token's check
         shutil.copy2(ROOT / "scripts/octo-lite-state", self.upstream / "scripts/octo-lite-state")  # a repository's key
         shutil.copy2(ROOT / "scripts/octo-lite-aside-route", self.upstream / "scripts/octo-lite-aside-route")  # the route it links
+        shutil.copy2(ROOT / "scripts/octo-lite-lock", self.upstream / "scripts/octo-lite-lock")  # its doctor read
         self.git(self.upstream, "init", "-q")
         self.commit("installer")
         self.clone = base / "clone"
@@ -535,6 +533,35 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         wake = tomllib.loads((home / ".local/state/spec-chat/hosting/default/providers/wake.toml").read_text())
         self.assertEqual(wake["check"][0], str(home / ".local/bin/herdr-wake"))
+
+    def test_published_doctor_read_names_a_job_in_a_home_whose_path_holds_a_quote_and_a_backslash(self):
+        # spec/domains/install.spec.html#acceptance-doctor-published: the host
+        # runs it as the doctor does, in the clone, with no shell, its own
+        # HOME and no XDG_STATE_HOME naming that home
+        home = self.prefix.parent / 'ho"me\\x'
+        give_keys(home)
+        self.run_ok([str(self.clone / "scripts/install-octo-lite"), "--prefix", str(home)])
+        argv = tomllib.loads((home / ".local/state/octo-lite/onboarding.toml").read_text())["doctor"]
+        mark = home / "job"
+        command = ["sh", "-c", 'touch "$0.ran"; until [ -e "$0.end" ]; do sleep 0.02; done', str(mark)]
+        env = {k: v for k, v in self.env.items() if k != "BOX_HEAVY_CORES"}  # never inside the suite's own job
+        job = subprocess.Popen([str(self.clone / "scripts/octo-lite-lock"), *command], cwd=home,
+                               env={**env, "XDG_STATE_HOME": str(home / ".local/state")},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(job.wait, 30)
+        self.addCleanup(Path(f"{mark}.end").touch)
+        deadline = time.monotonic() + 30
+        while not Path(f"{mark}.ran").exists():
+            self.assertLess(time.monotonic(), deadline, "the heavy job never ran")
+            time.sleep(0.02)
+        r = subprocess.run(argv, cwd=self.clone, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        lines = r.stdout.splitlines()
+        for line in lines:
+            parts = DOCTOR.fullmatch(line)
+            self.assertTrue(parts and (parts[1] == "ok" or parts[5]), f"not a doctor line: {line}")
+        named = f"ok box lock job running: {shlex.join(command)} in {os.path.realpath(home)}, on "
+        self.assertEqual([line for line in lines if line.startswith(named)], [lines[1]], lines)
 
     def test_a_project_checkout_gone_or_without_agents_md_is_one_problem_and_the_check_goes_on(self):
         # spec/domains/install.spec.html#acceptance-check-lines
@@ -667,12 +694,12 @@ class AfterPullTest(unittest.TestCase):
         # spec/domains/install.spec.html#acceptance-set-operating-model: the
         # file is in a worktree of the clone's repository, whose key is its
         # origin as configured, a local path; the onboarding file holds another
-        # repository's entry, the box's default, and kept answers.
+        # repository's entry, the box's default, and the Aside rails' table.
         worktree = self.prefix.parent / "lane"
         self.git(self.clone, "worktree", "add", "-q", "--detach", str(worktree))
         model = self.model_in(worktree, "# Model\n")
         self.onboarding.write_text(f'operating_model = "{self.prefix}/default.md"\n{self.onboarding.read_text()}\n'
-                                   '[operating_models]\n"o/other" = "/other/AGENTS.md"\n\n[consent]\npush = true\n')
+                                   '[operating_models]\n"o/other" = "/other/AGENTS.md"\n')
         before = tomllib.loads(self.onboarding.read_text())
         r = self.set_model(model)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -772,26 +799,29 @@ class AfterPullTest(unittest.TestCase):
         model.write_text(text)
         return model.resolve()
 
-    def test_every_install_run_keeps_each_repositorys_operating_model_and_the_default(self):
-        # spec/domains/install.spec.html#install-consent: the box's default an
-        # older install kept and the model a spawn was given, kept as its
-        # repository's, stay through the spawn's own after-pull step, a plain
-        # run with no consent table, an onboarding run that adds one, and a
-        # plain run after it.
+    def test_every_install_run_keeps_each_repositorys_operating_model_and_drops_consent(self):
+        # spec/domains/install.spec.html#acceptance-install-no-consent-kept,
+        # #install-onboarding: the box's default an older install kept, the
+        # model a spawn was given, kept as its repository's, and consent
+        # answers refusing push an older install kept beside them. The
+        # after-pull step drops the answers and keeps both models, as a plain
+        # run and an onboarding run after it do.
         installer = [str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix)]
         default = self.model_in(self.prefix.parent, "# Default\n")
         self.onboarding.write_text(f'{self.onboarding.read_text()}operating_model = "{default}"\n')
         model = self.model_in(self.prefix, "# Model\n")
         self.started(self.spawn("w1", "--operating-model", str(model)))
+        self.onboarding.write_text(self.onboarding.read_text().replace(
+            "[operating_models]", "[consent]\npush = false\npull_request = false\nissues = false\n\n[operating_models]"))
+        state = tomllib.loads(self.onboarding.read_text())
+        self.assertEqual(state["consent"]["push"], False)
         kept = {"operating_model": str(default), "operating_models": {str(self.upstream): str(model)}}
-        consent = {"push": True, "pull_request": False, "issues": True}
-        for argv, answers, answered in ((installer, "", None), ([*installer, "--onboard"], "y\nn\ny\n", consent),
-                                        (installer, "", consent)):
-            r = subprocess.run(argv, input=answers, capture_output=True, text=True, env=self.env)
+        for argv in (state["after_pull"], installer, [*installer, "--onboard"]):
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env)
             self.assertEqual(r.returncode, 0, r.stderr)
             state = tomllib.loads(self.onboarding.read_text())
             self.assertEqual({key: state.get(key) for key in kept}, kept)
-            self.assertEqual((state.get("consent"), state["status"]), (answered, "done" if answered else "pending"))
+            self.assertEqual((state.get("consent"), state["status"]), (None, "done"))
 
     def test_a_spawn_keeps_its_model_on_a_box_installed_before_set_operating_model(self):
         # spec/domains/install.spec.html#install-operating-model: the step the
