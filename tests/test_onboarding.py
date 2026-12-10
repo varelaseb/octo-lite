@@ -648,16 +648,17 @@ class AfterPullTest(unittest.TestCase):
             self.assertIn(f"dangling link (not ours): {link} -> {target}", r.stdout)
 
     def test_a_lane_worktrees_check_names_the_install_that_clears_its_lines(self):
-        # spec/domains/install.spec.html#install-check: the check reads
-        # Stageshow and the recorder in the worktree it ran from.
+        # spec/domains/install.spec.html#install-check: the check reads the
+        # recorder in the worktree it ran from, and Stageshow there, else
+        # main's, the box's.
         worktree = self.prefix.parent / "lane"
         self.git(self.clone, "worktree", "add", "-q", str(worktree))
         check = [str(worktree / "scripts/install-octo-lite"), "--check", "--prefix", str(self.prefix)]
         r = subprocess.run(check, capture_output=True, text=True, env=self.env)
         fix = install_command(worktree / "scripts/install-octo-lite", self.prefix)
-        self.assertEqual(r.stderr.splitlines()[-2:], [
-            f"prototype-video not installed: browser driver not installed; fix: {fix}",
-            f"Stageshow not installed: filming dependencies not installed; fix: {fix}"])
+        self.assertEqual(r.stderr.splitlines()[-1],
+                         f"prototype-video not installed: browser driver not installed; fix: {fix}")
+        self.assertNotIn("Stageshow not installed", r.stderr)
         self.run_ok(shlex.split(fix[1:-1]))
         r = subprocess.run(check, capture_output=True, text=True, env=self.env)
         self.assertEqual((r.returncode, r.stderr), (0, ""))

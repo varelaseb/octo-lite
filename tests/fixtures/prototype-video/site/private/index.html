@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home</title>
+<style>
+  body { margin: 0; height: 100vh; background: #dc2626 }
+  body.signed { background: #16a34a }
+</style>
+<!-- A home shown only to a signed-in user, green; to anyone else, red. -->
+<body>
+<script>document.body.classList.toggle('signed', /(^|; )signed=1(;|$)/.test(document.cookie))</script>

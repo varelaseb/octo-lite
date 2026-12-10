@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Export</title>
+<style>
+  body { margin: 0; padding: 40px; font: 16px system-ui, sans-serif; background: #16a34a }
+  .open { width: 160px; height: 48px; font: inherit }
+  dialog { width: 400px; height: 200px; padding: 0; border: 0; background: #7c3aed }
+</style>
+<!-- A button that opens a modal dialog in the screen's middle, which Escape closes, as a browser closes one. -->
+<button class="open" type="button">Export</button>
+<dialog>Export as CSV</dialog>
+<script>
+  document.querySelector('.open').addEventListener('click', () => document.querySelector('dialog').showModal())
+</script>
