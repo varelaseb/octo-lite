@@ -9,8 +9,9 @@ folder holding only its tracked files: #install-recorder,
 gets octo-lite's patch, after a pull too, and its driver's Chromium, which
 --check names when missing, and no browser install removes another lane's
 browser: #install-stageshow-browser, #acceptance-check-no-browser, and
-#acceptance-browser-install-keeps. skillfile and npm are stubbed: nothing
-fetches."""
+#acceptance-browser-install-keeps. A lane worktree that linked main's packages
+passes the check, reading main's Stageshow: spec/domains/disk.spec.html
+#share-link. skillfile and npm are stubbed: nothing fetches."""
 
 from __future__ import annotations
 
@@ -435,6 +436,74 @@ class NoSkillfileTest(CloneCase):
             f"leftover legacy link: {leftover}; fix: {self.fix}",
             f"Stageshow not installed: skillfile not found; fix: {self.skillfile_fix}",
         ])
+
+
+def newer(path, than):
+    """Dates PATH after THAN, as a later write does: two writes may share a clock tick."""
+    t = os.stat(than).st_mtime + 10
+    os.utime(path, (t, t))
+
+
+class LaneWorktreeTest(CloneCase):
+    """A lane worktree of the installed clone, main, set up by the link rule:
+    main's packages hard-linked, its lockfile dated at its checkout, after main's
+    install, and no Stageshow of its own. Spec: disk.spec.html#share-link,
+    #share-own, #share-main; install.spec.html#install-check."""
+
+    def setUp(self):
+        super().setUp()
+        r = self.run_installer()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.lane = self.clone.parent / "lane"
+        subprocess.run(["git", "-C", str(self.clone), "worktree", "add", "-q", "--detach", str(self.lane)],
+                       check=True, env=self.env)
+        self.link()
+        self.lane_fix = install_command(self.lane / "scripts/install-octo-lite", self.prefix)
+
+    def link(self):
+        shutil.rmtree(self.lane / "node_modules", ignore_errors=True)
+        subprocess.run(["cp", "-al", str(self.clone / "node_modules"), str(self.lane)], check=True)
+        newer(self.lane / "package-lock.json", self.lane / "node_modules/.package-lock.json")
+
+    def lane_run(self, *extra):
+        return run([str(self.lane / "scripts/install-octo-lite"), "--prefix", str(self.prefix), *extra], self.env)
+
+    def check(self):
+        """The problems the lane's check names, failing it when any."""
+        r = self.lane_run("--check")
+        problems = [line for line in r.stderr.splitlines() if "; fix: " in line]
+        self.assertEqual(r.returncode, int(bool(problems)), r.stderr)
+        return problems
+
+    def test_check_passes_and_install_runs_no_npm_ci_there(self):
+        self.assertEqual(self.check(), [])
+        r = self.lane_run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(f"{self.lane} ci --no-audit --no-fund --loglevel=error", self.npm_log.read_text())
+
+    def test_check_names_a_lockfile_main_has_not_installed(self):
+        recorder = [f"prototype-video not installed: browser driver not installed; fix: {self.lane_fix}"]
+        lock, record = "package-lock.json", "node_modules/.package-lock.json"
+        (self.lane / lock).write_text('{"v": 2}')
+        newer(self.lane / lock, self.lane / record)
+        self.assertEqual(self.check(), recorder, "a merge brought a lockfile main lacks")
+        (self.clone / lock).write_text('{"v": 2}')
+        newer(self.clone / lock, self.clone / record)
+        self.assertEqual(self.check(), recorder, "main pulled it, not installed")
+        (self.clone / record).unlink()
+        (self.clone / record).write_text('{"v": 2}')
+        newer(self.clone / record, self.clone / lock)
+        self.assertEqual(self.check(), recorder, "main installed it, the lane links its older install")
+        self.link()
+        self.assertEqual(self.check(), [])
+
+    def test_check_names_main_stageshow_missing_or_stale(self):
+        stageshow = [f"Stageshow not installed: filming dependencies not installed; fix: {self.lane_fix}"]
+        newer(self.stageshow / "package-lock.json", self.stageshow / "node_modules/.package-lock.json")
+        self.assertEqual(self.check(), stageshow, "main's Stageshow stale")
+        shutil.rmtree(self.stageshow)
+        # Its links dangle too, each named before it.
+        self.assertEqual(self.check()[-1:], stageshow, "main's Stageshow missing")
 
 
 if __name__ == "__main__":
