@@ -16,8 +16,9 @@ memory mark, which lasts until memory is over 20% available.
 
 After each command it also reads how full the box's disk is, and warns the
 session's operator, or with none the agent, as the levels fill; at each new
-10 GiB of used space it sizes every agent's scratch folder and tells the
-owner of each one over 10 GiB (spec/domains/disk.spec.html#warning).
+10 GiB of used space it sizes every agent's scratch folder, for minutes at
+most, and tells the owner of each one over 10 GiB
+(spec/domains/disk.spec.html#warning).
 It reads the box's available memory too, and under 15% tells the operator, or
 with none the agent, naming the processes holding the most of it
 (spec/domains/memory.spec.html#warning).
@@ -48,6 +49,7 @@ AGE = 7 * 86400  # seconds a record is kept
 # Codex 0.166's exec output while the command runs past its yield.
 RUNNING = re.compile(r"^Process running with session ID \d+$", re.M)
 HERE = Path(__file__).resolve().parent
+SAY = HERE.parent / "skills/herdr-comms/assets/herdr-say"
 # Disk levels, each told once per session until the disk is under REARM
 # (disk.spec.html#warning-levels); a level's mark is a file in the record
 # store, one per Herdr session, made by one atomic create so one agent tells it.
@@ -56,6 +58,8 @@ TAIL = "Nothing was removed; each lane frees only what it made."
 # Used space between scratch sizings, and what a scratch folder holds past
 # which its agent's owner is told (disk.spec.html#warning-scratch, -owner).
 TEN = 10 * 2**30
+# Seconds a scratch sizing runs at most, wherever it is (disk.spec.html#warning-bound).
+BOUND = 3 * 60
 # Memory shares available: told under LOW, once until over ENOUGH or QUIET
 # seconds on; a failed send is due again RETRY seconds on, as the mark's age
 # says (memory.spec.html#warning-table). COMMAND: the characters of a
@@ -227,10 +231,10 @@ def crossed(store: Path, multiple: int) -> bool:
 
 def disk(store: Path) -> str | None:
     """The root filesystem's fullness as df's Use% shows it, rounded up, told
-    the first time it reaches a level: to the operator by a detached sender,
-    else returned for the agent's line. The sender also sizes the scratch
-    folders, as it does alone at each new multiple of TEN. Only a new mark
-    starts a process."""
+    the first time it reaches a level: to the operator by a detached
+    herdr-say, sent at once, else returned for the agent's line. At each new
+    multiple of TEN a detached sender sizes the scratch folders. Only a new
+    mark starts a process."""
     st = os.statvfs("/")
     used, free = (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize
     full = -(-used * 100 // (used + free))
@@ -244,10 +248,13 @@ def disk(store: Path) -> str | None:
     if not (told or sizing):
         return None
     state = f"the box's disk is {full}% full, {size(free / 1024)} free"
+    warning = f"octo-lite disk warning: {state}. {TAIL}"
     pane = operator() if told else None
-    if sizing or pane:
-        detach(sys.executable, __file__, "--disk-warning", pane or "", state)
-    return f"octo-lite disk warning: {state}. {TAIL}" if told and not pane else None
+    if pane:
+        detach(SAY, pane, warning)
+    if sizing:
+        detach(sys.executable, __file__, "--scratch-sizing", state)
+    return warning if told and not pane else None
 
 
 def memory(store: Path) -> str | None:
@@ -351,7 +358,7 @@ def stall(event: dict) -> None:
         return
     said = str(event.get("last_assistant_message") or "").strip().splitlines()
     error = ": ".join([str(event.get("error")), *said[:1]])
-    detach(HERE.parent / "skills/herdr-comms/assets/herdr-say", told,
+    detach(SAY, told,
            f"octo-lite: {name} (pane {pane}) stopped on an API error ({error}) with no wait on it."
            f" Resume it: herdr-await {name} continue")
 
@@ -391,7 +398,7 @@ def herdr_env(session: str | None) -> dict:
 
 def say(pane: str, message: str, env: dict | None = None) -> int:
     """herdr-say's exit: 0 for sent."""
-    return subprocess.run([HERE.parent / "skills/herdr-comms/assets/herdr-say", pane, message], env=env,
+    return subprocess.run([SAY, pane, message], env=env,
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
 
 
@@ -431,37 +438,25 @@ def who(session: str | None, pane: str) -> tuple[str, str | None]:
     return named, owner
 
 
-def tell(pane: str, state: str) -> None:
-    """Detached from the hook: one sizing of the disk by a niced du, listing
-    each scratch folder. Each scratch folder over TEN is told to its agent's
-    owner (disk.spec.html#warning-scratch-owner); given the operator's pane, it
-    is sent the warning, naming the folders holding the most of the disk, the
-    most specific of du's largest, and the biggest agent scratch folder."""
+def tell(state: str) -> None:
+    """Detached from the hook: one sizing of the agents' scratch folders, never
+    the whole disk, each by a niced du in turn, until BOUND after its start:
+    the du then running is killed, and its folder and those after it are left
+    out (disk.spec.html#warning-bound). Then each folder over TEN is told to its
+    agent's owner (disk.spec.html#warning-scratch-owner), no send bounded."""
     root = Path(subprocess.run([HERE / "octo-lite-state", "--scratch", "."], capture_output=True, text=True,
                                check=True).stdout.strip()).parent
-    du = subprocess.run(["nice", "du", "-xk", "-d", str(max(4, len(root.parts))), "/"],
-                        capture_output=True, text=True).stdout
-    sizes = {}
-    for line in du.splitlines():
-        kib, _, path = line.partition("\t")
-        if kib.isdigit() and path not in ("", "/"):
-            sizes[path] = int(kib)
-    found = sorted(((sizes[folder], agent) for folder, agent in scratch_agents(root).items() if folder in sizes),
-                   key=lambda item: item[0], reverse=True)
-    if pane:
-        top = sorted(sizes, key=sizes.get, reverse=True)[:12]
-        held = [path for path in top if not any(other.startswith(path + "/") for other in top)]
-        folders = ", ".join(f"{path} {size(sizes[path])}" for path in held)
-        message = f"octo-lite disk warning: {state}."
-        if held:
-            message += f" Folders holding the most: {folders}."
-        if found:
-            kib, (session, agent) = found[0]
-            message += f" Biggest agent scratch folder: {who(session, agent)[0]} {size(kib)}."
-        say(pane, f"{message} {TAIL}")
-    for kib, (session, agent) in found:
-        if kib * 1024 <= TEN:
-            break
+    end, found = time.monotonic() + BOUND, []
+    for folder, agent in scratch_agents(root).items():
+        try:
+            du = subprocess.run(["nice", "du", "-xsk", folder], capture_output=True, text=True,
+                                timeout=end - time.monotonic()).stdout
+        except subprocess.TimeoutExpired:
+            break  # run killed du
+        kib = du.partition("\t")[0]
+        if kib.isdigit() and int(kib) * 1024 > TEN:
+            found.append((int(kib), agent))
+    for kib, (session, agent) in sorted(found, key=lambda item: item[0], reverse=True):
         named, owner = who(session, agent)
         if owner:
             say(owner, f"octo-lite disk warning: {named} holds {size(kib)} in its scratch folder; {state}."
@@ -489,8 +484,8 @@ def low(pane: str, mark: str, state: str) -> None:
 
 
 def main() -> None:
-    if sys.argv[1:2] == ["--disk-warning"]:
-        tell(*sys.argv[2:4])
+    if sys.argv[1:2] == ["--scratch-sizing"]:
+        tell(sys.argv[2])
         return
     if sys.argv[1:2] == ["--memory-warning"]:
         low(*sys.argv[2:5])
