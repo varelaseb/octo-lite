@@ -166,9 +166,12 @@ what it closes: the spawner closes a tab, the operator closes a finished lane's
 own space, or only its owner tab when the lane started in a shared space.
 Prints one closed hand-off line (`at kind tab|space close_rc killed removed
 kept`, the last two the worktrees it removed and kept;
-`spec/domains/herdr-transport.spec.html#transport-close-line`), which an owner
-closing a consumed worker appends to the lane's hand-off log, and exits with
-the close status.
+`spec/domains/herdr-transport.spec.html#transport-close-line`) and exits with
+the close status. An owner closing a consumed worker appends that line to the
+lane's hand-off log and reads it itself,
+`herdr-close TAB | tee -a "$(octo-lite-state)/lanes/<lane>.handoffs.jsonl"`, so
+a worktree its own close removed never reads as vanished
+(`spec/domains/disk.spec.html#close-worktree-line`).
 
 A close or a park also starts, apart, the age-out of your own scratch folder,
 your `TMPDIR` when that is one: each folder or file at its top unchanged for 2
