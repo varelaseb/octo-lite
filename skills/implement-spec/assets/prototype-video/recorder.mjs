@@ -36,8 +36,8 @@ const PACE = { open: 1200, reach: 500, rest: 400, press: 90, key: 90, hold: 1400
 const CAP = { show: 180, down: 140, linger: 600 }
 // How far, in px, a press still down sets off as a drag starts, past the browser's own threshold.
 const LIFT = 12
-// How long, in ms, a part may take to show and take a press, and the video to show an action, however loaded the box.
-const WAIT = { part: 30000, video: 10000 }
+// How long, in ms, a part may take to show and take a press, however loaded the box.
+const WAIT = { part: 30000 }
 // What acts of its own when pressed, as Spec Chat tells a press through a prototype from a click on nothing that acts
 // (its runtime's PROTOTYPE_ACTS).
 const ACTS = 'a[href],button,input,select,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],'
@@ -160,19 +160,23 @@ async function record(browser, url, steps, viewport, file, signIn) {
     let latest = 0
     let held = null // the hold still down, let go before the next action
 
-    // Waits for a frame of the video, from now, that shows the pointer at its point, with `mark` its press mark too; a
-    // step whose video shows none fails, naming the step and its viewport.
+    // Waits for a frame of the video, from now, that shows the pointer at its point, with `mark` its press mark too,
+    // however long a loaded box takes the page to draw it. A screenshot waits for the page to draw the pointer as it is
+    // now; once the overlay's own motion into it has ended, its mark's growth the longest, another shows what each frame
+    // from then on shows: a step whose screen does not show it fails, naming the step and its viewport; else such a
+    // frame comes, as the overlay keeps the page drawing.
     const seen = async (step, action, mark) => {
       const { x, y } = pointer
       const since = Date.now()
-      const crops = []
+      const read = data => crop(jpegjs.decode(data, { useTArray: true, formatAsRGBA: true }), x, y)
+      const screen = () => page.screenshot({ type: 'jpeg', quality: 90, caret: 'initial', timeout: 0 })
+      await screen()
+      await sleep(MARK.grow)
+      verify(viewport, step.name, [{ action, crops: [read(await screen())], mark }])
       await until(() => {
-        for (const frame of frames.splice(0)) {
-          if (frame.timestamp >= since) crops.push(crop(jpegjs.decode(frame.data, { useTArray: true, formatAsRGBA: true }), x, y))
-        }
-        return crops.some(frame => shows(viewport, frame, mark))
-      }, WAIT.video)
-      verify(viewport, step.name, [{ action, crops, mark }])
+        const frame = frames.splice(0).findLast(frame => frame.timestamp >= since) // the newest, as the pointer stays
+        return frame && shows(viewport, read(frame.data), mark)
+      })
     }
 
     // The pointer goes to the part `selector` names once it shows, the page first scrolling the whole part into view,
@@ -337,7 +341,7 @@ async function record(browser, url, steps, viewport, file, signIn) {
     }
     // Every frame to the end of the last step reaches the video before it stops, so it holds that step's result.
     const end = Date.now()
-    await until(() => latest >= end, WAIT.video)
+    await until(() => latest >= end)
     await page.screencast.stop()
     return captions(cues, first, duration(file))
   } finally {
@@ -434,7 +438,7 @@ function actsOn(part, { x, y, acts }) {
   return Boolean(hit && part.contains(hit) && (!own || own === part || !part.contains(own)))
 }
 
-async function until(done, ms) {
+async function until(done, ms = Infinity) {
   for (const by = Date.now() + ms; !await done() && Date.now() < by;) await sleep(20)
 }
 
