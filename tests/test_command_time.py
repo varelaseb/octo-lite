@@ -6,10 +6,12 @@ payloads follow Claude Code 2.1's PostToolUse and PostToolUseFailure inputs
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -36,16 +38,13 @@ fi
 [[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
 [[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${HERDR_SESSION:-default}.json" 2>/dev/null || echo '{"result":{}}'
 """
-# du over a box: sizes in KiB, children first, as du prints them, after
-# FAKE_DU_SLEEP seconds, the lines of FAKE_DU_MORE first; it logs its
-# niceness and arguments.
+# du of a folder, its last argument: its size in KiB as its line of
+# FAKE_DU_SIZES gives it, as du -s prints it; with FAKE_DU_HANG set, it never
+# finishes, one process to its end. It logs its niceness and arguments.
 FAKE_DU = """#!/usr/bin/env bash
 echo "$(nice) $*" >>"$FAKE_DU_LOG"
-sleep "${FAKE_DU_SLEEP:-0}"
-cat "$FAKE_DU_MORE" 2>/dev/null
-printf '%s\\t%s\\n' 31457280 /home/admin/worktrees/lane-a 31457300 /home/admin/worktrees \\
-  10485760 /home/admin/.cache/octo-lite 10485800 /home/admin/.cache \\
-  41943200 /home/admin 41943300 /home 4 /srv/small 94371840 /
+[[ -z "$FAKE_DU_HANG" ]] || exec sleep 3600
+while IFS=$'\\t' read -r kib path; do [[ "$path" != "${!#}" ]] || printf '%s\\t%s\\n' "$kib" "$path"; done <"$FAKE_DU_SIZES"
 """
 # ps over a box's processes: the lines of FAKE_PS, each its memory in KiB,
 # pid, and command, after FAKE_PS_SLEEP seconds.
@@ -90,11 +89,14 @@ class HookCase(unittest.TestCase):
                     "FAKE_MEMORY": str(self.memory), "FAKE_PS": str(self.ps),
                     "PYTHONPATH": os.pathsep.join(filter(None, (str(FAKE_BOX), os.environ.get("PYTHONPATH")))),
                     "FAKE_SENT": str(self.sent), "FAKE_FAIL": str(self.tmp / "fail"), "FAKE_DU_LOG": str(self.du),
-                    "FAKE_DU_MORE": str(self.tmp / "du-more"), "FAKE_AGENTS": str(self.tmp / "agents")}
+                    "FAKE_DU_SIZES": str(self.tmp / "du-sizes"), "FAKE_AGENTS": str(self.tmp / "agents")}
         # A Herdr session of its own: the hook scans the box's processes by
         # session, so in the default one a concurrent run's wait would hold
         # this run's report.
         self.env["HERDR_SESSION"] = f"test-{uuid.uuid4().hex}"
+        # A mark every process of the test inherits, the hook's detached ones too.
+        self.env["TEST_RUN"] = uuid.uuid4().hex
+        self.addCleanup(self.end)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
@@ -104,6 +106,35 @@ class HookCase(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "seed"], check=True)
         self.calls = 0
         self.script = HOOK
+
+    def started(self) -> set:
+        """Each live process started with this test's mark, the test's own
+        and each one its hook runs started, such as a detached sender and its
+        du, whatever their process group."""
+        mark, found = f"TEST_RUN={self.env['TEST_RUN']}".encode(), set()
+        for proc in Path("/proc").glob("[0-9]*"):
+            try:
+                if mark in (proc / "environ").read_bytes().split(b"\0"):
+                    found.add(int(proc.name))
+            except OSError:
+                pass  # another user's, ended, or a zombie
+        return found
+
+    def end(self) -> None:
+        """Ends every process the test started before its temp dir, which
+        holds the fakes they run, goes: else a sender reaching du then runs the
+        real one. Until a scan finds none, as a process may fork meanwhile."""
+        while pids := self.started():
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+
+    def until(self, check, within: float = 10.0) -> bool:
+        """check(), once true, else at the bound."""
+        end = time.monotonic() + within
+        while not check() and time.monotonic() < end:
+            time.sleep(0.05)
+        return check()
 
     def hook(self, payload: dict | str) -> subprocess.CompletedProcess:
         text = payload if isinstance(payload, str) else json.dumps(payload)
@@ -127,14 +158,11 @@ class HookCase(unittest.TestCase):
 
     def messages(self, count: int, within: float = 10.0) -> list:
         """The operator's messages, once there are count of them, else at the bound."""
-        end = time.monotonic() + within
-        while time.monotonic() < end:
-            sent = [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
-            if len(sent) >= count:
-                break
-            time.sleep(0.05)
+        def sent() -> list:
+            return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+        self.until(lambda: len(sent()) >= count, within)
         time.sleep(0.3)  # and no more after it
-        return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+        return sent()
 
     def told(self, result: subprocess.CompletedProcess, event: str = "PostToolUse") -> str:
         """The one line the agent is told, checked to only inform."""
@@ -367,6 +395,7 @@ class LaneCase(HookCase):
     def setUp(self) -> None:
         super().setUp()
         self.operator_file = self.operator()
+        self.own = set()  # the live processes the test started itself
 
     def listed(self, name: str, pane: str, session: str | None = None) -> str:
         """Herdr lists name in pane of Herdr session session, else the caller's: that session."""
@@ -391,7 +420,14 @@ class LaneCase(HookCase):
         proc = subprocess.Popen(["sleep", "300"], env={**self.env, **env})
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
+        self.own.add(proc.pid)
         return proc
+
+    def settled(self) -> list:
+        """The operator's and owners' messages once each process the hook's
+        runs started has ended, a sizing and its sends."""
+        self.assertTrue(self.until(lambda: not self.started() - self.own), "a sizing still runs")
+        return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
 
 
 class DiskWarningTests(LaneCase):
@@ -399,8 +435,6 @@ class DiskWarningTests(LaneCase):
     criterion: the fixture disk (fixtures/box) filled past each level by a
     lane agent's command; the operator's pane gets herdr-say's prompt."""
 
-    FOLDERS = ("Folders holding the most: /home/admin/worktrees/lane-a 30.0 GiB,"
-               " /home/admin/.cache/octo-lite 10.0 GiB, /srv/small 4.0 KiB.")
     TAIL = "Nothing was removed; each lane frees only what it made."
 
     def run_at(self, full: int, **env: str) -> str:
@@ -413,7 +447,7 @@ class DiskWarningTests(LaneCase):
             self.env = saved
 
     def warning(self, full: int, free: str) -> str:
-        return f"octo-lite disk warning: the box's disk is {full}% full, {free} free. {self.FOLDERS} {self.TAIL}"
+        return f"octo-lite disk warning: the box's disk is {full}% full, {free} free. {self.TAIL}"
 
     def test_operator_is_told_once_the_disk_passes_85(self) -> None:
         # acceptance-disk-warn-first: df's Use%, 5% kept for root.
@@ -421,8 +455,23 @@ class DiskWarningTests(LaneCase):
         self.assertEqual([], self.messages(1, within=1))
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(86))
         self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.messages(1))
+
+    def test_the_warning_is_sent_at_once_and_sizes_no_disk(self) -> None:
+        # acceptance-disk-warn-busy, warning-levels, warning-bound: no sizing
+        # finishes, as on a box short of CPUs and disk reads; the warning
+        # arrives within seconds, and each sizing walks only the agent's
+        # scratch folder, by a niced du, never the whole disk.
+        self.env["FAKE_DU_HANG"] = "1"
+        folder = self.agent("implementer-ann-1", "wL1:p3", 12)
+        self.run_at(84)
+        started = time.monotonic()
+        self.run_at(86)
+        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.messages(1))
+        self.assertLess(time.monotonic() - started, 5, "the warning waited on a sizing")
+        self.assertTrue(self.until(lambda: self.du.exists() and len(self.du.read_text().splitlines()) == 2),
+                        "a sizing at each new 10 GiB, at 79.8 and 81.7 GiB used")
         for du in self.du.read_text().splitlines():
-            self.assertRegex(du, r"^[1-9]\d* -x\S* .*/$", "a niced du of the root filesystem")
+            self.assertRegex(du, rf"^[1-9]\d* -xsk {re.escape(str(folder))}$")
 
     def test_operator_is_told_no_more_while_the_disk_stays_under_90(self) -> None:
         # acceptance-disk-warn-once.
@@ -521,13 +570,11 @@ class DiskWarningTests(LaneCase):
 
     def test_the_warning_only_informs(self) -> None:
         # acceptance-disk-warn-inform, warning-inform: the command's result
-        # reaches the agent at once, as without the warning, while the warning
-        # names folders; it removes nothing; a failed read adds nothing.
-        keep = self.tmp / "scratch" / "tmp.x1"
-        keep.mkdir(parents=True)
-        (keep / "run.log").write_text("kept")
+        # reaches the agent at once, as without the warning, while an agent's
+        # scratch folder is sized; it removes nothing; a failed read adds nothing.
+        keep = self.agent("implementer-ann-1", "wL1:p3", 1)
         started = time.monotonic()
-        self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(95, FAKE_DU_SLEEP="3"))
+        self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(95, FAKE_DU_HANG="1"))
         self.assertLess(time.monotonic() - started, 2.5, "the hook waited on the warning")
         self.assertEqual(1, len(self.messages(1)))
         self.assertEqual("kept", (keep / "run.log").read_text())
@@ -536,7 +583,7 @@ class DiskWarningTests(LaneCase):
 
     def holds(self, folder: Path, gib: float) -> None:
         """du sizes folder at gib GiB."""
-        with (self.tmp / "du-more").open("a") as du:
+        with (self.tmp / "du-sizes").open("a") as du:
             du.write(f"{round(gib * 2**20)}\t{folder}\n")
 
     def agent(self, name: str, pane: str, gib: float, below: str = "", session: str | None = None) -> Path:
@@ -557,17 +604,16 @@ class DiskWarningTests(LaneCase):
                 f" {free} free. That folder is for temporary files that can be made again: have the agent"
                 " remove what its runs no longer need, or stop the run that fills it.")
 
-    def filled_by_10_gib(self, told: int) -> list:
-        """The messages, told of them, lane agents' commands send as they fill
-        the disk from 57 GiB to 67.45 GiB used, past a multiple of 10 GiB,
-        under 85%: the first check, at 57 GiB, sizes too, and its messages are
-        dropped first."""
+    def filled_by_10_gib(self) -> list:
+        """The messages lane agents' commands send as they fill the disk from
+        57 GiB to 67.45 GiB used, past a multiple of 10 GiB, under 85%: the
+        first check, at 57 GiB, sizes too, and its messages are dropped first."""
         self.run_at(60)
-        self.messages(told)
+        self.settled()
         self.sent.unlink(missing_ok=True)
         self.run_at(62)
         self.run_at(71)
-        return self.messages(told + 1, within=2)
+        return self.settled()
 
     def test_each_new_10_gib_of_used_space_starts_one_sizing(self) -> None:
         # warning-scratch: hovering at a multiple sizes once; a multiple is new
@@ -576,7 +622,7 @@ class DiskWarningTests(LaneCase):
         spawns, sizings = self.tmp / "spawns.log", []
         for full in (60, 62, 59, 64, 58, 71, 64, 50, 64):  # 57, 58.9, 56.1, 60.8, 55.1, 67.5, 60.8, 47.5, 60.8 GiB
             self.run_at(full, FAKE_SPAWNS=str(spawns))
-            sizings.append(spawns.read_text().count("--disk-warning  the box's disk is"))
+            sizings.append(spawns.read_text().count("--scratch-sizing the box's disk is"))
         self.assertEqual([1, 1, 1, 2, 2, 2, 2, 2, 3], sizings)
 
     def test_owner_is_told_of_a_workers_scratch_folder_over_10_gib(self) -> None:
@@ -585,7 +631,7 @@ class DiskWarningTests(LaneCase):
         self.lane("ANN-1", owner="wL1:p1")
         folder = self.agent("implementer-ann-1", "wL1:p3", 12, below="tmp.x1")
         self.assertEqual([["wL1:p1", self.scratch("implementer-ann-1 (pane wL1:p3, lane ANN-1)", "12.0 GiB")]],
-                         self.filled_by_10_gib(1))
+                         self.filled_by_10_gib())
         self.assertEqual("kept", (folder / "run.log").read_text())
 
     def test_no_one_is_told_of_scratch_folders_under_10_gib(self) -> None:
@@ -593,9 +639,7 @@ class DiskWarningTests(LaneCase):
         self.lane("ANN-1", owner="wL1:p1")
         self.agent("ann1-lane", "wL1:p1", 9.9)
         self.agent("implementer-ann-1", "wL1:p3", 9)
-        self.run_at(60)
-        self.run_at(71)
-        self.assertEqual([], self.messages(1, within=2))
+        self.assertEqual([], self.filled_by_10_gib())
 
     def test_operator_is_told_of_a_lane_owners_or_lone_agents_scratch_folder(self) -> None:
         # acceptance-disk-warn-scratch-lane-owner, warning-scratch-agent: a
@@ -606,30 +650,26 @@ class DiskWarningTests(LaneCase):
         self.agent("scientist-ann-9", "wS5:p2", 13)
         self.assertEqual([["w9:p1", self.scratch("scientist-ann-9 (pane wS5:p2)", "13.0 GiB")],
                           ["w9:p1", self.scratch("ann1-lane (pane wL1:p1, lane ANN-1)", "11.0 GiB")]],
-                         self.filled_by_10_gib(2))
+                         self.filled_by_10_gib())
 
-    def test_operator_warning_names_the_biggest_agent_scratch_folder(self) -> None:
-        # acceptance-disk-warn-scratch-named, warning-levels: a folder no live
-        # process has has no agent, and no one is told of it.
+    def test_a_sizing_that_never_finishes_ends_at_its_bound_telling_no_one(self) -> None:
+        # acceptance-disk-warn-scratch-busy, warning-bound: the worker's folder
+        # is never sized; the bound, shortened to a second (fixtures/box),
+        # kills its du well within the settling wait, which ends far short of
+        # an unshortened bound, and the folder is left out.
         self.lane("ANN-1", owner="wL1:p1")
-        self.agent("implementer-ann-1", "wL1:p3", 5, below="pytest-of-admin/pytest-3")
-        self.agent("ann1-lane", "wL1:p1", 3)
-        self.holds(self.tmp / ".ol" / "0123456789ab", 20)
-        self.run_at(84)
-        self.assertEqual([], self.messages(1, within=1.5))
-        self.run_at(86)
-        (pane, text), *more = self.messages(2, within=2)
-        self.assertEqual(("w9:p1", []), (pane, more))
-        self.assertTrue(text.startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."), text)
-        self.assertIn(" Biggest agent scratch folder: implementer-ann-1 (pane wL1:p3, lane ANN-1) 5.0 GiB."
-                      f" {self.TAIL}", text)
+        self.agent("implementer-ann-1", "wL1:p3", 12)
+        self.env |= {"FAKE_DU_HANG": "1", "FAKE_BOUND": "1"}
+        self.run_at(60)
+        self.run_at(71)
+        self.assertEqual([], self.settled())
+        self.assertEqual(2, len(self.du.read_text().splitlines()), "a sizing at 57 and at 67.5 GiB used")
 
     def test_a_failed_agent_lookup_costs_only_that_agents_name(self) -> None:
-        # warning-inform, warning-scratch-owner: the biggest folder's agent is
-        # in a session whose Herdr prints nothing, as with no server running,
-        # and it has no operator: that agent goes unnamed and its folder is
-        # told to no one, while the operator's warning and the other owner's
-        # message still go.
+        # warning-inform, warning-scratch-owner: an agent is in a session
+        # whose Herdr prints nothing, as with no server running. With no
+        # operator there, its folder is told to no one; with one, it goes
+        # unnamed; the other owner's message goes each time.
         lost = f"test-{uuid.uuid4().hex}"
         self.lane("ANN-1", owner="wL1:p1")
         self.agent("implementer-ann-1", "wL1:p3", 12)
@@ -637,15 +677,13 @@ class DiskWarningTests(LaneCase):
         (self.tmp / "agents" / f"{lost}.json").write_text("")
         self.run_at(60)
         self.assertEqual([["wL1:p1", self.scratch("implementer-ann-1 (pane wL1:p3, lane ANN-1)", "12.0 GiB",
-                                                  60, "38.0 GiB")]], self.messages(2, within=2))
+                                                  60, "38.0 GiB")]], self.settled())
         self.sent.unlink()
-        self.run_at(84)
-        self.run_at(86)
-        told = [text for pane, text in self.messages(4, within=2) if pane == "w9:p1"]
-        self.assertEqual(1, len(told), told)
-        self.assertTrue(told[0].startswith("octo-lite disk warning: the box's disk is 86% full, 13.3 GiB free."),
-                        told[0])
-        self.assertIn(f" Biggest agent scratch folder: the agent (pane wS5:p2) 13.0 GiB. {self.TAIL}", told[0])
+        self.operator(lost, pane="w4:p7")
+        self.run_at(71)
+        self.assertEqual([["w4:p7", self.scratch("the agent (pane wS5:p2)", "13.0 GiB")],
+                          ["wL1:p1", self.scratch("implementer-ann-1 (pane wL1:p3, lane ANN-1)", "12.0 GiB")]],
+                         self.settled())
 
 
 class MemoryWarningTests(LaneCase):
@@ -818,7 +856,7 @@ class MemoryWarningTests(LaneCase):
         self.assertLess(time.monotonic() - started, 2.5, "the hook waited on the warning")
         self.assertEqual(1, len(self.messages(1)))
         self.assertEqual([None, None], [self.test.poll(), self.owner.poll()])
-        added = set(self.tmp.rglob("*")) - before - {self.sent, self.du}  # du: the first command's disk sizing
+        added = set(self.tmp.rglob("*")) - before - {self.sent}
         self.assertEqual([(self.state / "octo-lite/command-time", ".told")], [(p.parent, p.suffix) for p in added])
         self.memory.write_text("not a number")
         self.assertEqual(self.TOOK, self.told(self.claude("ls", 1234)))
