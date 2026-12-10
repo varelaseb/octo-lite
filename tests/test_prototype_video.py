@@ -373,25 +373,26 @@ class RecordingTest(unittest.TestCase):
 
     def test_drag_lifts_the_card_under_the_cursor_and_drops_it_on_the_day(self):
         """#acceptance-video-drag: the browser draws the card a native drag lifts outside the page, so the recorder
-        draws it, lifted under the cursor as it travels through the gap between the tray and the week, where the page
-        shows no card; then the card sits on Tuesday where the cursor let go."""
-        seen = self.probe(mockup("/calendar/", ("week", "The week with its pitch deck", ""),
-                                 ("planned", "The deck sits on Tuesday",
-                                  '<li data-hold=".tray .card" data-to=".day[data-day=tue]">')), "desktop", """
-const [down] = of('down')
+        draws it, lifted under the cursor where the press took it up: as the cursor rests on Tuesday before it lets go,
+        the card lies over Monday to its left and Wednesday to its right, where the page shows no card; then the card
+        sits on Tuesday where the cursor let go. With ?busy the page is too busy to draw on the first move after the
+        press, as on a loaded box, so the drag starts far from the press."""
+        for route in ("/calendar/", "/calendar/?busy"):
+            with self.subTest(route=route):
+                seen = self.probe(mockup(route, ("week", "The week with its pitch deck", ""),
+                                         ("planned", "The deck sits on Tuesday",
+                                          '<li data-hold=".tray .card" data-to=".day[data-day=tue]">')), "desktop", """
 const [up] = of('up')
-const gap = Array.from({ length: 23 * 8 }, (_, n) => ({ x: 400 + 20 * (n % 23), y: 40 + 20 * Math.floor(n / 23) }))
-const carried = frames.filter(frame => frame.timestamp > down.at && frame.timestamp < up.at)
-const blue = frame => {
-  const { width, data } = decode(frame)
-  return gap.filter(({ x, y }) => like([...data.subarray(4 * (y * width + x), 4 * (y * width + x) + 3)], '#2563eb')).length
-}
+// The newest frame before the let-go, which shows the cursor resting on Tuesday with its mark, as the recorder waits for
+// one; frames can arrive slightly out of order.
+const rest = frames.filter(frame => frame.timestamp < up.at).reduce((a, b) => b.timestamp > a.timestamp ? b : a)
+const blue = (frame, dx, dy) => like(color(frame, { x: up.x + dx, y: up.y + dy }), '#2563eb') // below the card's words
 console.log(JSON.stringify({
-  lifted: carried.some(frame => blue(frame) >= 3),
-  dropped: like(color(frames.at(-1), { x: up.x - 30, y: up.y + 30 }), '#2563eb'), // below the card's words
+  lifted: blue(rest, -120, 24) && blue(rest, 120, 24),
+  dropped: blue(frames.at(-1), -30, 30),
 }))
 """)
-        self.assertEqual(seen, {"lifted": True, "dropped": True})
+                self.assertEqual(seen, {"lifted": True, "dropped": True})
 
     def test_drag_to_a_day_far_below_scrolls_it_into_view_and_rests_there(self):
         """#delivery-round-video: the card held, the page first scrolls Tuesday, 1600 px below, into view, and the
