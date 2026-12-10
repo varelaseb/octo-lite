@@ -57,7 +57,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import tomllib
 import unittest
@@ -3390,9 +3389,10 @@ class HerdrWrapperTest(unittest.TestCase):
     def test_close_removes_the_worktree_of_a_process_it_closed_that_exits_after_5s(self):
         # close-worktree, acceptance-disk-own-only-rule: one inside what it
         # closed, still running at 5s, that exits as the close removes its
-        # scratch folder, is no live process keeping its worktree. Read-only
-        # folders, each made writable as the removal reaches it, keep the
-        # removal running once it has exited.
+        # scratch folder, is no live process keeping its worktree, unreaped
+        # too, as here till the close ends. Read-only folders, each made
+        # writable as the removal reaches it, keep the removal running once it
+        # has exited.
         space = f"w-{uuid.uuid4()}"
         tree = self.committed(self.lane(self.checkout())).resolve()
         folder = self.made(self.folder("implementer-ann-1"))
@@ -3407,7 +3407,6 @@ class HerdrWrapperTest(unittest.TestCase):
             env={**self.env, "HERDR_TAB_ID": f"{space}:t2", "HERDR_WORKSPACE_ID": space, "TMPDIR": str(folder)})
         self.addCleanup(lambda: (slow.kill(), slow.wait(), slow.stdout.close()))
         slow.stdout.readline()  # it ignores TERM
-        threading.Thread(target=slow.wait).start()  # reaped as it exits, as by its parent
         line = self.close_in(tree / "web", space=space)
         self.assertEqual(slow.wait(timeout=5), 0)
         self.assertFalse(folder.exists())

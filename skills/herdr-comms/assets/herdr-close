@@ -80,20 +80,15 @@ roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
 scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:xdigit:]]) ]] || return 0; done; return 1; }
 
 # True when a live process that command $2 does not pick by its pid has folder
-# $1, or a folder under it, as its working folder or TMPDIR. The first call, made
-# once a run has ended what it ends, reads the process table for every later
-# one, where a process since exited counts no more: each read takes a part of a
-# second on a loaded box.
-live=""
+# $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
+# process table anew, so a process since exited, reaped or not, counts no more.
 used() {
   local dir pid
-  [[ -n "$live" ]] ||
-    live="$(find /proc/[0-9]* -maxdepth 1 -name cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
-            grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
-              sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')"
   while IFS=$'\t' read -r dir pid; do
-    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && [[ -d /proc/$pid ]] && ! "$2" "$pid" && return 0
-  done <<<"$live"
+    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
+  done < <(find /proc/[0-9]*/cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
+           grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
+             sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')
   return 1
 }
 # Folder or file $1 whole, folders made read-only included: each made writable
