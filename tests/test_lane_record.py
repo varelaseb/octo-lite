@@ -545,6 +545,23 @@ class LaneRecordTests(unittest.TestCase):
                       "say nothing when you checked and the asked way is the best path (spec `#delivery-challenge`).",
                       shape[0])
 
+    def test_known_human_question_joins_the_asks_queue_at_once(self) -> None:
+        # spec #roles-ask-known, #acceptance-ask-known-intake, -later, -once: the
+        # operator queues an intake question as it starts the lane and asks no
+        # question late, and the owner sends one it knows while shaping at once.
+        operator = " ".join(OPERATOR.read_text(encoding="utf-8").split())
+        intake = operator.split("Intake: ", 1)[1].split(" Transport (herdr-comms)", 1)[0]
+        writes = operator.split("Writing to the human (spec", 1)[1].split("```toml", 1)[0]
+        shape = [line for line in (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").splitlines()
+                 if line.startswith("- Shape with `spec-chat-shape`")]
+        self.assertEqual(len(shape), 1, shape)
+        self.assertIn("queued as you start the lane, never left for the lane to check later, named in its brief as "
+                      "asked, its answer relayed to it (spec `#roles-ask-known`)", intake)
+        self.assertIn("Queue each ask as soon as you or an owner knows it (spec `#roles-ask-known`).", writes)
+        self.assertIn("Send the operator each question only the human can answer, known while shaping or for a later "
+                      "step, at once with its gate line, never held for a later review link's message "
+                      "(spec `#roles-ask-known`).", shape[0])
+
     def test_reviewer_runs_what_it_judges_from_a_throwaway_clone(self) -> None:
         # spec #delivery-review, #acceptance-review-ran, #acceptance-review-fix-test,
         # #acceptance-review-checkout: the reviewer runs each check itself, never
