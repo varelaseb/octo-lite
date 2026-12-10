@@ -1,15 +1,15 @@
-"""octo-lite's box lock admits a box's heavy jobs by the CPUs each asks for,
-in line, merge-path jobs first, short jobs beside them, while each one's
-share of memory is free, tells a waiting job its place, the jobs ahead of it,
-and what it waits on, tells a job the commit it starts on, pins each job to its
-CPUs and tells it their count, runs it at the lowest CPU priority, holds
-each job to its memory limit, passes a stop on to its job, runs a nested job at once on its outer job's CPUs under
-its limit, caps the jobs
-naming a resource, keeps jobs of an earlier lock and a job that locks
-heavy.lock whole safe, and is also box-heavy. Spec:
+"""octo-lite's box lock admits a box's heavy jobs by the CPUs each asks
+for, in line, merge-path jobs first, short jobs beside them, while each
+one's share of memory is free, tells a waiting job its place, the jobs
+ahead of it, and what it waits on, tells a job the commit it starts on,
+pins each job to its CPUs and tells it their count, runs it at the lowest
+CPU priority, holds each job to its memory limit, passes a stop on to
+its job, runs a nested job at once on its outer job's CPUs under its
+limit, caps the jobs naming a resource, keeps jobs of an earlier lock
+and a job that locks heavy.lock whole safe, and is also box-heavy. Spec:
 spec/domains/box-lock.spec.html, every criterion, one test each. Real flocks
-and memory limits under a temporary XDG_STATE_HOME; the lock's CPU count and
-the box's memory are faked, never the box's, so a limit is small."""
+and memory limits under a temporary XDG_STATE_HOME; the lock's CPU count
+and the box's memory are faked, never the box's, so a limit is small."""
 
 from __future__ import annotations
 
