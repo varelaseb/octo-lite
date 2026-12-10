@@ -524,6 +524,16 @@ console.log(JSON.stringify({ tap: [tap.x, tap.y], opened: like(color(frames.at(-
         self.assertIn('step "opened": a press on ".last" never lands on it at the phone viewport: "nav.tabs" lies over'
                       ' it as far as the page scrolls it', result.stderr)
 
+    def test_press_on_a_part_taller_than_the_screen_a_veil_covers_fails_naming_the_veil(self):
+        """#acceptance-video-covered-fail: a poster taller than the phone's screen lies under a veil fixed over the
+        whole screen, so the veil lies over the middle of what the screen shows of it however far the page scrolls; the
+        recording fails, naming the step, the viewport, and the veil."""
+        result = self.record(mockup("/veil/", ("poster", "The poster", ""),
+                                    ("pressed", "The poster pressed", '<li data-press=".poster">')), "phone")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('step "pressed": a press on ".poster" never lands on it at the phone viewport: "div.veil" lies'
+                      ' over it as far as the page scrolls it', result.stderr)
+
     def test_press_at_the_screen_bottom_edge_is_judged_by_what_of_it_shows(self):
         """#delivery-round-video: the cursor presses the middle of the footer's Terms, 8 px above the screen's bottom
         edge, so its arrow and mark run past that edge; the check judges what of them shows, and the recording passes."""
