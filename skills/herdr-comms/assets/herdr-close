@@ -82,7 +82,8 @@ scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:
 # True when a live process that command $2 does not pick by its pid has folder
 # $1, or a folder under it, as its working folder or TMPDIR. The first call, made
 # once a run has ended what it ends, reads the process table for every later
-# one: each read takes a part of a second on a loaded box.
+# one, where a process since exited counts no more: each read takes a part of a
+# second on a loaded box.
 live=""
 used() {
   local dir pid
@@ -91,7 +92,7 @@ used() {
             grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
               sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')"
   while IFS=$'\t' read -r dir pid; do
-    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
+    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && [[ -d /proc/$pid ]] && ! "$2" "$pid" && return 0
   done <<<"$live"
   return 1
 }

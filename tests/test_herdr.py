@@ -57,6 +57,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import unittest
@@ -3386,6 +3387,32 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIsNone(slow.poll(), "its TERM handler ended before 5s")
         self.assertFalse(folder.exists(), "a process the close ended, still running at 5s, kept the folder")
 
+    def test_close_removes_the_worktree_of_a_process_it_closed_that_exits_after_5s(self):
+        # close-worktree, acceptance-disk-own-only-rule: one inside what it
+        # closed, still running at 5s, that exits as the close removes its
+        # scratch folder, is no live process keeping its worktree. Read-only
+        # folders, each made writable as the removal reaches it, keep the
+        # removal running once it has exited.
+        space = f"w-{uuid.uuid4()}"
+        tree = self.committed(self.lane(self.checkout())).resolve()
+        folder = self.made(self.folder("implementer-ann-1"))
+        for n in range(100):
+            (folder / f"ro{n}").mkdir(mode=0o500)
+        folder.chmod(0o500)
+        slow = subprocess.Popen(
+            [sys.executable, "-c", "import os, signal, sys, time\n"
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint(flush=True)\n"
+             "while not os.access(sys.argv[1], os.W_OK): time.sleep(0.01)", str(folder)],
+            stdout=subprocess.PIPE, cwd=tree / "web", start_new_session=True,
+            env={**self.env, "HERDR_TAB_ID": f"{space}:t2", "HERDR_WORKSPACE_ID": space, "TMPDIR": str(folder)})
+        self.addCleanup(lambda: (slow.kill(), slow.wait(), slow.stdout.close()))
+        slow.stdout.readline()  # it ignores TERM
+        threading.Thread(target=slow.wait).start()  # reaped as it exits, as by its parent
+        line = self.close_in(tree / "web", space=space)
+        self.assertEqual(slow.wait(timeout=5), 0)
+        self.assertFalse(folder.exists())
+        self.assertEqual((line["removed"], line["kept"]), ([str(tree)], []))
+
     def test_closing_a_lane_space_removes_every_scratch_folder_of_its_agents_only(self):
         # acceptance-disk-lane-space, lane-close: another lane's agents keep theirs.
         space, other = f"w-{uuid.uuid4()}", f"w-{uuid.uuid4()}"
@@ -3721,12 +3748,13 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertIsNone(other.poll())
 
-    def close_in(self, tree, caller=None, listed=True):
-        # The owner, working in folder caller, closes the worker of a new tab,
-        # whose pane works in folder tree, as Herdr gives it, beside the
-        # owner's own pane; Herdr lists no agent in it once parked, unlisted.
-        # The closed line, with the worker's process, which works in tree.
-        space = f"w-{uuid.uuid4()}"
+    def close_in(self, tree, caller=None, listed=True, space=None):
+        # The owner, working in folder caller, closes the worker of tab t2 of
+        # space, else of a new one, whose pane works in folder tree, as Herdr
+        # gives it, beside the owner's own pane; Herdr lists no agent in it once
+        # parked, unlisted. The closed line, with the worker's process, which
+        # works in tree.
+        space = space or f"w-{uuid.uuid4()}"
         tab = f"{space}:t2"
         worker = self.tagged(tab, space, cwd=tree)
         panes = [(f"{space}:t1", caller or self.tmp.name), (tab, tree)]
