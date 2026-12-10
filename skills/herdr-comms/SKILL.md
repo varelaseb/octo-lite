@@ -143,15 +143,13 @@ caller's wait prints `closed by its caller`): you closed it, so no stop reads
 as news of an agent spawned again under the same name
 (`spec/domains/herdr-transport.spec.html#transport-close-waits`).
 Then it removes the scratch folder of each agent in it, a parked one's
-included: the `TMPDIR` its tab gave the processes it tags, read before the
-close, unless a live process outside what it closed still has it, or a folder
-under it, as its working folder or `TMPDIR`, as a service the agent started
-there that outlives the tab does. Ids repeat across sessions and that read
-takes every session's processes, so it also reads the folder of another
-session's agent under the same ids, whose own folder that agent keeps; an
-agent spawned again under the name of one whose tab is still open shares the
-folder, as the Herdr server may, and keeps it too. One it closed still
-running at 5s keeps none.
+included, each one it reads before the close that
+`spec/domains/disk.spec.html#scratch-end` does not keep. Ids repeat across
+sessions and that read takes every session's processes, so it also reads the
+folder of another session's agent under the same ids, whose own folder that
+agent keeps; an agent spawned again under the name of one whose tab is still
+open shares the folder, as the Herdr server may, and keeps it too. One it
+closed still running at 5s keeps none.
 An agent spawned before scratch folders has none, so its close removes nothing
 (`spec/domains/disk.spec.html#scratch-end`, `#acceptance-disk-own-only-rule`).
 It also removes the worktree each pane in it works in, a parked agent's

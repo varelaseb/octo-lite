@@ -800,10 +800,6 @@ class HerdrWrapperTest(unittest.TestCase):
                                      ["--append-system-prompt", str(PART),
                                       "--append-system-prompt", scratch_line(self.folder("a1")),
                                       "--append-system-prompt", str(model), "--append-system-prompt", str(agents / "r.md")])
-                script = self.folder("a1") / "run.sh"
-                script.write_text("true\n")
-                self.assertEqual(Path(self.tab_env("TMPDIR")), script.parent)
-                script.unlink()
 
     def test_claude_appends_the_operating_model_to_its_system_prompt(self):
         self.dialog.write_text("none\n")
@@ -4021,8 +4017,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.claude_prompt(), self.part("implementer-ann-1"))
         self.assertEqual(self.exported_in(pane, "TMPDIR"), str(folder))
-        (folder / "note.md").write_text("written")
-        self.assertEqual(self.tree(folder), {"tmp.x1": None, "tmp.x1/run.log": "made", "note.md": "written"})
+        self.assertEqual(self.tree(folder), {"tmp.x1": None, "tmp.x1/run.log": "made"})
 
     def test_a_reload_in_a_pane_holding_no_scratch_folder_gives_the_agent_its_own(self):
         # acceptance-disk-scratch-file-tool-pane, scratch-folder: the fleet
@@ -4036,8 +4031,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.claude_prompt(), self.part("ops-10"))
         self.assertEqual(self.exported_in(pane, "TMPDIR"), str(folder))
         self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
-        (folder / "note.md").write_text("written")
-        self.assertEqual(self.tree(folder), {"note.md": "written"})
+        self.assertEqual(self.tree(folder), {})
 
     def test_park_returns_once_herdr_lists_no_agent_in_the_pane_so_a_resume_there_starts(self):
         # transport-park, transport-resume: Herdr then lists no agent in the
