@@ -156,9 +156,9 @@ def post(event: dict, command: str, store: Path, session: Path) -> str | None:
     stamp.unlink(missing_ok=True)
 
     waits = WAIT.findall(output(event))
-    if waits:
-        waited = sum(map(float, waits))
-        run = max(took - waited, 0.0)
+    waited = sum(map(float, waits))
+    if waits and waited <= took:  # a command that took less did not wait them (#time-lock)
+        run = took - waited
         line = f"waited {span(waited)} for the box lock, then ran {span(run)}."
     else:
         run = took
