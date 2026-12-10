@@ -143,7 +143,7 @@ caller's wait prints `closed by its caller`): you closed it, so no stop reads
 as news of an agent spawned again under the same name
 (`spec/domains/herdr-transport.spec.html#transport-close-waits`).
 Then it removes the scratch folder of each agent in it, a parked one's
-included, each one it reads before the close that
+included, the TMPDIR of each process it tags, read before the close, each one
 `spec/domains/disk.spec.html#scratch-end` does not keep. Ids repeat across
 sessions and that read takes every session's processes, so it also reads the
 folder of another session's agent under the same ids, whose own folder that
