@@ -1,7 +1,8 @@
-// The cursor, the touch, the press mark, and the item a browser lifts in a drag, which the recorder draws over the page
-// it records (octo-lite #delivery-round-video): a browser's recording shows none of them, so the recorder adds them to
-// its own page, never to product code. Each is dark with a white edge, so it reads on any screen, and the check reads
-// the cursor, the touch, and the mark back out of the video's frames by the same shapes (check.mjs).
+// The cursor, the touch, the press mark, the item a browser lifts in a drag, and a key's cap, which the recorder draws
+// over the page it records (octo-lite #delivery-round-video): a browser's recording shows none of them, so the recorder
+// adds them to its own page, never to product code. The cursor, the touch, and the mark are each dark with a white
+// edge, so each reads on any screen, and the check reads them back out of the video's frames by the same shapes
+// (check.mjs).
 
 // The arrow, its hotspot at 0,0, and the white edge drawn outside its dark body, in px.
 export const ARROW = [[0, 0], [0, 17], [4, 13.4], [6.9, 19.8], [9.8, 18.6], [7, 12.3], [12.2, 12.3]]
@@ -15,7 +16,8 @@ export const MARK = { radius: 21, band: 4, halo: 3, grow: 70, full: 260, fade: 3
 
 // Runs in each document the recording page loads, before the page's own scripts. It draws what the recorder's pointer
 // is (recorder.mjs), asked of the recorder as the document starts and handed over on each change: where it is,
-// whether a phone's finger is on the screen, since when a press is down, and the last press let go. Between changes it
+// whether a phone's finger is on the screen, since when a press is down, the last press let go, and the cap of the key
+// pressed, which shows at the screen's bottom middle as Stageshow's keycaps do (its kit/keys.css). Between changes it
 // follows the events the pointer sends: a desktop's mouse moves, a phone's finger slides, and a drag's moves. An item
 // the browser lifts in a drag it draws as the page drew it, lifted under the pointer, until it drops.
 // A part of it always moves, so the page keeps drawing frames however still the screen or busy the page, and each
@@ -36,6 +38,12 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     .touch { ${ring(TOUCH)}; background: rgba(255, 255, 255, 0.3); opacity: 0; transition: opacity 0.3s ease }
     .touch[data-down] { opacity: 1; transition-duration: 0.06s }
     .mark { position: absolute; ${ring(MARK)} }
+    .key { position: absolute; left: 50%; bottom: 16px; display: grid; place-items: center; min-width: 28px;
+      height: 28px; box-sizing: border-box; padding: 0 8px; border-radius: 7px; background: rgba(24, 24, 27, 0.88);
+      box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.18); color: #fff;
+      font: 500 13px/1 system-ui, sans-serif; opacity: 0; transform: translate(-50%, 6px) scale(0.96);
+      transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) }
+    .key[data-show] { opacity: 1; transform: translate(-50%, 0) scale(1) }
     .beat { position: absolute; left: 0; top: 0; width: 1px; height: 1px; background: #000; opacity: 0.01 }
   </style><div class="beat"></div>`
   const own = (el, keyframes, options) => {
@@ -50,7 +58,9 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
   cursor.style.display = 'none'
   cursor.innerHTML = touch ? '<div class="touch"></div>'
     : `<svg width="1" height="1"><path d="M${ARROW.map(p => p.join(' ')).join(' L')} Z"/></svg>`
-  root.append(cursor)
+  const cap = document.createElement('kbd')
+  cap.className = 'key'
+  root.append(cursor, cap)
   const mount = () => {
     if (host.isConnected || !document.documentElement) return
     document.documentElement.append(host)
@@ -90,6 +100,8 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     state = next
     move(state.x, state.y)
     if (touch) cursor.firstChild.toggleAttribute('data-down', state.finger)
+    if (state.key) cap.textContent = state.key // kept as it fades
+    cap.toggleAttribute('data-show', Boolean(state.key))
     if (state.down !== null && !mark) {
       // The mark travels with the point by its wrapper and grows by its own ring, so moving it keeps its growth.
       const at = document.createElement('div')
@@ -114,8 +126,9 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
   else addEventListener('mousemove', follow, options)
   addEventListener('dragover', follow, options)
   // The item as the page draws it as the drag starts, each part with the styles the page gives it, lifted. Each takes
-  // the overlay's pointer-events, none, so no drag or drop finds it.
-  addEventListener('dragstart', ({ target }) => {
+  // the overlay's pointer-events, none, so no drag or drop finds it. It is taken up where the press went down, which
+  // the browser's dragstart carries, however far the move past its threshold that starts the drag has gone.
+  addEventListener('dragstart', ({ target, clientX, clientY }) => {
     if (!state || !(target instanceof Element)) return
     const box = target.getBoundingClientRect()
     const el = target.cloneNode(true)
@@ -127,7 +140,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     Object.assign(el.style, { position: 'absolute', inset: 'auto', left: '0', top: '0', margin: '0', transition: 'none',
       animation: 'none', opacity: '0.92', boxShadow: '0 14px 30px rgba(0, 0, 0, 0.28)' })
     root.insertBefore(el, root.querySelector('.beat').nextSibling) // under the mark and the cursor
-    item = { el, dx: state.x - box.left, dy: state.y - box.top }
+    item = { el, dx: clientX - box.left, dy: clientY - box.top }
     move(state.x, state.y)
   }, options)
   addEventListener('dragend', () => {

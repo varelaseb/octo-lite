@@ -281,17 +281,25 @@ else
   fi
 fi
 
-# octo-lite's every-role part (herdr-transport.spec.html#roles-every-role) and
-# an optional operating model, handed over at every start, resume, and reload,
-# so the agent needs no global instruction file. Claude and pi append them to
-# their system prompt, pi ahead of the contract. Claude keeps only the last
-# appended file, and a new pane's terminal cuts the launch line Herdr types
-# into it at 4096 bytes until its shell is reading, so Claude gets both in one
-# temporary file, which it reads once at its start and the spawn removes as it
-# ends. Codex takes both ahead of the contract in the one
-# developer_instructions string.
+# The agent's scratch folder (disk.spec.html#scratch-folder), named after its
+# session and name, so a resume or reload gets the one it had, and the user's
+# alone, whatever the umask.
+scratch="$("$octo_state" --scratch "$name")"
+(umask 077 && mkdir -p -- "$scratch")
+
+# octo-lite's every-role part (herdr-transport.spec.html#roles-every-role), a
+# line naming the scratch folder by its literal path, as a file tool reads no
+# TMPDIR, and an optional operating model, handed over at every start, resume,
+# and reload, so the agent needs no global instruction file. Claude and pi
+# append them to their system prompt, pi ahead of the contract, the line as
+# text. Claude keeps only the last appended file, and a new pane's terminal cuts
+# the launch line Herdr types into it at 4096 bytes until its shell is reading,
+# so Claude gets them in one temporary file, which it reads once at its start
+# and the spawn removes as it ends. Codex takes them ahead of the contract in
+# the one developer_instructions string.
 part="$(readlink -f "$here/../../../agents/parts/every-role.md")"
-handed() { cat "$part"; [[ -z "$model" ]] || { echo; cat "$model"; }; }
+line="$(printf 'Your scratch folder, `$TMPDIR`, is `%s`.' "$scratch")"
+handed() { cat "$part"; echo; echo "$line"; [[ -z "$model" ]] || { echo; cat "$model"; }; }
 if [[ "$kind" == claude ]]; then
   prompt="$(mktemp -t system-prompt.XXXXXX)"
   trap 'rm -f -- "$prompt"' EXIT
@@ -299,39 +307,36 @@ if [[ "$kind" == claude ]]; then
   launch_argv=(--append-system-prompt-file "$prompt" "${launch_argv[@]}")
 elif [[ "$kind" == pi ]]; then
   [[ -z "$model" ]] || launch_argv=(--append-system-prompt "$model" "${launch_argv[@]}")
-  launch_argv=(--append-system-prompt "$part" "${launch_argv[@]}")
+  launch_argv=(--append-system-prompt "$part" --append-system-prompt "$line" "${launch_argv[@]}")
 else
   instructions="$({ handed; echo; [[ ! -f "$contract_file" ]] || cat "$contract_file"; } | jq -Rs .)"
   launch_argv=(-c "developer_instructions=$instructions" "${launch_argv[@]}")
 fi
 
 # What the agent and every descendant carry in their env of what it was
-# handed: the operating model and the repository it was handed in, empty for
-# none (herdr-transport.spec.html#roles-operating-model).
-handed_env=()
+# handed: TMPDIR, its scratch folder, where every program it runs puts its
+# temporary files and which herdr-close removes with the agent
+# (disk.spec.html#scratch-folder), and the operating model and the repository
+# it was handed in, empty for none
+# (herdr-transport.spec.html#roles-operating-model).
+handed_env=("TMPDIR=$scratch")
 [[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model" "OCTO_LITE_OPERATING_MODEL_REPO=$repo")
 # A tab starts with the Herdr server's environment, not the caller's, so it
 # gets the handed env, and HOME, forwarded so the agent and every descendant
-# keep the caller's git identity and sessions. TMPDIR is the agent's own
-# scratch folder, named after its session and name, where every program it
-# runs puts its temporary files, and herdr-close removes it with the agent
-# (disk.spec.html#scratch-folder). Every folder made for it is the user's
-# alone, whatever the umask.
-# A pane spawned into has HOME and TMPDIR already, and its shell, at its
-# prompt, exports the handed env before the agent starts there. A failed
-# export is printed and the spawn goes on: the agent still gets the model in
-# its system prompt, and a reload has ended the old agent already.
+# keep the caller's git identity and sessions.
+# A pane spawned into has HOME already, and its shell, at its prompt, exports
+# the handed env before the agent starts there. A failed export is printed and
+# the spawn goes on: the agent still gets its scratch folder and model in its
+# system prompt, and a reload has ended the old agent already.
 tab=""
 if [[ -z "$pane" ]]; then
-  scratch="$("$octo_state" --scratch "$name")"
-  (umask 077 && mkdir -p -- "$scratch")
-  tab_env=(--env "HOME=$HOME" --env "TMPDIR=$scratch")
+  tab_env=(--env "HOME=$HOME")
   for v in "${handed_env[@]}"; do tab_env+=(--env "$v"); done
   out="$(herdr tab create --workspace "$workspace" --label "$label" --cwd "$cwd" "${tab_env[@]}" --no-focus)"
   tab="$(jq -r '.result.tab.tab_id // empty' <<<"$out")"
   pane="$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")"
   [[ -n "$tab" && -n "$pane" ]] || { echo "herdr-spawn: tab create returned no tab or pane" >&2; exit 1; }
-elif ((${#handed_env[@]})); then
+else
   err="$(herdr pane run "$pane" "export$(printf ' %q' "${handed_env[@]}")" 2>&1 >/dev/null)" ||
     printf '%s\nherdr-spawn: handed env not exported in %s; spawning anyway\n' "$err" "$pane" >&2
 fi

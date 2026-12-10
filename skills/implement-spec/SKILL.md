@@ -148,8 +148,10 @@ When an implementer completes:
    resulting commit to the owner pane as a [report](../herdr-comms/SKILL.md#send-a-report).
 4. In the turn the integrator reports the ticket's commit integrated, close the
    ticket's implementer, and the integrator once its report is taken in, each with
-   `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
-   whose close removes its worktree (`spec/domains/disk.spec.html#close-worktree-consume`).
+   `herdr-close TAB | tee -a $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
+   whose close removes its worktree (`spec/domains/disk.spec.html#close-worktree-consume`):
+   read the worktrees removed and kept from the closed line it shows you
+   (`spec/domains/disk.spec.html#close-worktree-line`).
 5. Mark the ticket Done only after its change is integrated (and pushed when
    the lane may push). If the merge fails or validation is red, reflect that
    truth in Linear and return the ticket to active work.
@@ -299,9 +301,9 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    old chain's pinned merge refuses the moved head. Keep the spec
    issue open until human review or repository automation closes it.
 4. Close each consumed worker with
-   `herdr-close TAB >> $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
+   `herdr-close TAB | tee -a $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
    which also ends its detached processes, removes its worktree, and appends its
-   closed line, naming a worktree it kept
+   closed line and shows it to you, naming the worktrees it removed and kept
    (`spec/domains/herdr-transport.spec.html#transport-close-line`,
    `spec/domains/disk.spec.html#close-worktree`). A worker you
    would keep idle through a long wait (human gate, another lane) is parked

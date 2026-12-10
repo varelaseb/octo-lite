@@ -88,10 +88,8 @@ A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's
 home: git identity and sessions.
 
-Each agent gets an empty scratch folder of its own, exported into its tab as
-`TMPDIR`, so every program it runs puts its temporary files there.
-`herdr-close` removes it when it closes the agent; a park keeps it
-(`spec/domains/disk.spec.html#scratch-folder`).
+Each start, resume, and reload gives the agent its
+[scratch folder](../../spec/domains/disk.spec.html#scratch-folder).
 
 Codex runs with `--no-daemon`, so its thread and commands live in the tab's own
 process tree, not the shared app-server that outlives the tab.
@@ -120,7 +118,7 @@ herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
 ```
 
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
-a new tab: no tab, no scratch folder, no dialog read off the old conversation
+a new tab: no tab, no dialog read off the old conversation
 its screen still shows. The pane, its tab, and its space keep their ids, so
 the lane record, review rows, and briefs naming it still reach the agent. Only
 one whose pane Herdr no longer has, as when its tab was closed, resumes in a
@@ -145,15 +143,13 @@ caller's wait prints `closed by its caller`): you closed it, so no stop reads
 as news of an agent spawned again under the same name
 (`spec/domains/herdr-transport.spec.html#transport-close-waits`).
 Then it removes the scratch folder of each agent in it, a parked one's
-included: the `TMPDIR` its tab gave the processes it tags, read before the
-close, unless a live process outside what it closed still has it, or a folder
-under it, as its working folder or `TMPDIR`, as a service the agent started
-there that outlives the tab does. Ids repeat across sessions and that read
-takes every session's processes, so it also reads the folder of another
-session's agent under the same ids, whose own folder that agent keeps; an
-agent spawned again under the name of one whose tab is still open shares the
-folder, as the Herdr server may, and keeps it too. One it closed still
-running at 5s keeps none.
+included, the TMPDIR of each process it tags, read before the close, each one
+`spec/domains/disk.spec.html#scratch-end` does not keep. Ids repeat across
+sessions and that read takes every session's processes, so it also reads the
+folder of another session's agent under the same ids, whose own folder that
+agent keeps; an agent spawned again under the name of one whose tab is still
+open shares the folder, as the Herdr server may, and keeps it too. One it
+closed still running at 5s keeps none.
 An agent spawned before scratch folders has none, so its close removes nothing
 (`spec/domains/disk.spec.html#scratch-end`, `#acceptance-disk-own-only-rule`).
 It also removes the worktree each pane in it works in, a parked agent's
@@ -166,9 +162,12 @@ what it closes: the spawner closes a tab, the operator closes a finished lane's
 own space, or only its owner tab when the lane started in a shared space.
 Prints one closed hand-off line (`at kind tab|space close_rc killed removed
 kept`, the last two the worktrees it removed and kept;
-`spec/domains/herdr-transport.spec.html#transport-close-line`), which an owner
-closing a consumed worker appends to the lane's hand-off log, and exits with
-the close status.
+`spec/domains/herdr-transport.spec.html#transport-close-line`) and exits with
+the close status. An owner closing a consumed worker appends that line to the
+lane's hand-off log and reads it itself,
+`herdr-close TAB | tee -a "$(octo-lite-state)/lanes/<lane>.handoffs.jsonl"`, so
+a worktree its own close removed never reads as vanished
+(`spec/domains/disk.spec.html#close-worktree-line`).
 
 A close or a park also starts, apart, the age-out of your own scratch folder,
 your `TMPDIR` when that is one: each folder or file at its top unchanged for 2
@@ -187,8 +186,14 @@ herdr-close --park PANE >>"$lanes/<lane>.handoffs.jsonl"
 session of PANE, a pane of the caller's session, by `herdr-claude-session`
 (below), ends that Claude and every process under the pane's shell (its
 `shell_pid` from `herdr pane process-info`): what the agent ran in its
-terminal, its waits among them. The caller's own waits on it end first,
-sending no message. It closes nothing: the pane stays at its shell prompt in
+terminal, its waits among them, but its tests. The caller's own waits on it
+end first, sending no message. Its tests, each one it ran by its own record
+(the every-role part's recipe) and still waits on, a box lock job in line
+included, run on with all under them, a job in line keeping its place. Once
+one ends, the park's teller sends PANE, by `herdr-say`, one message naming its
+command, its folder, and its output file, which resumes the agent while
+parked (`spec/domains/herdr-transport.spec.html#transport-park-test`); closing
+the tab ends the tests and the teller and sends nothing. It closes nothing: the pane stays at its shell prompt in
 its tab and space under its id, the agent's scratch folder stays, and what the
 agent started apart from its terminal, as the every-role part starts a
 server, runs on until the tab closes. Herdr then lists no agent in
@@ -206,8 +211,8 @@ that is a Git linked worktree, off its repository's main branch (the one
 `origin/HEAD` names, else `main`), that no live process but the pane's shell
 has, or a folder under it, as its working folder or `TMPDIR` once the agent
 has ended. A main checkout, an install clone, and a
-worktree another agent or a server the parked one left running works in keep
-theirs, and every other file stays. The resumed agent links main's again or
+worktree another agent, a server the parked one left running, or a test it
+kept works in keep theirs, and every other file stays. The resumed agent links main's again or
 installs its own, as the every-role part's packages rule says
 (`spec/domains/disk.spec.html#park-resume`).
 
@@ -288,7 +293,7 @@ Exit codes are the contract:
 
 | code | meaning |
 |---|---|
-| 0 | delivered, and Herdr observed the agent change state; a Claude agent also processed it |
+| 0 | delivered: Herdr observed the agent change state, or a Claude agent's transcript shows a stalled prompt taken in (`spec/domains/herdr-transport.spec.html#transport-say-stalled`); a Claude agent also processed it |
 | 69 | not processed: a Claude agent's turn died on an API rate limit at every send for about two hours; stderr names the target, the number of sends, and the last API error; every re-send is already spent, so never send it again |
 | 75 | target is blocked on interactive input; retry when it frees |
 | other | anything else; 1 for a message never taken in, stderr naming the target |
