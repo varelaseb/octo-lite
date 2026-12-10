@@ -256,33 +256,46 @@ class CommandTimeTests(HookCase):
 
 
 class BoxLockTests(HookCase):
-    """A real flock holder fixture, another job holding heavy.lock a while,
-    real searches naming the box lock or quoting its wait line, and a real
-    print of a lock job's saved output."""
-
-    def hold_lock(self) -> Path:
-        lock = self.state / "octo-lite" / "heavy.lock"
-        lock.parent.mkdir(parents=True)
-        holder = subprocess.Popen(["flock", str(lock), "sleep", "1.2"])
-        self.addCleanup(holder.wait)
-        while subprocess.run(["flock", "-n", str(lock), "true"]).returncode == 0:
-            time.sleep(0.02)
-        return lock
+    """The test holding heavy.lock as another job would, real searches naming
+    the box lock or quoting its wait line, and a real print of a lock job's
+    saved output."""
 
     def run_command(self, command: str) -> tuple[float, str]:
         start = time.monotonic()
         done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, env=self.env)
         return (time.monotonic() - start) * 1000, done.stdout + done.stderr
 
+    def waiting(self) -> bool:
+        """A process of the test waits on a flock: /proc/locks lists it blocked."""
+        blocked = [line.split()[5] for line in Path("/proc/locks").read_text().splitlines() if " -> " in line]
+        return bool({int(pid) for pid in blocked} & self.started())
+
     def test_reported_wait_is_told_apart_from_the_run(self) -> None:
-        command = f"flock --verbose {self.hold_lock()} sleep 0.1"
-        ms, output = self.run_command(command)
-        line = self.told(self.claude(command, ms, output=output))
+        # acceptance-time-lock-reported: the test holds the box lock until the
+        # command waits on it, then a second more. However slow the box, the
+        # wait told is at least that second, and the run told is at least the
+        # command's sleep and none of the hold, to span's rounding (0.5 s).
+        lock = self.state / "octo-lite" / "heavy.lock"
+        lock.parent.mkdir(parents=True)
+        command = f"flock --verbose {lock} sleep 0.1"
+        with lock.open("w") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            start = time.monotonic()
+            run = subprocess.Popen(["sh", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=self.env)
+            self.assertTrue(self.until(self.waiting), "the command never waited on the lock")
+            seen = time.monotonic()
+            time.sleep(1)
+            held = time.monotonic() - seen
+        output = "".join(run.communicate())
+        took = time.monotonic() - start
+        line = self.told(self.claude(command, took * 1000, output=output))
         told = re.fullmatch(r"octo-lite: this command waited (\S+) for the box lock, then ran (\S+)\.", line)
         self.assertTrue(told, line)
         waited, ran = map(seconds, told.groups())
-        self.assertGreaterEqual(waited, 0.5)
-        self.assertLess(ran, waited)
+        self.assertGreaterEqual(waited, 1, "the hold was not told as the wait")
+        self.assertGreaterEqual(ran, 0.1, "the command's sleep was not told as the run")
+        self.assertLessEqual(ran, took - held + 0.5, "the hold was told as the run")
 
     def test_command_naming_the_box_lock_is_told_nothing_of_it(self) -> None:
         command = f"grep -rn heavy.lock {self.repo}"
