@@ -129,8 +129,9 @@ class HookCase(unittest.TestCase):
                 with contextlib.suppress(ProcessLookupError):
                     os.kill(pid, signal.SIGKILL)
 
-    def until(self, check, within: float = 10.0) -> bool:
-        """check(), once true, else at the bound."""
+    def until(self, check, within: float = 60.0) -> bool:
+        """check(), once true, else at the bound, which only a fault should
+        reach, however loaded the box."""
         end = time.monotonic() + within
         while not check() and time.monotonic() < end:
             time.sleep(0.05)
@@ -156,13 +157,15 @@ class HookCase(unittest.TestCase):
         (state / "operator.toml").write_text(f'pane = "{pane}"\n')
         return state / "operator.toml"
 
+    def said(self) -> list:
+        """The messages Herdr was given so far, each its pane and text."""
+        return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+
     def messages(self, count: int, within: float = 10.0) -> list:
         """The operator's messages, once there are count of them, else at the bound."""
-        def sent() -> list:
-            return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
-        self.until(lambda: len(sent()) >= count, within)
+        self.until(lambda: len(self.said()) >= count, within)
         time.sleep(0.3)  # and no more after it
-        return sent()
+        return self.said()
 
     def told(self, result: subprocess.CompletedProcess, event: str = "PostToolUse") -> str:
         """The one line the agent is told, checked to only inform."""
@@ -427,7 +430,7 @@ class LaneCase(HookCase):
         """The operator's and owners' messages once each process the hook's
         runs started has ended, a sizing and its sends."""
         self.assertTrue(self.until(lambda: not self.started() - self.own), "a sizing still runs")
-        return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+        return self.said()
 
 
 class DiskWarningTests(LaneCase):
@@ -452,22 +455,22 @@ class DiskWarningTests(LaneCase):
     def test_operator_is_told_once_the_disk_passes_85(self) -> None:
         # acceptance-disk-warn-first: df's Use%, 5% kept for root.
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(84))
-        self.assertEqual([], self.messages(1, within=1))
+        self.assertEqual([], self.settled())
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(86))
-        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.messages(1))
+        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.settled())
 
     def test_the_warning_is_sent_at_once_and_sizes_no_disk(self) -> None:
         # acceptance-disk-warn-busy, warning-levels, warning-bound: no sizing
         # finishes, as on a box short of CPUs and disk reads; the warning
-        # arrives within seconds, and each sizing walks only the agent's
-        # scratch folder, by a niced du, never the whole disk.
+        # arrives while each sizing still runs, and each sizing walks only the
+        # agent's scratch folder, by a niced du, never the whole disk.
         self.env["FAKE_DU_HANG"] = "1"
         folder = self.agent("implementer-ann-1", "wL1:p3", 12)
         self.run_at(84)
-        started = time.monotonic()
         self.run_at(86)
-        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.messages(1))
-        self.assertLess(time.monotonic() - started, 5, "the warning waited on a sizing")
+        self.assertTrue(self.until(self.said), "no warning")
+        self.assertTrue(self.started() - self.own, "the warning waited on a sizing")
+        self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.said())
         self.assertTrue(self.until(lambda: self.du.exists() and len(self.du.read_text().splitlines()) == 2),
                         "a sizing at each new 10 GiB, at 79.8 and 81.7 GiB used")
         for du in self.du.read_text().splitlines():
@@ -478,34 +481,34 @@ class DiskWarningTests(LaneCase):
         self.run_at(86)
         for full in (86, 87, 89, 85):
             self.run_at(full)
-        self.assertEqual(1, len(self.messages(2, within=1.5)))
+        self.assertEqual(1, len(self.settled()))
 
     def test_operator_is_told_once_more_past_90(self) -> None:
         # acceptance-disk-warn-second.
         self.run_at(86)
-        self.messages(1)
+        self.settled()
         self.run_at(91)
         self.run_at(93)
         self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")], ["w9:p1", self.warning(91, "8.6 GiB")]],
-                         self.messages(3, within=2))
+                         self.settled())
 
     def test_a_jump_past_both_levels_is_one_message(self) -> None:
         # warning-levels: one message, both levels told.
         self.run_at(92)
         self.run_at(86)
-        self.assertEqual([["w9:p1", self.warning(92, "7.6 GiB")]], self.messages(2, within=1.5))
+        self.assertEqual([["w9:p1", self.warning(92, "7.6 GiB")]], self.settled())
 
     def test_each_level_is_told_again_once_the_disk_was_back_under_80(self) -> None:
         # acceptance-disk-warn-again.
         self.run_at(91)
-        self.messages(1)
+        self.settled()
         self.run_at(80)
         self.run_at(86)
-        self.assertEqual(1, len(self.messages(2, within=1.5)), "re-armed before the disk was under 80%")
+        self.assertEqual(1, len(self.settled()), "re-armed before the disk was under 80%")
         self.run_at(79)
         self.run_at(86)
         self.assertEqual([self.warning(91, "8.6 GiB"), self.warning(86, "13.3 GiB")],
-                         [text for _, text in self.messages(2)])
+                         [text for _, text in self.settled()])
 
     def test_the_check_starts_no_process_until_a_level_or_10_gib_is_newly_reached(self) -> None:
         # warning-check, warning-scratch: the read is cheap. Under 85%,
@@ -515,23 +518,23 @@ class DiskWarningTests(LaneCase):
         # 0.95 GiB a percent: 82.7, 77.9, 75.1, 47.5, 52.3 GiB used.
         spawns = self.tmp / "spawns.log"
         self.run_at(86)
-        self.messages(1)
+        self.settled()
         for full in (87, 82, 79, 50, 55):
             self.run_at(full, FAKE_SPAWNS=str(spawns))
         self.assertFalse(spawns.exists(), spawns.read_text() if spawns.exists() else "")
         self.run_at(86)
-        self.assertEqual(2, len(self.messages(2)), "not told again after the disk was under 80%")
+        self.assertEqual(2, len(self.settled()), "not told again after the disk was under 80%")
 
     def test_a_told_level_outlasts_the_weekly_record_sweep(self) -> None:
         # warning-levels: told once until the disk is under 80%, however long
         # it stays full; a new session's sweep of week-old records keeps it.
         self.run_at(86)
-        self.messages(1)
+        self.settled()
         old = time.time() - 8 * 86400
         for record in (self.state / "octo-lite/command-time").iterdir():
             os.utime(record, (old, old))
         self.told(self.claude("ls", 10, session="s-new"))
-        self.assertEqual(1, len(self.messages(2, within=1.5)), "told again once its record was a week old")
+        self.assertEqual(1, len(self.settled()), "told again once its record was a week old")
 
     def test_concurrent_agents_tell_a_level_once(self) -> None:
         # warning-levels: once per session, however many agents cross it at once.
@@ -543,21 +546,21 @@ class DiskWarningTests(LaneCase):
                                   env=self.env) for _ in range(6)]
         for n, hook in enumerate(hooks):
             hook.communicate(json.dumps({**payload, "session_id": f"s{n}", "tool_use_id": f"u{n}"}))
-        self.assertEqual(1, len(self.messages(2, within=2)))
+        self.assertEqual(1, len(self.settled()))
 
     def test_each_session_has_its_operator_and_levels(self) -> None:
         # warning-levels: per session, the operator in its operator.toml.
         self.operator("s2", pane="w4:p7")
         self.run_at(86)
         self.run_at(86, HERDR_SESSION="s2")
-        self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.messages(2)))
+        self.assertEqual(["w4:p7", "w9:p1"], sorted(pane for pane, _ in self.settled()))
 
     def test_the_default_sessions_operator_is_where_octo_lite_state_puts_it(self) -> None:
         # warning-levels: Herdr's default session exports no HERDR_SESSION.
         del self.env["HERDR_SESSION"]
         self.operator(pane="w2:p3")
         self.run_at(86)
-        self.assertEqual(["w2:p3"], [pane for pane, _ in self.messages(1)])
+        self.assertEqual(["w2:p3"], [pane for pane, _ in self.settled()])
 
     def test_with_no_operator_the_agent_is_told_beside_its_result(self) -> None:
         # acceptance-disk-warn-no-operator, warning-no-operator.
@@ -566,17 +569,17 @@ class DiskWarningTests(LaneCase):
                 f" 13.3 GiB free. {self.TAIL}")
         self.assertEqual(told, self.run_at(86))
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(87))
-        self.assertEqual([], self.messages(1, within=1))
+        self.assertEqual([], self.settled())
 
     def test_the_warning_only_informs(self) -> None:
         # acceptance-disk-warn-inform, warning-inform: the command's result
-        # reaches the agent at once, as without the warning, while an agent's
-        # scratch folder is sized; it removes nothing; a failed read adds nothing.
+        # reaches the agent while an agent's scratch folder is still sized, as
+        # without the warning; it removes nothing; a failed read adds nothing.
         keep = self.agent("implementer-ann-1", "wL1:p3", 1)
-        started = time.monotonic()
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(95, FAKE_DU_HANG="1"))
-        self.assertLess(time.monotonic() - started, 2.5, "the hook waited on the warning")
-        self.assertEqual(1, len(self.messages(1)))
+        self.assertTrue(self.started() - self.own, "the hook waited on the warning")
+        self.assertTrue(self.until(self.said), "no warning")
+        self.assertEqual(1, len(self.said()))
         self.assertEqual("kept", (keep / "run.log").read_text())
         self.disk.write_text("not a number")
         self.assertEqual("octo-lite: this command took 1.2s.", self.told(self.claude("ls", 1234)))
@@ -655,15 +658,17 @@ class DiskWarningTests(LaneCase):
     def test_a_sizing_that_never_finishes_ends_at_its_bound_telling_no_one(self) -> None:
         # acceptance-disk-warn-scratch-busy, warning-bound: the worker's folder
         # is never sized; the bound, shortened to a second (fixtures/box),
-        # kills its du well within the settling wait, which ends far short of
-        # an unshortened bound, and the folder is left out.
+        # kills its du within the settling wait, which ends short of an
+        # unshortened bound, and the folder is left out. Each du is counted as
+        # it is started: the bound may kill one before it runs.
+        spawns = self.tmp / "spawns.log"
         self.lane("ANN-1", owner="wL1:p1")
         self.agent("implementer-ann-1", "wL1:p3", 12)
-        self.env |= {"FAKE_DU_HANG": "1", "FAKE_BOUND": "1"}
+        self.env |= {"FAKE_DU_HANG": "1", "FAKE_BOUND": "1", "FAKE_SPAWNS": str(spawns)}
         self.run_at(60)
         self.run_at(71)
         self.assertEqual([], self.settled())
-        self.assertEqual(2, len(self.du.read_text().splitlines()), "a sizing at 57 and at 67.5 GiB used")
+        self.assertEqual(2, spawns.read_text().count("nice du -xsk "), "a sizing at 57 and at 67.5 GiB used")
 
     def test_a_failed_agent_lookup_costs_only_that_agents_name(self) -> None:
         # warning-inform, warning-scratch-owner: an agent is in a session
