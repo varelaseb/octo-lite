@@ -36,6 +36,8 @@ live Herdr 0.9.0:
     it work though it never processed the message
   * a message queued behind a running turn may never be taken in, and Claude
     records a slash command transformed, never as typed
+  * Herdr reports a prompt stalled that the agent took in all the same, or
+    that sits typed in its input, unsent
   * a wake send outliving Spec Chat's bound fails after Spec Chat counted it
     sent, so only the operator can be told
   * a box that protects its Herdr server from the out-of-memory killer passes
@@ -45,12 +47,17 @@ live Herdr 0.9.0:
     typed to a Claude caller reads as the operator's, so a wait on an agent
     ends a Claude caller's own task, wakes any other by message, and ends
     with the caller's tab
+  * an ending Claude ends every process under it, a test the every-role
+    recipe runs in a session of its own too, and a background task's end
+    seen while it runs starts a turn, so a park must move a kept test out
+    from under a Claude it has stopped (Claude 2.1.341, 2026-12-10)
 """
 
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -59,10 +66,14 @@ import sys
 import tempfile
 import time
 import tomllib
+import types
 import unittest
 import urllib.request
 import uuid
 from pathlib import Path
+
+from tests.test_box_lock import BOX, LOCK, alive
+from tests.test_run_recipe import session, spans
 
 ROOT = Path(__file__).resolve().parents[1]
 SPAWN = ROOT / "skills/herdr-comms/assets/herdr-spawn"
@@ -76,6 +87,25 @@ PART = ROOT / "agents/parts/every-role.md"
 # What a spawn exports of the operating model it handed: the file, and the
 # repository it handed it in (herdr-transport.spec.html#roles-operating-model).
 HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
+
+
+def scratch_of(env, name, key=None):
+    # The scratch folder of agent name spawned from env, in Herdr session key,
+    # else env's: 12 hex characters of sha256 of <key>/<name>, in ~/.ol
+    # (disk.spec.html#scratch-folder).
+    key = key or env.get("HERDR_SESSION", "default")
+    return Path(env["HOME"], ".ol", hashlib.sha256(f"{key}/{name}".encode()).hexdigest()[:12])
+
+
+def scratch_line(folder):
+    # The line naming the scratch folder by its literal path, which every
+    # start, resume, and reload hands right after the every-role part.
+    return f"Your scratch folder, `$TMPDIR`, is `{folder}`."
+
+
+def part_handed(env, name):
+    # What a spawn from env hands agent name ahead of any operating model.
+    return PART.read_text() + "\n" + scratch_line(scratch_of(env, name)) + "\n"
 
 # A stand-in for the `herdr` binary. Behaviour is driven entirely by environment
 # variables so each test can pose one exact failure without a live server.
@@ -144,6 +174,53 @@ booted() {
   if ((n > 1)); then echo "$((n - 1)) $rec" >"$FAKE_CLAUDES.booting"; return; fi
   jq -c '.status = "idle"' "$rec" >"$rec.new" && mv "$rec.new" "$rec" && rm "$FAKE_CLAUDES.booting"
 }
+# A Claude agent taking in message $1.
+# FAKE_REPLIES: one line per message, the Claude agent's reply that its
+# transcript FAKE_TRANSCRIPT records after the record carrying the message,
+# as Claude does: rate_limit, ok, or none. Two words pose a target already
+# working: the message is enqueued, the running turn's reply (the first)
+# lands at once, and the message is taken in later, its reply the second:
+# mid-turn after an ok, at the turn's end after a rate_limit; a second
+# exit: the turn ends, or Claude exits, before taking it in.
+# FAKE_TRANSCRIPT.later holds what lands later, one line per wait (sleep),
+# a blank line the running turn's time.
+# A slash command's user record is Claude's: its name and args in tags.
+take_in() {
+  [[ -n "${FAKE_REPLIES:-}" ]] || return 0
+  local first second text="$1" said="$1" cmd args submitted
+  read -r first second <"$FAKE_REPLIES" || true; sed -i 1d "$FAKE_REPLIES"
+  mkdir -p "$(dirname "$FAKE_TRANSCRIPT")"
+  at() { date -u +%FT%T.%3NZ; }
+  record() { jq -nc --arg m "$text" --arg s "$said" --arg at "$(at)" "{isSidechain: false, timestamp: \$at} + $1"; }
+  reply() { case "$1" in
+      rate_limit) record '{type: "assistant", isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429, message: {content: [{type: "text", text: "API Error: Request rejected (429) · All credentials are cooling down"}]}}' ;;
+      ok) record '{type: "assistant", message: {content: [{type: "text", text: "on it"}]}}' ;;
+    esac; }
+  if [[ "$text" == /* ]]; then
+    cmd="${text%% *}" args="${text#"${text%% *}"}"
+    said="<command-name>$cmd</command-name>
+        <command-message>${cmd#/}</command-message>
+        <command-args>${args# }</command-args>"
+  fi
+  if [[ -z "$second" ]]; then
+    { record '{type: "user", message: {role: "user", content: $s}}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
+  else
+    submitted="$(at)"
+    { record '{type: "queue-operation", operation: "enqueue", content: $m}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
+    { printf '\n%.0s' {1..12}
+      if [[ "$second" == exit ]]; then
+        :
+      elif [[ "$first" == ok ]]; then
+        record '{type: "queue-operation", operation: "remove", reason: "absorbed_mid_turn", content: $m}'
+        record '{type: "user", message: {role: "user", content: [{type: "tool_result", content: "done"}]}}'
+        record "{type: \"attachment\", attachment: {type: \"queued_command\", prompt: \$m}, timestamp: \"$submitted\"}"
+      else
+        record '{type: "queue-operation", operation: "dequeue"}'
+        record '{type: "user", message: {role: "user", content: $s}}'
+      fi
+      reply "$second"; } >>"$FAKE_TRANSCRIPT.later"
+  fi
+}
 
 case "$sub" in
   "workspace create")
@@ -169,6 +246,9 @@ case "$sub" in
     [[ "$1" == tab ]] && f=tab_id || f=workspace_id
     jq -r --arg f "$f" --arg id "$3" '.result.agents[]? | select(.[$f] == $id) | (.name // empty), .pane_id' \
       <<<"${FAKE_AGENT_LIST:-{\}}" >>"$FAKE_GONE"
+    # Nor has it any pane it closed.
+    jq -r --arg f "$f" --arg id "$3" '.result.panes[]? | select(.[$f] == $id) | .pane_id' \
+      <<<"${FAKE_PANE_LIST:-{\}}" | while read -r p; do sed -i "/^$p\$/d" "$FAKE_PANES" 2>/dev/null || :; done
     "$FAKE_SLEEP" 0.5
     echo "CLOSED" >>"$FAKE_CLOSED"; echo '{"result":{}}' ;;
   "agent start")
@@ -247,9 +327,14 @@ case "$sub" in
     esac
     echo '{"result":{}}' ;;
   "agent send-keys")
-    # A blocked agent refuses agent-level input; the dialog must be answered at
-    # the pane. Failing here keeps the wrappers honest about which one they use.
-    echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:send-keys"}' >&2; exit 1 ;;
+    # An agent on a dialog refuses agent-level input; the dialog must be answered
+    # at the pane. Failing here keeps the wrappers honest about which one they use.
+    if [[ "$(dialog_state)" != none ]] || blocked "$3"; then
+      echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:send-keys"}' >&2; exit 1
+    fi
+    # Enter submits what sits typed in its input.
+    if [[ "$4" == enter && -s "${FAKE_PROMPT:-}" ]]; then take_in "$(cat "$FAKE_PROMPT")"; : >"$FAKE_PROMPT"; fi
+    echo '{"result":{}}' ;;
   "agent get")
     # FAKE_NEVER_READY poses an agent that starts but never reports a session,
     # which is the window in which a prompt is silently lost.
@@ -286,57 +371,20 @@ case "$sub" in
       echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
     # Typed into a Claude still booting, the message stays in its prompt unsubmitted.
+    # FAKE_PROMPT_STALLED poses Herdr seeing no turn start, the message:
+    # taken, taken in all the same; typed, kept typed in the agent's input
+    # (FAKE_PROMPT) until an Enter submits it; else never submitted.
     if [[ -n "${FAKE_PROMPT_STALLED:-}" || -e "$FAKE_CLAUDES.booting" ]]; then
+      case "${FAKE_PROMPT_STALLED:-}" in
+        taken) take_in "$4" ;;
+        typed) printf '%s' "$4" >>"$FAKE_PROMPT" ;;
+      esac
       echo '{"error":{"code":"agent_prompt_stalled","message":"no reaction"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
     if [[ -n "${FAKE_PROMPT_NOT_FOUND:-}" ]]; then
       echo '{"error":{"code":"agent_not_found","message":"not found"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
-    # FAKE_REPLIES: one line per prompt, the Claude agent's reply that its
-    # transcript FAKE_TRANSCRIPT records after the record carrying the message,
-    # as Claude does: rate_limit, ok, or none. Two words pose a target already
-    # working: the message is enqueued, the running turn's reply (the first)
-    # lands at once, and the message is taken in later, its reply the second:
-    # mid-turn after an ok, at the turn's end after a rate_limit; a second
-    # exit: the turn ends, or Claude exits, before taking it in.
-    # FAKE_TRANSCRIPT.later holds what lands later, one line per wait (sleep),
-    # a blank line the running turn's time.
-    # A slash command's user record is Claude's: its name and args in tags.
-    if [[ -n "${FAKE_REPLIES:-}" ]]; then
-      read -r first second <"$FAKE_REPLIES" || true; sed -i 1d "$FAKE_REPLIES"
-      mkdir -p "$(dirname "$FAKE_TRANSCRIPT")"
-      at() { date -u +%FT%T.%3NZ; }
-      record() { jq -nc --arg m "$text" --arg s "$said" --arg at "$(at)" "{isSidechain: false, timestamp: \$at} + $1"; }
-      reply() { case "$1" in
-          rate_limit) record '{type: "assistant", isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429, message: {content: [{type: "text", text: "API Error: Request rejected (429) · All credentials are cooling down"}]}}' ;;
-          ok) record '{type: "assistant", message: {content: [{type: "text", text: "on it"}]}}' ;;
-        esac; }
-      text="$4" said="$4"
-      if [[ "$text" == /* ]]; then
-        cmd="${text%% *}" args="${text#"${text%% *}"}"
-        said="<command-name>$cmd</command-name>
-            <command-message>${cmd#/}</command-message>
-            <command-args>${args# }</command-args>"
-      fi
-      if [[ -z "$second" ]]; then
-        { record '{type: "user", message: {role: "user", content: $s}}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
-      else
-        submitted="$(at)"
-        { record '{type: "queue-operation", operation: "enqueue", content: $m}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
-        { printf '\n%.0s' {1..12}
-          if [[ "$second" == exit ]]; then
-            :
-          elif [[ "$first" == ok ]]; then
-            record '{type: "queue-operation", operation: "remove", reason: "absorbed_mid_turn", content: $m}'
-            record '{type: "user", message: {role: "user", content: [{type: "tool_result", content: "done"}]}}'
-            record "{type: \"attachment\", attachment: {type: \"queued_command\", prompt: \$m}, timestamp: \"$submitted\"}"
-          else
-            record '{type: "queue-operation", operation: "dequeue"}'
-            record '{type: "user", message: {role: "user", content: $s}}'
-          fi
-          reply "$second"; } >>"$FAKE_TRANSCRIPT.later"
-      fi
-    fi
+    take_in "$4"
     echo "delivered $3 $4" >>"$FAKE_LOG"
     echo '{"result":{"agent":{"agent_status":"working"}}}' ;;
   "agent wait")
@@ -433,6 +481,31 @@ echo "octo-lite-lock $*" >>"$FAKE_LOG"
 shift 2
 exec "$@"
 """
+# A stand-in for an agent's Claude running one background Bash task, $0, as
+# Claude runs one: in a shell leading a session of its own, its output to file
+# $1. Once the task's end reaches it, it logs `noticed` to $2, as Claude reads
+# that end as news; ended, it ends every process under it, as Claude does, a
+# test in a session of its own too.
+ENDING_CLAUDE = r"""
+tree() { local c; for c in $(cat /proc/$1/task/*/children 2>/dev/null); do echo $c; tree $c; done; }
+trap 'kill -KILL $(tree $$) 2>/dev/null; exit 0' TERM
+until [ -e "$HOME/.claude/sessions/$$.json" ]; do sleep 0.05; done
+setsid -w bash -c "$0; :" >"$1" 2>&1 </dev/null &
+wait $!
+echo noticed >>"$2"
+sleep 600 & wait
+"""
+
+
+def by_recipe(name, command, heavy=False):
+    """Command run as the test name by the every-role part's recipe, as its
+    code (octo-lite.spec.html#roles-test-run), heavy under the box lock asking
+    nothing, its limit 600s."""
+    mkdir, run, lock = spans("#roles-test-run", "mkdir ", "setsid ", "exec octo-lite-lock ")
+    if heavy:
+        run = run.replace(lock.replace("octo-lite-lock [asks] ", ""), lock)
+    return f"{mkdir} && " + (run.replace("<name>", name).replace("<limit>", "600").replace("[asks] ", "")
+                             .replace("<command>", command))
 
 
 def end_claudes(claudes):
@@ -644,6 +717,10 @@ class HerdrWrapperTest(unittest.TestCase):
         # What Claude read from that file at its start.
         return Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text()
 
+    def part(self, name="a1"):
+        # What a spawn hands agent name ahead of any operating model.
+        return part_handed(self.env, name)
+
     def test_codex_contract_is_developer_instructions_not_a_prompt(self):
         # Regression: a contract sent as the first prompt was worked as a task.
         self.dialog.write_text("none\n")
@@ -659,7 +736,7 @@ class HerdrWrapperTest(unittest.TestCase):
         value = [a for a in argv if a.startswith("developer_instructions=")]
         self.assertEqual(len(value), 1, argv)
         self.assertEqual(argv[argv.index(value[0]) - 1], "-c")
-        self.assertEqual(tomllib.loads(value[0])["developer_instructions"], PART.read_text() + "\n" + contract)
+        self.assertEqual(tomllib.loads(value[0])["developer_instructions"], self.part() + "\n" + contract)
 
     def test_codex_takes_the_operating_model_ahead_of_its_contract(self):
         self.dialog.write_text("none\n")
@@ -673,7 +750,7 @@ class HerdrWrapperTest(unittest.TestCase):
         value = [a for a in self.start_argv() if a.startswith("developer_instructions=")]
         self.assertEqual(len(value), 1, value)
         self.assertEqual(tomllib.loads(value[0])["developer_instructions"],
-                         PART.read_text() + "\n# Model\n\n# Role\n")
+                         self.part() + "\n# Model\n\n# Role\n")
 
     def test_every_runtime_starts_with_the_every_role_part_given_no_model(self):
         # herdr-transport.spec.html#roles-every-role, octo-lite
@@ -687,12 +764,42 @@ class HerdrWrapperTest(unittest.TestCase):
             argv = self.start_argv()
             if runtime == "claude":
                 self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-                self.assertEqual(self.claude_prompt(), PART.read_text())
+                self.assertEqual(self.claude_prompt(), self.part())
             elif runtime == "codex":
                 value = [a for a in argv if a.startswith("developer_instructions=")]
-                self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value], [PART.read_text() + "\n"])
+                self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value], [self.part() + "\n"])
             else:
-                self.assertEqual(argv[argv.index("--") + 1:], ["--append-system-prompt", str(PART)])
+                self.assertEqual(argv[argv.index("--") + 1:], ["--append-system-prompt", str(PART),
+                                                                "--append-system-prompt", scratch_line(self.folder("a1"))])
+
+    def test_every_runtime_is_handed_its_scratch_folders_literal_path_for_its_file_tool(self):
+        # spec/domains/disk.spec.html#acceptance-disk-scratch-file-tool,
+        # scratch-folder, boundary-disk-agent: each start hands the agent the
+        # literal path of the folder its tab gets as TMPDIR, on a line right
+        # after the every-role part, ahead of the model and contract; a script
+        # its file tool writes there, before it runs any command, is in its
+        # own scratch folder, none under /tmp. pi takes the line as text.
+        self.dialog.write_text("none\n")
+        agents = Path(self.env["HOME"]) / ".claude/agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / "r.md").write_text("# Role\n")
+        model = self.model_in(self.cwd, "# Model\n")
+        for runtime in ("claude", "codex", "pi"):
+            with self.subTest(runtime=runtime):
+                r = self.spawn_as(runtime, extra=["--operating-model", str(model)])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                argv = self.start_argv()
+                if runtime == "claude":
+                    self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
+                elif runtime == "codex":
+                    value = [a for a in argv if a.startswith("developer_instructions=")]
+                    self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value],
+                                     [self.part() + "\n# Model\n\n# Role\n"])
+                else:
+                    self.assertEqual(argv[argv.index("--") + 1:],
+                                     ["--append-system-prompt", str(PART),
+                                      "--append-system-prompt", scratch_line(self.folder("a1")),
+                                      "--append-system-prompt", str(model), "--append-system-prompt", str(agents / "r.md")])
 
     def test_claude_appends_the_operating_model_to_its_system_prompt(self):
         self.dialog.write_text("none\n")
@@ -701,7 +808,7 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.spawn(extra=["--operating-model", str(model)])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
 
     def test_claude_starts_whatever_the_every_role_parts_size(self):
         # roles-every-role: a new pane's terminal cuts the launch line Herdr
@@ -725,7 +832,7 @@ class HerdrWrapperTest(unittest.TestCase):
         argv = self.start_argv()
         self.assertLess(len(" ".join(["claude", *argv[argv.index("--") + 1:]]).encode()), 4096)
         self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-        self.assertEqual(self.claude_prompt(), part + "\n# Model\n")
+        self.assertEqual(self.claude_prompt(), part + "\n" + scratch_line(self.folder("a1")) + "\n\n# Model\n")
 
     def test_the_operating_model_is_inherited_by_every_child(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model: a
@@ -746,7 +853,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.log.unlink()
                 r = self.spawn(**inherited)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
 
     def box_with_onboarding(self):
         # set_operating_model, the one writer of each repository's model
@@ -787,7 +894,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.log.unlink()
             r = self.spawn(cwd=owner)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+            self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
             self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), "owner/repo"])
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
@@ -810,7 +917,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(str(model), r.stderr)
             if runtime == "claude":
-                self.assertEqual(self.claude_prompt(), PART.read_text())
+                self.assertEqual(self.claude_prompt(), self.part())
             self.assertNotIn("# Model", "".join(self.start_argv()))
             self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)], cwd=lane).returncode, 66,
@@ -827,12 +934,12 @@ class HerdrWrapperTest(unittest.TestCase):
         for model in (old, new, inherited):
             model.write_text(f"# {model.stem}\n")
         self.assertEqual(self.spawn(cwd=lane).returncode, 0)
-        self.assertEqual(self.claude_prompt(), PART.read_text(), "a repository never given one")
+        self.assertEqual(self.claude_prompt(), self.part(), "a repository never given one")
         for given, env, model in ((old, None, old), (new, None, new), (None, None, new), (None, inherited, new)):
             r = self.spawn(["--operating-model", str(given)] if given else [], cwd=lane,
                            **({"OCTO_LITE_OPERATING_MODEL": str(inherited)} if env else {}))
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(self.claude_prompt(), PART.read_text() + "\n" + model.read_text())
+            self.assertEqual(self.claude_prompt(), self.part() + "\n" + model.read_text())
         self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"], {"owner/repo": str(new.resolve())})
 
     def test_a_lane_started_in_another_repository_keeps_the_first_ones_model(self):
@@ -846,7 +953,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
         r = self.spawn(cwd=first)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# First\n")
 
     def test_a_worker_starts_with_its_lanes_model_whatever_lane_its_repository_started_since(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-lane:
@@ -868,7 +975,7 @@ class HerdrWrapperTest(unittest.TestCase):
                                  {"o/first": str(kept or since)})
                 r = self.spawn(cwd=first, **owner)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# First\n")
 
     def test_a_lane_started_with_another_repositorys_file_keeps_none(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-other-file:
@@ -932,7 +1039,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 r = self.spawn(cwd=other)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Other\n")
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Other\n")
                 self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"],
                                  {"o/other": str(own), "o/one": str(model)})
 
@@ -951,7 +1058,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.gone_file.write_text("w9:p2\nann45\n")
         r = self.say("w9:p2", "what are you waiting on?", OCTO_LITE_OPERATING_MODEL=str(operator_model))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Own\n")
+        self.assertEqual(self.claude_prompt(), self.part("ann45") + "\n# Own\n")
 
     def test_a_lane_start_names_the_model_it_handed_its_owner(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-shown:
@@ -975,7 +1082,7 @@ class HerdrWrapperTest(unittest.TestCase):
         model.write_text("# Model\n")
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 0)
         self.assertEqual(self.spawn().returncode, 0)
-        self.assertEqual(self.claude_prompt(), PART.read_text())
+        self.assertEqual(self.claude_prompt(), self.part())
         self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite").exists())
 
     def test_pi_appends_the_operating_model_then_its_contract(self):
@@ -993,6 +1100,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--kind") + 1], "pi")
         self.assertEqual(argv[argv.index("--") + 1:],
                          ["--append-system-prompt", str(PART),
+                          "--append-system-prompt", scratch_line(self.folder("a1")),
                           "--append-system-prompt", str(model.resolve()),
                           "--append-system-prompt", str(agents / "r.md")])
 
@@ -1032,13 +1140,14 @@ class HerdrWrapperTest(unittest.TestCase):
                          ["--name", "implementer-ann-1", "--agent", "implementer", "--resume", "s-1", "--system-prompt-snapshot", "off"])
 
     def exported_in(self, pane, var=HANDED[0]):
-        # The value of var, of what the spawn exports of the operating model it
-        # handed, pane's shell holds once it has run, as typed, each command
-        # the spawn ran there before the agent's start; none, "".
+        # The value of var, of what the spawn exports of what it handed, its
+        # scratch folder and operating model, pane's shell holds once it has
+        # run, as typed, each command the spawn ran there before the agent's
+        # start; none, "".
         calls = self.calls().splitlines()
         start = next(i for i, c in enumerate(calls) if c.startswith("agent start "))
         ran = [m[1] for c in calls[:start] if (m := re.fullmatch(rf"pane run {re.escape(pane)} (.*)", c))]
-        env = {k: v for k, v in os.environ.items() if k not in HANDED}
+        env = {k: v for k, v in os.environ.items() if k not in (*HANDED, "TMPDIR")}
         return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + f'printf %s "${{{var}-}}"'],
                               capture_output=True, text=True, env=env, check=True).stdout
 
@@ -1047,7 +1156,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # agent started in an existing pane carries the model it was handed in
         # its env, with the repository it was handed in, as one in a new tab
         # does, so the box's model check sees it and the agent's spawns
-        # inherit it; handed none, the spawn runs nothing in the pane.
+        # inherit it; handed none, none.
         self.dialog.write_text("none\n")
         lane = self.clone("a lane", "git@github.com:o/lane.git")
         model = self.model_in(lane, "# Model\n")
@@ -1060,8 +1169,6 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual([self.exported_in("w3:p7", var) for var in HANDED],
                                  [str(model), "o/lane"] if given else ["", ""])
-                if not given:
-                    self.assertNotIn("pane run", self.calls())
 
     def test_a_resume_naming_no_role_starts_claude_with_no_agent(self):
         # transport-resume, acceptance-park-no-role: a parked line naming no
@@ -1095,7 +1202,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.dialog.write_text("none\n")
         r = self.spawn()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text())
+        self.assertEqual(self.claude_prompt(), self.part())
         self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
 
     def test_the_callers_home_is_forwarded_to_the_tab(self):
@@ -1567,6 +1674,202 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout)["session"], sid, kind)
 
+    # --- a park's kept tests ----------------------------------------------
+
+    def box(self):
+        # This checkout's box lock on the PATH, on a box of 4 CPUs, 62 GB of
+        # its 64 GB free, as tests/test_box_lock.py fakes one.
+        d = Path(self.tmp.name)
+        (d / "box.py").write_text(BOX)
+        (d / "meminfo").write_text(f"MemTotal: {64 * 10**9 // 1024} kB\nMemFree: 1024 kB\n"
+                                   f"MemAvailable: {62 * 10**9 // 1024} kB\n")
+        lock = d / "bin/octo-lite-lock"
+        lock.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, "-B", str(d / "box.py"), str(LOCK), "4", str(d / "meminfo")])} "$@"\n')
+        lock.chmod(0o755)
+        self.env.pop("BOX_HEAVY_CORES", None)  # no outer job here
+
+    def file(self, name):
+        # File name in the test's folder.
+        return Path(self.tmp.name) / name
+
+    def text(self, name):
+        # The text of file name in the test's folder, empty while there is none.
+        return self.file(name).read_text() if self.file(name).exists() else ""
+
+    def until_end(self, name):
+        # A command that marks name.ran, runs until the test makes name.end,
+        # then marks name.finished.
+        ran, end, finished = (self.file(f"{name}.{mark}") for mark in ("ran", "end", "finished"))
+        return f"touch {ran}; until [ -e {end} ]; do sleep 0.05; done; touch {finished}"
+
+    def job(self, name):
+        # A heavy job of the box's 4 CPUs, run apart from any agent, its output
+        # in name.out, until the test ends it (until_end), else stopped as
+        # the test ends.
+        with open(self.file(f"{name}.out"), "w") as out:
+            p = subprocess.Popen(["octo-lite-lock", "sh", "-c", self.until_end(name)], cwd=self.tmp.name,
+                                 env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 start_new_session=True)
+        self.addCleanup(lambda: (p.terminate(), p.wait(30)))
+
+    def hold(self):
+        # The box held whole by a job of all its CPUs.
+        self.job("hold")
+        self.assertTrue(self.until(self.file("hold.ran").exists), "the job holding the box never ran")
+
+    def behind(self, later):
+        # Once the suite waits first in line, a job lines up behind it.
+        if not later:
+            later.append(self.job("later"))
+        return "place 2 in line" in self.text("later.out")
+
+    def kept_park(self, heavy=False, line=False, behind=lambda: True):
+        # The idle lane owner ann45, in its lane worktree, parked while its
+        # Claude, one that ends as Claude does, runs as a background task a
+        # plain process and its suite, by the every-role recipe, heavy under
+        # the box lock, until the test ends it (until_end). Parked once the
+        # suite runs, or when line, waits first in the lock's line, and
+        # behind() holds.
+        tree = self.cwd = self.lane(self.checkout())
+        record = Path(self.git(tree, "rev-parse", "--absolute-git-dir").strip()) / "pids/suite"
+        out, noticed = self.file("task.out"), self.file("noticed")
+        suite = by_recipe("suite", f'sh -c "{self.until_end("suite")}"', heavy)
+        waits = lambda: "place 1 in line" in self.text("task.out") if line else self.file("suite.ran").exists()
+        self.addCleanup(self.file("suite.end").touch)
+        before = self.tree(tree)
+        p, r, pane, tab, space = self.park(
+            name="ann45", agent="orchestrator",
+            cmd=("bash", "-c", ENDING_CLAUDE, f"sleep 600 & {suite}", str(out), str(noticed)),
+            ready=lambda: record.exists() and waits() and behind())
+        test = int(record.read_text())
+        self.addCleanup(lambda: alive(test) and os.killpg(test, signal.SIGKILL))
+        return types.SimpleNamespace(test=test, tree=tree, before=before, out=out, noticed=noticed,
+                                     p=p, r=r, pane=pane, tab=tab, space=space)
+
+    def told(self, k):
+        # The messages delivered to the parked owner's pane.
+        return re.findall(rf"^delivered {re.escape(k.pane)} (.*)$", self.calls(), re.M)
+
+    def parked_owner(self, k):
+        # The owner's parked line appended to its lane's log, as the operator
+        # does, its pane still Herdr's with no agent in it.
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        lanes = self.session_dir() / "lanes"
+        lanes.mkdir(parents=True, exist_ok=True)
+        (lanes / "ann45.handoffs.jsonl").write_text(k.r.stdout)
+        self.dialog.write_text("none\n")
+        self.panes.write_text(f"{k.pane}\n")
+        self.gone_file.write_text(f"{k.pane}\nann45\n")
+
+    def test_parking_keeps_the_tests_the_agent_ran_by_their_record_and_ends_the_rest(self):
+        # acceptance-park-owner-free, transport-park, park-own: the owner's
+        # Claude, which ends every process under it as it ends, its task's
+        # shell, and a plain process it ran end; its suite runs on, every
+        # process of it, its Claude never seeing its task end; nothing else of
+        # its tab runs but the pane's shell and what tells the suite's end; and
+        # the lane worktree the suite runs in keeps its packages.
+        k = self.kept_park()
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        self.assertEqual(json.loads(k.r.stdout)["session"], "s-1")
+        self.assertTrue(self.ended(k.p.claude), "the parked agent's Claude survived")
+
+        def rest():
+            left = []
+            for pid in self.tagged_pids(k.tab):
+                try:
+                    env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                    sid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[3])
+                except OSError:
+                    continue
+                if sid != k.test and b"HERDR_CLOSE_KEPT=1" not in env:
+                    left.append(pid)
+            return sorted(left)
+        self.assertTrue(self.until(lambda: rest() == [k.p.pid]), f"left running: {rest()}, shell {k.p.pid}")
+        self.assertTrue(alive(k.test) and len(session(k.test)) >= 2, "the park ended the suite")
+        self.assertFalse(k.noticed.exists(), "the parked Claude saw its task end")
+        self.assertEqual(self.tree(k.tree), k.before)
+
+    def test_park_keeps_its_suite_in_the_box_lock_line_at_its_place(self):
+        # acceptance-park-test-line: the box held whole, the owner's suite
+        # first in line, a job behind it; once parked and the box frees, the
+        # suite runs in its turn, the job behind it waiting on.
+        self.box()
+        self.hold()
+        later = []
+        k = self.kept_park(heavy=True, line=True, behind=lambda: self.behind(later))
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        self.assertTrue(self.ended(k.p.claude), "the parked agent's Claude survived")
+        self.assertTrue(alive(k.test), "the park ended the suite waiting in line")
+        self.file("hold.end").touch()
+        self.assertTrue(self.until(lambda: self.file("suite.ran").exists()), "the suite never ran")
+        self.assertFalse(self.file("later.ran").exists(), "the job behind the suite ran first")
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: self.file("later.ran").exists()), "the job behind never ran")
+
+    def test_park_keeps_its_suite_running_under_the_box_lock_to_its_end(self):
+        # acceptance-park-test-runs
+        self.box()
+        k = self.kept_park(heavy=True)
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        self.assertTrue(self.ended(k.p.claude), "the parked agent's Claude survived")
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: self.file("suite.finished").exists()), "the suite never ended")
+
+    def test_a_kept_suites_end_resumes_its_parked_owner_in_its_pane_naming_it(self):
+        # acceptance-park-test-wake, transport-park-test: the suite waits in
+        # line as its owner parks; once it has run and ended, the owner is
+        # resumed in its pane under the lane's name and role, and gets one
+        # message naming the suite's command, its folder, and its output file.
+        self.box()
+        self.hold()
+        k = self.kept_park(heavy=True, line=True)
+        self.parked_owner(k)
+        self.file("hold.end").touch()
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: self.told(k)), f"never told: {self.calls()}")
+        [message] = self.told(k)
+        self.assertIn(f"timeout -k 10s 600 sh -c {self.until_end('suite')}, run in {k.tree}; ", message)
+        self.assertIn(str(k.out), message)
+        argv = self.start_argv()
+        self.assertEqual(argv[2:7], ["ann45", "--kind", "claude", "--pane", k.pane])
+        self.assertEqual(self.claude_args(),
+                         ["--name", "ann45", "--agent", "orchestrator", "--resume", "s-1", "--system-prompt-snapshot", "off"])
+        self.assertNotRegex(self.calls(), r"(tab|workspace) create")
+
+    def test_a_kept_suites_end_goes_to_its_owner_resumed_already_as_its_next_message(self):
+        # acceptance-park-test-resumed: the operator's message resumes the
+        # owner first; the suite's end then reaches it as a message of its
+        # own, and no second agent starts.
+        self.box()
+        self.hold()
+        k = self.kept_park(heavy=True, line=True)
+        self.parked_owner(k)
+        r = self.say(k.pane, "what are you waiting on?")
+        self.assertEqual((r.returncode, r.stdout), (0, f"pane={k.pane}\n"), r.stderr)
+        self.file("hold.end").touch()
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: len(self.told(k)) == 2), f"never told: {self.calls()}")
+        self.assertIn(str(k.out), self.told(k)[1])
+        self.assertEqual(Path(self.env["FAKE_START_COUNT"]).read_text().strip(), "1")
+
+    def test_closing_a_parked_owners_tab_ends_its_kept_suite_and_starts_no_agent(self):
+        # acceptance-park-test-close: the owner parked while its suite waits
+        # in line, a job behind it; its tab's close ends the suite, so the job
+        # behind it moves up, and sends nothing, so no agent starts again.
+        self.box()
+        self.hold()
+        later = []
+        k = self.kept_park(heavy=True, line=True, behind=lambda: self.behind(later))
+        self.parked_owner(k)
+        r = subprocess.run([str(CLOSE), k.tab], capture_output=True, text=True, env={**self.env, "FAKE_PANE_LIST": json.dumps(
+            {"result": {"panes": [{"pane_id": k.pane, "tab_id": k.tab, "workspace_id": k.space}]}})})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.until(lambda: not alive(k.test)), "the suite outlived its tab")
+        self.assertTrue(self.until(lambda: "place 1 in line" in self.text("later.out")), "the line still holds the suite")
+        time.sleep(2.5)  # past a teller's next look
+        self.assertEqual(self.told(k), [])
+        self.assertFalse(Path(self.env["FAKE_START_COUNT"]).exists(), "an agent started again")
+
     # --- reload --------------------------------------------------------
 
     def reloaded(self, events, goal_end=None, **env):
@@ -1931,6 +2234,45 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertRegex(r.stderr, r"^herdr-say: implementer-ann-1: message never taken in\b[^\n]*\n$")
             self.assertEqual(self.sends("implementer-ann-1"), 1)
             self.log.unlink()
+
+    def test_say_counts_a_stalled_prompt_its_transcript_shows_taken_in_delivered(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-taken-in:
+        # Herdr sees no turn start though the worker took the message in, its
+        # reply landed or still to come, so no key is pressed; its reply
+        # decides it as any send's, a rate limit sent again.
+        for i, replies in enumerate((("ok",), ("none",), ("rate_limit", "ok"))):
+            r = self.say_to_claude(*replies, pane=f"w{i}:p1", FAKE_PROMPT_STALLED="taken")
+            self.assertEqual((r.returncode, r.stderr), (0, ""), replies)
+            self.assertEqual(self.sends("implementer-ann-1"), len(replies))
+            self.assertNotIn("send-keys", self.calls())
+            self.log.unlink()
+
+    def test_say_submits_a_stalled_prompt_left_typed_with_one_enter(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-unsent:
+        # the message sits typed in the worker's input; one Enter, typing no
+        # text, submits it, and the worker takes it in once and replies.
+        typed = Path(self.tmp.name) / "input"
+        r = self.say_to_claude("ok", FAKE_PROMPT_STALLED="typed", FAKE_PROMPT=str(typed))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.sends("implementer-ann-1"), 1)
+        self.assertEqual(self.calls().count("send-keys"), 1)
+        self.assertIn("agent send-keys implementer-ann-1 enter\n", self.calls())
+        self.assertEqual(typed.read_text(), "")
+        transcript = Path(f"{self.env['HOME']}/.claude/projects/-p-s-1/s-1.jsonl")
+        records = [json.loads(line) for line in transcript.read_text().splitlines()]
+        self.assertEqual([(x["type"], x.get("message", {}).get("content")) for x in records],
+                         [("user", "review ANN-1"), ("assistant", [{"type": "text", "text": "on it"}])])
+
+    def test_say_fails_a_stalled_prompt_enter_does_not_submit(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-never:
+        # the worker's input never submits what is typed into it, so after one
+        # Enter its transcript still holds no record of the message.
+        r = self.say_to_claude("ok", FAKE_PROMPT_STALLED="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, r"^herdr-say: implementer-ann-1: message never taken in\b[^\n]*\n$")
+        self.assertEqual(self.sends("implementer-ann-1"), 1)
+        self.assertEqual(self.calls().count("send-keys"), 1)
+        self.assertIn("agent send-keys implementer-ann-1 enter\n", self.calls())
 
     def test_say_judges_a_slash_command_by_the_record_claude_makes_of_it(self):
         # Claude records /goal ARGS as its name and args in tags, so a /goal
@@ -2810,9 +3152,21 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.wake(*send, status="working").returncode, 75)
         self.assertNotIn("agent prompt", self.log.read_text())
         self.assertEqual(self.wake(*send, FAKE_PROMPT_BLOCKED="1").returncode, 75)
-        self.assertEqual(self.wake(*send, FAKE_PROMPT_STALLED="1").returncode, 0)
         self.assertNotIn(self.wake(*send, FAKE_PROMPT_NOT_FOUND="1").returncode, (0, 75))
         self.assertNotIn(self.wake(*send, pane="w1:p9").returncode, (0, 75))
+
+    def test_wake_send_counts_a_stalled_hand_off_sent_only_once_taken_in(self):
+        # spec/domains/herdr-transport.spec.html#transport-wake-bound: a stall
+        # is no exception, herdr-wake returns herdr-say's exit. An owner with
+        # no Claude session (Codex, pi) fails, no key pressed; a Claude owner
+        # whose transcript shows the hand-off taken in counts it sent.
+        send = ("send", "w1:p1", "a.spec.html", "m")
+        r = self.wake(*send, FAKE_PROMPT_STALLED="1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertRegex(r.stderr, r'^herdr-wake: [^\n]*"agent_prompt_stalled"[^\n]*\n$')
+        self.assertNotIn("send-keys", self.calls())
+        r = self.wake(*send, FAKE_PROMPT_STALLED="taken", **self.replying("ok"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_wake_reaches_an_owner_in_the_session_it_names(self):
         # spec/domains/herdr-transport.spec.html#acceptance-session-wake-owner:
@@ -3213,10 +3567,10 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def folder(self, name, key=None, root=None):
         # The scratch folder of agent name in Herdr session key, else the
-        # caller's: 12 hex characters of sha256 of <key>/<name>, in ~/.ol, or
-        # under root, as an earlier octo-lite put it in the user's cache folder.
-        key = key or self.env.get("HERDR_SESSION", "default")
-        return (root or self.scratch) / hashlib.sha256(f"{key}/{name}".encode()).hexdigest()[:12]
+        # caller's, or under root, as an earlier octo-lite put it in the
+        # user's cache folder.
+        folder = scratch_of(self.env, name, key)
+        return root / folder.name if root else folder
 
     def test_spawn_gives_each_agent_an_empty_scratch_folder_of_its_own_as_tmpdir(self):
         # acceptance-disk-scratch-own, scratch-folder: in octo-lite's folder at
@@ -3385,6 +3739,32 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIsNone(slow.poll(), "its TERM handler ended before 5s")
         self.assertFalse(folder.exists(), "a process the close ended, still running at 5s, kept the folder")
+
+    def test_close_removes_the_worktree_of_a_process_it_closed_that_exits_after_5s(self):
+        # close-worktree, acceptance-disk-own-only-rule: one inside what it
+        # closed, still running at 5s, that exits as the close removes its
+        # scratch folder, is no live process keeping its worktree, unreaped
+        # too, as here till the close ends. Read-only folders, each made
+        # writable as the removal reaches it, keep the removal running once it
+        # has exited.
+        space = f"w-{uuid.uuid4()}"
+        tree = self.committed(self.lane(self.checkout())).resolve()
+        folder = self.made(self.folder("implementer-ann-1"))
+        for n in range(100):
+            (folder / f"ro{n}").mkdir(mode=0o500)
+        folder.chmod(0o500)
+        slow = subprocess.Popen(
+            [sys.executable, "-c", "import os, signal, sys, time\n"
+             "signal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint(flush=True)\n"
+             "while not os.access(sys.argv[1], os.W_OK): time.sleep(0.01)", str(folder)],
+            stdout=subprocess.PIPE, cwd=tree / "web", start_new_session=True,
+            env={**self.env, "HERDR_TAB_ID": f"{space}:t2", "HERDR_WORKSPACE_ID": space, "TMPDIR": str(folder)})
+        self.addCleanup(lambda: (slow.kill(), slow.wait(), slow.stdout.close()))
+        slow.stdout.readline()  # it ignores TERM
+        line = self.close_in(tree / "web", space=space)
+        self.assertEqual(slow.wait(timeout=5), 0)
+        self.assertFalse(folder.exists())
+        self.assertEqual((line["removed"], line["kept"]), ([str(tree)], []))
 
     def test_closing_a_lane_space_removes_every_scratch_folder_of_its_agents_only(self):
         # acceptance-disk-lane-space, lane-close: another lane's agents keep theirs.
@@ -3623,6 +4003,36 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotIn("tab create", self.calls())
         self.assertEqual(self.tree(folder), made)
 
+    def test_a_resume_hands_the_worker_the_scratch_folder_it_had_before_its_park(self):
+        # acceptance-disk-scratch-file-tool-resume, scratch-folder: the resume
+        # in its pane hands the worker the literal path of the folder it had,
+        # and exports it into the pane's shell, so a file its file tool writes
+        # there before it runs any command lands beside what it made before.
+        folder = self.made(self.folder("implementer-ann-1"))
+        p, r, pane, *_ = self.park()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.dialog.write_text("none\n")
+        r = subprocess.run([str(SPAWN), "--pane", pane, "--name", "implementer-ann-1", "--role", "implementer",
+                            "--resume", "s-1", "--", "claude"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_prompt(), self.part("implementer-ann-1"))
+        self.assertEqual(self.exported_in(pane, "TMPDIR"), str(folder))
+        self.assertEqual(self.tree(folder), {"tmp.x1": None, "tmp.x1/run.log": "made"})
+
+    def test_a_reload_in_a_pane_holding_no_scratch_folder_gives_the_agent_its_own(self):
+        # acceptance-disk-scratch-file-tool-pane, scratch-folder: the fleet
+        # operator runs in a pane a person started by hand, its TMPDIR no
+        # scratch folder; its reload makes it one of its own, the user's
+        # alone, exports it into the pane's shell, and hands its literal path,
+        # so a file the fresh agent's file tool writes before it runs any
+        # command lands there.
+        _, pane, _, _ = self.reloaded({}, TMPDIR=self.tmp.name)
+        folder = self.folder("ops-10")
+        self.assertEqual(self.claude_prompt(), self.part("ops-10"))
+        self.assertEqual(self.exported_in(pane, "TMPDIR"), str(folder))
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertEqual(self.tree(folder), {})
+
     def test_park_returns_once_herdr_lists_no_agent_in_the_pane_so_a_resume_there_starts(self):
         # transport-park, transport-resume: Herdr then lists no agent in the
         # pane. Herdr holds the ended agent a read more, refusing its name to
@@ -3721,12 +4131,13 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertIsNone(other.poll())
 
-    def close_in(self, tree, caller=None, listed=True):
-        # The owner, working in folder caller, closes the worker of a new tab,
-        # whose pane works in folder tree, as Herdr gives it, beside the
-        # owner's own pane; Herdr lists no agent in it once parked, unlisted.
-        # The closed line, with the worker's process, which works in tree.
-        space = f"w-{uuid.uuid4()}"
+    def close_in(self, tree, caller=None, listed=True, space=None):
+        # The owner, working in folder caller, closes the worker of tab t2 of
+        # space, else of a new one, whose pane works in folder tree, as Herdr
+        # gives it, beside the owner's own pane; Herdr lists no agent in it once
+        # parked, unlisted. The closed line, with the worker's process, which
+        # works in tree.
+        space = space or f"w-{uuid.uuid4()}"
         tab = f"{space}:t2"
         worker = self.tagged(tab, space, cwd=tree)
         panes = [(f"{space}:t1", caller or self.tmp.name), (tab, tree)]

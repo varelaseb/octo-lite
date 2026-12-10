@@ -25,7 +25,18 @@
 # --park PANE (spec/domains/herdr-transport.spec.html#transport-park) reads the
 # pane's Claude session (herdr-claude-session), ends that Claude and every
 # process under the pane's shell, which the agent ran in its terminal, its
-# waits among them, and prints only one parked hand-off line. It closes
+# waits among them, but its tests, and prints only one parked hand-off line.
+# Its tests are those it ran by their own record (octo-lite.spec.html
+# #roles-test-run): each a process whose pid its record holds, a box lock
+# job waiting in line among them, kept with all under it.
+# An ending Claude ends every process under it, such a test too, and reads a
+# task's end as news: so Claude is stopped first, what it runs ends, which
+# moves each kept test out from under it, and only then is Claude ended. Each
+# kept test's end is then told the agent, apart: once it ends, herdr-say sends
+# the pane a message naming its command, its folder, and the file its output
+# went to, which resumes the agent while parked (#transport-park-test). That
+# telling runs under the test's environment, so closing the agent's tab ends
+# it with the test, and it sends nothing once the pane is gone. It closes
 # nothing: the pane stays at its shell prompt under its id, in its tab, with
 # the agent's scratch folder, and what the agent started apart from its
 # terminal, as the every-role part starts a server (setsid, so no
@@ -39,7 +50,7 @@
 #
 # Once the processes it ended have exited, or at 5s, a close removes the
 # scratch folder of each agent in what it closed, a parked one's included: the
-# TMPDIR its tab gave every process there, its pane's shell among them, read
+# TMPDIR of each process it tags, its pane's shell among them, read
 # before the close, only one in octo-lite's scratch folder or in the user's
 # cache folder, where an earlier octo-lite put it, and only while no live
 # process outside what it closed still has it, or a folder under it, as its
@@ -80,12 +91,13 @@ roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
 scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:xdigit:]]) ]] || return 0; done; return 1; }
 
 # True when a live process that command $2 does not pick by its pid has folder
-# $1, or a folder under it, as its working folder or TMPDIR.
+# $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
+# process table anew, so a process since exited, reaped or not, counts no more.
 used() {
   local dir pid
   while IFS=$'\t' read -r dir pid; do
     [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
-  done < <(find /proc/[0-9]* -maxdepth 1 -name cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
+  done < <(find /proc/[0-9]*/cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
            grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
              sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')
   return 1
@@ -107,27 +119,43 @@ if [[ -n "${HERDR_CLOSE_AGEING:-}" ]]; then
 fi
 age() { ! scratched "${TMPDIR:-}" || HERDR_CLOSE_AGEING=1 setsid -f "$here/herdr-close" </dev/null >/dev/null 2>&1; }
 
-# True when process $1 is a herdr-await of the caller's pane on one of $agents,
-# names and pane ids one per line: it leads its process group and carries
-# HERDR_AWAIT_ON=<that name or pane id>.
-awaits() {
-  local vars v
-  mapfile -d '' vars 2>/dev/null <"/proc/$1/environ" || return
-  for v in "${vars[@]}"; do
-    [[ "$v" == HERDR_AWAIT_ON=* ]] && grep -qxF -e "${v#*=}" <<<"$agents" &&
-      ours "/proc/$1/environ" "HERDR_PANE_ID=${HERDR_PANE_ID:-}" && return
-  done
-  return 1
+# A kept test's end told, run apart: once process $1 has ended, message $3 goes
+# to pane $2, unless its tab has closed, which ended the agent too
+# (herdr-transport.spec.html#transport-park-test).
+if [[ -n "${HERDR_CLOSE_KEPT:-}" ]]; then
+  while [[ "$(ps -o stat= -p "$1")" == [^Z]* ]]; do sleep 1; done
+  ! herdr pane get "$2" >/dev/null 2>&1 || "$here/herdr-say" "$2" "$3" >/dev/null 2>&1
+  exit
+fi
+# Starts telling the agent in $pane of test $1's end, apart, as a process of
+# that agent's own, under the test's environment, so closing the agent's tab
+# ends it too: the message names the test's command, its folder, and the file
+# its output goes to.
+tell() {
+  local env argv
+  mapfile -d '' -t env 2>/dev/null <"/proc/$1/environ" && mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline" || return 0
+  (cd / && env -i "${env[@]}" HERDR_CLOSE_KEPT=1 setsid -f "$here/herdr-close" "$1" "$pane" \
+    "Your test kept running through your park has ended: ${argv[*]}, run in $(readlink "/proc/$1/cwd"); read how it went in $(readlink "/proc/$1/fd/1")." \
+    </dev/null >/dev/null 2>&1)
 }
 
-# End each process $1 picks; given -, all of its process group.
+# The lines a herdr-await on one of $agents, names and pane ids one per line,
+# carries: HERDR_AWAIT_ON=<that name or pane id>. It leads its process group.
+awaited() { sed 's/^/HERDR_AWAIT_ON=/' <<<"$agents"; }
+# True when process $1 is of the caller's pane.
+callers() { ours "/proc/$1/environ" "HERDR_PANE_ID=${HERDR_PANE_ID:-}"; }
+
+# End each process whose environ holds one of lines $1 whole and that check $2
+# picks; given $3 -, all of its process group. One read of the process table
+# finds those, so the check, which forks, runs only on them: run over every
+# process, it takes seconds on a loaded box.
 ended=()
 sweep() {
   local env pid
-  for env in /proc/[0-9]*/environ; do
+  while IFS= read -r env; do
     pid="${env#/proc/}"; pid="${pid%/environ}"
-    "$1" "$pid" && kill -TERM -- "${2:-}$pid" 2>/dev/null && ended+=("$pid")
-  done
+    "$2" "$pid" && kill -TERM -- "${3:-}$pid" 2>/dev/null && ended+=("$pid")
+  done < <(grep -lzxF -e "$1" /proc/[0-9]*/environ 2>/dev/null)
 }
 # Until what it ended has exited, since a dying browser still writes to its
 # scratch, or 5s; a zombie has exited.
@@ -152,6 +180,16 @@ lane() {
   printf '%s\n' "$top"
 }
 
+# True when process $1 is a test its agent ran by its own record: its pid is
+# the one a record holds in its checkout's Git folder, or in its scratch folder
+# when it has no checkout (octo-lite.spec.html#roles-test-run).
+recorded() {
+  local git tmp
+  git="$(git -C "/proc/$1/cwd" rev-parse --absolute-git-dir 2>/dev/null)"
+  tmp="$(tr '\0' '\n' 2>/dev/null <"/proc/$1/environ" | sed -n 's/^TMPDIR=//p')"
+  grep -sqxF "$1" -- "$git"/pids/* "$tmp"/pids/*
+}
+
 if [[ "${1:-}" == --park ]]; then
   (($# == 2)) && [[ "$2" == *:* ]] || usage
   pane="$2"
@@ -165,18 +203,40 @@ if [[ "${1:-}" == --park ]]; then
   line="$(jq -c --arg at "$(date -u +%FT%TZ)" --arg pane "$pane" --arg name "$name" \
     '{at: $at, kind: "parked", pane: $pane, name: $name,
       role: (.agent // ($name | capture("^(?<r>.+?)[0-9]*-[a-z0-9]+-[0-9]+$").r) // null), cwd, session: .sessionId}' <<<"$session")"
-  # The processes under process $1: the agent's Claude, what it runs, theirs.
-  under() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do echo "$c"; under "$c"; done; }
+  # The processes under process $1 but the agent's Claude, what it runs and
+  # theirs, into run; each test it ran by its own record into kept, with
+  # nothing under it.
+  run=() kept=()
+  walk() {
+    local c
+    for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do
+      if recorded "$c"; then kept+=("$c"); continue; fi
+      [[ "$c" == "$claude" ]] || run+=("$c")
+      walk "$c"
+    done
+  }
   # The caller's own waits on the agent end first, so none sees it gone.
-  sweep awaits -
-  run=("$(jq -r .pid <<<"$session")" $(under "$shell"))
+  sweep "$(awaited)" callers -
+  claude="$(jq -r .pid <<<"$session")"
+  walk "$shell"
+  # An ending Claude ends every process under it, a test in a session of its
+  # own too, and reads a task's end as news, starting a turn: so Claude stops
+  # first, then what it runs ends, each kept test leaving its tree as what
+  # waits on it ends, and only then Claude. A stopped Claude sees no test end,
+  # so each kept test's end is told from then on.
+  kill -STOP "$claude"
+  for pid in "${kept[@]}"; do tell "$pid"; done
   kill -TERM "${run[@]}" 2>/dev/null
   ended+=("${run[@]}")
   exited
+  kill -TERM "$claude"; kill -CONT "$claude"
+  ended+=("$claude")
+  exited
   freed "$pane"
   # Its own lane worktree's packages, unless a live process but the pane's
-  # shell works in it, as another agent or a server the parked one left
-  # running may. Its resume links main's again or installs its own.
+  # shell works in it, as another agent, a server the parked one left
+  # running, or a test it kept may. Its resume links main's again or installs
+  # its own.
   pane_shell() { [[ "$1" == "$shell" ]]; }
   if top="$(lane "$(jq -r .cwd <<<"$line")")" && ! used "$top" pane_shell; then
     git -C "$top" ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null |
@@ -214,10 +274,10 @@ trees="$(herdr pane list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
   while IFS= read -r dir; do lane "$dir"; done 2>/dev/null | sort -u)"
 
 # Its own awaits end before the close, so none waits again on a closed agent.
-sweep awaits -
+sweep "$(awaited)" callers -
 rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
-sweep tagged
+sweep "$tag=$id" tagged
 exited
 # Each, unless a live process outside what it closed still uses it: one inside
 # it still running at 5s keeps none.
