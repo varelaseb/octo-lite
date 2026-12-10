@@ -1,15 +1,15 @@
-"""octo-lite's box lock admits a box's heavy jobs by the CPUs each asks for,
-in line, merge-path jobs first, short jobs beside them, while each one's
-share of memory is free, tells a waiting job its place, the jobs ahead of it,
-and what it waits on, tells a job the commit it starts on, pins each job to its
-CPUs and tells it their count, holds each job to its memory limit, passes a
-stop on to its job, runs a nested job at once on its outer job's CPUs under
-its limit, caps the jobs
-naming a resource, keeps jobs of an earlier lock and a job that locks
-heavy.lock whole safe, and is also box-heavy. Spec:
+"""octo-lite's box lock admits a box's heavy jobs by the CPUs each asks
+for, in line, merge-path jobs first, short jobs beside them, while each
+one's share of memory is free, tells a waiting job its place, the jobs
+ahead of it, and what it waits on, tells a job the commit it starts on,
+pins each job to its CPUs and tells it their count, runs it at the lowest
+CPU priority, holds each job to its memory limit, passes a stop on to
+its job, runs a nested job at once on its outer job's CPUs under its
+limit, caps the jobs naming a resource, keeps jobs of an earlier lock
+and a job that locks heavy.lock whole safe, and is also box-heavy. Spec:
 spec/domains/box-lock.spec.html, every criterion, one test each. Real flocks
-and memory limits under a temporary XDG_STATE_HOME; the lock's CPU count and
-the box's memory are faked, never the box's, so a limit is small."""
+and memory limits under a temporary XDG_STATE_HOME; the lock's CPU count
+and the box's memory are faked, never the box's, so a limit is small."""
 
 from __future__ import annotations
 
@@ -104,6 +104,9 @@ sys.exit(lock.main(sys.argv[4:]))
 # until the test ends it.
 RECORD = ('nproc >"$0.cpus"; sed -n "s/^Cpus_allowed_list:\\s*//p" /proc/self/status >"$0.on"; '
           'cat /proc/self/cgroup >"$0.cgroup"; echo "${BOX_HEAVY_CORES-}" >"$0.told"; touch "$0.ran"; echo ran')
+# A heavy job that records its nice, then that of a process it starts, the cut
+# reading them, each field 19 of its /proc stat.
+NICE = 'cut -d" " -f19 /proc/$$/stat /proc/self/stat >"$0.nice"'
 UNTIL_END = 'until [ -e "$0.end" ]; do sleep 0.02; done'
 JOB = f"{RECORD}; {UNTIL_END}"
 # A heavy job that leaves a server running as it ends, until the test ends it.
@@ -442,6 +445,21 @@ class CoresTest(BoxLockCase):
         self.assertEqual(self.read("inner", "on"), self.read("outer", "on"))
         self.assertEqual(self.read("inner", "cgroup"), self.read("outer", "cgroup"),
                          "under the outer job's limit (#lock-limit)")
+
+    def test_a_job_what_it_starts_and_a_job_inside_it_run_at_the_lowest_cpu_priority(self):
+        # #lock-yield: held to a memory limit, then to none as
+        # #acceptance-lock-limit-none, a job and a heavy job inside it, then a
+        # heavy job inside an old job, each with a process it starts, at nice 19
+        unheld = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+        for held, env in (("held", self.env), ("unheld", unheld)):
+            inner = shlex.join(self.boxed(f"{held}-inner", job=NICE))
+            run = subprocess.run(self.boxed(f"{held}-outer", job=f"{NICE} && {inner}"), env=env,
+                                 cwd=self.tmp, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.old("old", shlex.join(self.boxed("old-inner", job=NICE))).wait(30), 0)
+        jobs = ("held-outer", "held-inner", "unheld-outer", "unheld-inner", "old-inner")
+        self.assertEqual({job: self.read(job, "nice").split() for job in jobs},
+                         {job: ["19", "19"] for job in jobs})
 
 
 class LimitTest(BoxLockCase):

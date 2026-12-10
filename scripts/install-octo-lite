@@ -123,6 +123,25 @@ problem() { echo "$1; fix: $2" >&2; problems=$((problems + 1)); }
 act() {
   if [[ "$check" == true ]]; then problem "$1" "$fix"; else "${@:2}"; fi
 }
+# Each call a verifying run makes to a service, or to a tool for its version,
+# starts as the run starts, where every call starts below, and runs beside the
+# rest, so the run takes about as long as its slowest call, never their sum
+# (install.spec.html#install-check-time). `call NAME COMMAND...` starts one, its
+# input empty and its error output kept with its output; `answer NAME` reads
+# its exit status and output into status and said. Each program a call runs
+# goes through `bounded`, which stops it, with all it started, once it has run
+# `bound` seconds, early enough that the check still answers within its host's
+# limit, such as annotateanything's box read's 12 seconds: a call so stopped
+# exits 137 and counts as not answering.
+bound=8
+bounded() { timeout -s KILL "$bound" "$@"; }
+declare -A calls=()
+call() {
+  local fd
+  exec {fd}< <(status=0; said="$("${@:2}" 2>&1 </dev/null)" || status=$?; printf '%s\n%s' "$status" "$said")
+  calls[$1]=$fd
+}
+answer() { { IFS= read -r status; IFS= read -r -d '' said || true; } <&"${calls[$1]}"; }
 
 # octo-lite registers herdr-wake as Spec Chat's `wake` provider (Spec Chat owns
 # the format: review-service.spec.html#providers). Written only with Herdr on
@@ -355,19 +374,17 @@ keep_key() { [[ ! -e "$2" ]] || echo "kept $1: $2 (the box owner's to delete)"; 
 # word no post contains, so it reads no post against the token's cap, run with
 # the prefix as its home so it reads the file this run checks. Its 429 or no
 # answer means nothing on the box is wrong; any other error is X refusing the
-# token. Each line is x-search's own, X's answer in it. The search starts with
-# the check and runs beside it, so X's answer adds no wait.
-[[ "$check" != true ]] || exec {x_proof}< <(status=0
-  said="$(HOME="$prefix" "$root/scripts/x-search" octolitekeycheck7f3a9c2e 2>&1 >/dev/null)" || status=$?
-  printf '%s\n%s' "$status" "$said")
+# token. Each line is x-search's own, X's answer in it, but for a search
+# stopped at the check's bound. The search is one of the check's calls.
+x_search() { HOME="$prefix" bounded "$root/scripts/x-search" octolitekeycheck7f3a9c2e 2>&1 >/dev/null; }
 x_check() {
   local said status
-  IFS= read -r status <&"$x_proof"
-  IFS= read -r -d '' said <&"$x_proof" || true
+  answer x
   case "$status" in
     0) echo "$1 proved by X: $2" ;;
     1) return 1 ;;
     3) echo "$1 not proved, ${said#x-search: }: $2" ;;
+    137) echo "$1 not proved, X did not answer: $2" ;;
     *) problem "${said#x-search: }: $2" "get a new token, or a plan with recent search, and put it in $2" ;;
   esac
 }
@@ -427,13 +444,9 @@ with open(os.open(path, os.O_RDWR | os.O_CREAT, 0o600), "r+") as f:
         f.write(("\n" if kept and not kept[-1].endswith("\n") else "") + f"{mark}{key[0]} octo-lite-aside-door\n")
 PY
 }
-# The Aside account's hosts as JSON, or fail with Aside's own words.
-aside_hosts() { aside host list --json 2>&1 </dev/null; }
-# The check's call starts with the check and runs beside it, as the X token's
-# search does, unless another's route leaves Aside unchecked; aside_check reads
-# its exit and words when it makes the call.
-[[ "$check" != true ]] || route_another ||
-  exec {aside_proof}< <(status=0; said="$(aside_hosts)" || status=$?; printf '%s\n%s' "$status" "$said")
+# The Aside account's hosts as JSON, or fail with Aside's own words; run by
+# COMMAND..., when given, such as `bounded` for the check's call.
+aside_hosts() { "$@" aside host list --json 2>&1 </dev/null; }
 first_line() { sed -n '/[^[:space:]]/{s/^[[:space:]]*//;p;q;}' <<<"$1"; }
 # Each Mac those HOSTS list, or only the one with id ID: its id, name, and
 # whether Aside can reach it now, online or offline, tab-separated.
@@ -520,10 +533,11 @@ onboard_aside() {
 
 # --check (install.spec.html#install-aside-check): one problem line for each
 # part of the rails missing, each fixed by --onboard but a dangling route, which
-# any install links again; a Mac Aside cannot reach now is no problem. A route
-# another browser agent's setup put there leaves the rest unchecked.
+# any install links again; a Mac Aside cannot reach now is no problem, nor is
+# Aside not answering, which leaves its Macs unchecked. A route another browser
+# agent's setup put there leaves the rest unchecked.
 aside_check() {
-  local onboard_fix status hosts host door_at mac key door
+  local onboard_fix status said host door_at mac key door
   if route_another; then
     echo "browser-job route is another browser agent's: $route_link; Aside's rails not checked"; return; fi
   onboard_fix="$(one_command "${scope[@]}" --onboard)"
@@ -532,17 +546,21 @@ aside_check() {
   # The box's own parts are read while Aside answers.
   { IFS= read -r host; IFS= read -r door_at; } < <(aside_get host door) || true
   key="$(signer_key)" door="$(door_key)"
-  IFS= read -r status <&"$aside_proof"
-  IFS= read -r -d '' hosts <&"$aside_proof" || true
-  [[ "$status" == 0 ]] || { problem "Aside sign-in refused: $(first_line "$hosts")" "$onboard_fix"; return; }
-  echo "Aside sign-in proved by Aside"
-  [[ -n "$host" && -n "$door_at" ]] || { problem "no Mac picked for Aside: $onboarding" "$onboard_fix"; return; }
-  mac="$(aside_macs "$hosts" "$host")"
-  case "$mac" in
-    "") problem "Aside lists no Mac $host: $onboarding" "$onboard_fix" ;;
-    *online) echo "Aside's Mac reachable: $(cut -f2 <<<"$mac")" ;;
-    *) echo "Aside's Mac not reachable now, asleep or with Aside closed: $(cut -f2 <<<"$mac")" ;;
+  answer aside
+  case "$status" in
+    0) echo "Aside sign-in proved by Aside" ;;
+    137) echo "Aside sign-in not proved, Aside did not answer" ;;
+    *) problem "Aside sign-in refused: $(first_line "$said")" "$onboard_fix"; return ;;
   esac
+  [[ -n "$host" && -n "$door_at" ]] || { problem "no Mac picked for Aside: $onboarding" "$onboard_fix"; return; }
+  if [[ "$status" == 0 ]]; then
+    mac="$(aside_macs "$said" "$host")"
+    case "$mac" in
+      "") problem "Aside lists no Mac $host: $onboarding" "$onboard_fix" ;;
+      *online) echo "Aside's Mac reachable: $(cut -f2 <<<"$mac")" ;;
+      *) echo "Aside's Mac not reachable now, asleep or with Aside closed: $(cut -f2 <<<"$mac")" ;;
+    esac
+  fi
   if ! route_there; then problem "Aside route missing: $route_link" "$onboard_fix"
   elif [[ ! -e "$route_link" ]]; then problem "Aside route dangling: $route_link -> $(readlink "$route_link")" "$fix"
   fi
@@ -598,6 +616,31 @@ if [[ "$undo" == true ]]; then
   if [[ -e "$signers" ]]; then rm -f "$signers"; echo "Aside's signer removed: $signers"; fi
   ! command -v aside >/dev/null || echo "kept Aside sign-in (the box owner's: \`aside logout\` signs out)"
   exit 0
+fi
+
+# Version floors (install.spec.html#install-floors): each tool octo-lite uses
+# at runtime, with the minimum version it needs and where to get it. A
+# verifying run prints each version found that meets its floor, and names each
+# tool missing or too old as a problem, fixed by getting it from its source.
+floor_tools=(
+  "git:2.25.0:https://git-scm.com/downloads"
+  "herdr:0.1.0:https://github.com/herdrdev/herdr"
+  "jq:1.6:https://jqlang.github.io/jq/download/"
+  "gh:2.0.0:https://cli.github.com/"
+  "claude:1.0.0:https://docs.anthropic.com/en/docs/claude-code"
+  "codex:0.1.0:https://openai.com/index/introducing-codex/"
+  "node:22.0.0:https://nodejs.org/en/download"
+  "python3:3.12.0:https://www.python.org/downloads/"
+)
+version() { bounded "$1" --version 2>/dev/null; }
+# Every call a verifying run makes starts here, beside the rest
+# (#install-check-time): each tool's version, then the check's services.
+if [[ "$verify" == true ]]; then
+  for tool in "${floor_tools[@]}"; do call "${tool%%:*}" version "${tool%%:*}"; done
+fi
+if [[ "$check" == true ]]; then
+  call x x_search
+  route_another || call aside aside_hosts bounded
 fi
 
 # Onboarding (install.spec.html#install-onboarding): octo-lite asks no consent
@@ -1016,21 +1059,6 @@ if [[ "$check" != true ]]; then
   [[ "$onboard" != true ]] || onboard_aside
 fi
 
-# Version floors (install.spec.html#install-floors): each tool octo-lite uses
-# at runtime, with the minimum version it needs and where to get it. A
-# verifying run prints each version found that meets its floor, and names each
-# tool missing or too old as a problem, fixed by getting it from its source.
-floor_tools=(
-  "git:2.25.0:https://git-scm.com/downloads"
-  "herdr:0.1.0:https://github.com/herdrdev/herdr"
-  "jq:1.6:https://jqlang.github.io/jq/download/"
-  "gh:2.0.0:https://cli.github.com/"
-  "claude:1.0.0:https://docs.anthropic.com/en/docs/claude-code"
-  "codex:0.1.0:https://openai.com/index/introducing-codex/"
-  "node:22.0.0:https://nodejs.org/en/download"
-  "python3:3.12.0:https://www.python.org/downloads/"
-)
-
 # Compare two dotted version strings: 0 if a>=b, 1 if a<b.
 version_ge() {
   local a="$1" b="$2"
@@ -1046,7 +1074,7 @@ version_ge() {
 }
 
 check_floors() {
-  local entry cmd min_ver source out found agents=""
+  local entry cmd min_ver source status said found late agents=""
   for entry in "${floor_tools[@]}"; do
     IFS=: read -r cmd min_ver source <<< "$entry"
     if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -1056,12 +1084,15 @@ check_floors() {
       fi
       continue
     fi
-    # The first version its --version prints; one that fails, or prints none,
-    # is installed all the same.
+    # The first version its --version prints; one that fails, prints none, or
+    # does not answer is installed all the same.
+    answer "$cmd"
     found=""
-    out="$("$cmd" --version 2>/dev/null)" && [[ "$out" =~ [0-9]+\.[0-9]+[.0-9]* ]] && found="${BASH_REMATCH[0]}"
+    [[ "$status" == 0 && "$said" =~ [0-9]+\.[0-9]+[.0-9]* ]] && found="${BASH_REMATCH[0]}"
     if [[ -z "$found" ]]; then
-      echo "  $cmd: installed (version unknown, need >= $min_ver)"
+      late=""
+      [[ "$status" != 137 ]] || late="did not answer, "
+      echo "  $cmd: installed (${late}version unknown, need >= $min_ver)"
       continue
     fi
     if version_ge "$found" "$min_ver"; then
@@ -1088,11 +1119,13 @@ else
     echo "wake provider registered: $wake_file"
   fi
 fi
+# Each call is read after what the box itself holds, so once one has run out
+# of time the check has little left to do (install.spec.html#install-check-time).
+[[ "$check" != true ]] || { model_check; aside_check; each_key check_key; }
 if [[ "$verify" == true ]]; then
   echo "version floors:"
   check_floors
 fi
-[[ "$check" != true ]] || { each_key check_key; aside_check; model_check; }
 # Last, so it is the line an operator sees: a pinned skill or the recorder not
 # installed fails every mode alike (install.spec.html#install-peers,
 # #install-recorder). Any problem this run named fails it.
