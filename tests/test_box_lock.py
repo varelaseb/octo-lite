@@ -30,6 +30,9 @@ from tests.test_install_stageshow import CloneCase
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "scripts" / "octo-lite-lock"
 ALIAS = ROOT / "scripts" / "box-heavy"
+# Seconds a wait on an event lasts before it gives up: only a fault reaches it, however loaded the box, so its size
+# costs correct code nothing, where a wait of seconds is a clock window a correct run fails under load.
+FAULT = 600
 WAIT = re.compile(r"flock: getting lock took ([0-9.]+) seconds\n")
 USAGE = ("usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
          "       octo-lite-lock --queue [STATE_HOME]\n")

@@ -21,6 +21,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from tests.test_box_lock import FAULT
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORDER = ROOT / "skills" / "implement-spec" / "assets" / "prototype-video"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "prototype-video"
@@ -195,9 +197,6 @@ Date.now = () => still
 const { main } = await import(`${dir}/recorder.mjs`)
 await main(argv)
 """
-
-# Seconds of a wait only a fault reaches: under box load a wait of seconds is a clock window, so a correct run fails it.
-FAULT = 600
 
 class Site(ThreadingHTTPServer):
     """The fixture prototype, served on a free port; /answer?ms=N answers after N ms, as a slow fixture does, and

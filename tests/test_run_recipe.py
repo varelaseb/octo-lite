@@ -19,7 +19,7 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.test_box_lock import BOX, LOCK, alive
+from tests.test_box_lock import BOX, FAULT, LOCK, alive
 
 ROOT = Path(__file__).resolve().parents[1]
 PART = ROOT / "agents/parts/every-role.md"
@@ -27,9 +27,6 @@ PART = ROOT / "agents/parts/every-role.md"
 # command in every lane, recording the worker it started in the folder it runs in.
 NEVER = 'sh -c "sleep 86400 & echo \\$! > ran; wait"'
 NAME = "suite"
-# Seconds of a wait only a fault reaches: under box load a wait of seconds is a
-# clock window, so a correct run fails it.
-FAULT = 600
 
 
 def session(sid: int) -> list[int]:

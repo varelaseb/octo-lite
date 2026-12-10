@@ -20,15 +20,14 @@ import unittest
 import uuid
 from pathlib import Path
 
+from tests.test_box_lock import FAULT
+
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts" / "octo-lite-command-time"
 INSTALLER = ROOT / "scripts" / "install-octo-lite"
 # skillfile and npm stubbed unreachable: installer runs never fetch.
 OFFLINE = f"{ROOT / 'tests' / 'offline-bin'}:{os.environ['PATH']}"
 LOOP = "Slow iteration loop"
-# Seconds a wait on an event lasts before it gives up: only a fault reaches
-# it, however loaded the box, so its size costs correct code nothing.
-FAULT = 600
 # On PYTHONPATH, a disk of the fullness FAKE_DISK holds, and memory of the
 # share FAKE_MEMORY holds available (fixtures/box).
 FAKE_BOX = ROOT / "tests" / "fixtures" / "box"
