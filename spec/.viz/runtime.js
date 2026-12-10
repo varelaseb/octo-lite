@@ -1,5 +1,5 @@
 // spec-chat runtime v0.1 — hydrates semantic islands and mounts the annotation layer.
-// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus jev-pending-any keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept typed-kept-mounted video-moment wake-reason
+// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus jev-pending-any keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept typed-kept-mounted video-moment wake-reason wake-sent
 // Transports: FSA (file://, primary) | HTTP review-serve (http(s)://, secondary).
 // Same spools, same event schema either way. See DESIGN.md.
 // Classic script, NOT a module: browsers CORS-block module scripts on file:// pages,
@@ -1836,6 +1836,7 @@ function wakeText(observation, wake) {
   const reason = cut < 0 ? '' : decodeURIComponent(wake.slice(cut + 2));
   if (state === 'failed') return '· wake failed' + (reason ? ': ' + reason : '') + '; send a new chat message to resume';
   if (observation === 'waiting' || state === 'deferred' || state === 'retrying') return '· handed off, waiting for agent';
+  if (state === 'sent') return '· wake sent, waiting for agent';
   return '· automatic wake did not occur; send a new chat message to resume';
 }
 
