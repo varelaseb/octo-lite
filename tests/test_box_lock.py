@@ -457,23 +457,26 @@ class LimitTest(BoxLockCase):
             self.skipTest(f"the box cannot hold a job to a limit: {unheld[1]}")
         return out
 
-    def reads_the_kernels_log(self) -> None:
-        """Skip unless this user may read the kernel's log, as a box with
-        kernel.dmesg_restrict 0 lets it (CI sets it so)."""
+    def grown(self, name: str) -> str:
+        """What the lock says it ended in job name: the process GROW ran as,
+        where this user may read the kernel's log, as a box with
+        kernel.dmesg_restrict 0 lets it (CI sets it so), else UNNAMED."""
         try:
             os.close(os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK))
-        except OSError as error:
-            self.skipTest(f"the kernel's log is kept from this user: {error}")
-
-    def grown(self, name: str) -> str:
-        """The process GROW ran as in job name, as the lock names it."""
+        except OSError:
+            return UNNAMED.pattern
         task, pid = self.read(name, "grown").split()
-        return f"{task} (process {pid})"
+        return re.escape(f"{task} (process {pid})")
+
+    def reached(self, out: str, ended: str) -> None:
+        """out tells once the job reached its 0.2 GB limit, ending what ended matches."""
+        [(limit, it_ended)] = REACHED.findall(out)
+        self.assertEqual(limit, "0.2 GB")
+        self.assertRegex(it_ended, rf"\A{ended}\Z")
 
     def test_a_process_past_the_jobs_share_is_ended_the_job_told_and_others_run_on(self):
         # #acceptance-lock-limit: a box of 64 CPUs and 3.2 GB, a job of 4
         # running; the agent's job of 4's share 0.2 GB, 3 GB free
-        self.reads_the_kernels_log()
         self.set_free(3, total=3.2)
         self.start("first", "--cores", "4", cpus=64)
         self.wait_ran("first")
@@ -481,18 +484,17 @@ class LimitTest(BoxLockCase):
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, 0, out)  # as its command ended
         self.assertRegex(out, rf"\ngrew 137\nran\n{REACHED.pattern}\Z")
-        self.assertEqual(REACHED.findall(out), [("0.2 GB", self.grown("mine"))])
+        self.reached(out, self.grown("mine"))
         self.assertIsNone(self.jobs["first"].poll(), "the first agent's job runs on")
 
     def test_a_job_alone_is_held_to_the_memory_free_as_it_starts(self):
         # #acceptance-lock-limit-free: 16 CPUs and 64 GB, 0.2 GB free, no
         # other job; a job of 4's share 16 GB, the job itself growing
-        self.reads_the_kernels_log()
         self.set_free(0.2)
         self.start("mine", job=f"exec {GROW}")
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
-        self.assertEqual(REACHED.findall(out), [("0.2 GB", self.grown("mine"))])
+        self.reached(out, self.grown("mine"))
 
     def test_a_box_keeping_the_kernels_log_from_its_user_names_no_process_and_says_why(self):
         # #acceptance-lock-limit-unnamed: the lock's kernel's log a path no
@@ -502,9 +504,7 @@ class LimitTest(BoxLockCase):
         self.start("mine", job=f"exec {GROW}")
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
-        [(limit, it_ended)] = REACHED.findall(out)
-        self.assertEqual(limit, "0.2 GB")
-        self.assertRegex(it_ended, rf"\A{UNNAMED.pattern}\Z")
+        self.reached(out, UNNAMED.pattern)
 
     def test_a_job_ending_every_child_it_holds_still_ends_as_its_command_did(self):
         # #lock-limit, #lock-recipe: 0.2 GB free, the job growing past it,
