@@ -88,10 +88,8 @@ A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's
 home: git identity and sessions.
 
-Each agent gets an empty scratch folder of its own, exported into its tab as
-`TMPDIR`, so every program it runs puts its temporary files there.
-`herdr-close` removes it when it closes the agent; a park keeps it
-(`spec/domains/disk.spec.html#scratch-folder`).
+Each start, resume, and reload gives the agent its
+[scratch folder](../../spec/domains/disk.spec.html#scratch-folder).
 
 Codex runs with `--no-daemon`, so its thread and commands live in the tab's own
 process tree, not the shared app-server that outlives the tab.
@@ -120,7 +118,7 @@ herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
 ```
 
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
-a new tab: no tab, no scratch folder, no dialog read off the old conversation
+a new tab: no tab, no dialog read off the old conversation
 its screen still shows. The pane, its tab, and its space keep their ids, so
 the lane record, review rows, and briefs naming it still reach the agent. Only
 one whose pane Herdr no longer has, as when its tab was closed, resumes in a

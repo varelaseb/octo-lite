@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_box_lock import DOCTOR
-from tests.test_herdr import FAKE_HERDR, PART, fake_herdr_env
+from tests.test_herdr import FAKE_HERDR, fake_herdr_env, part_handed
 from tests.test_install_keys import give_keys, install_command, main_installer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -762,6 +762,10 @@ class AfterPullTest(unittest.TestCase):
         # What the last spawned Claude read as its every-role part and model.
         return Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text()
 
+    def part(self, name="w1"):
+        # What a spawn hands agent name ahead of any operating model.
+        return part_handed(self.env, name)
+
     def test_set_operating_model_is_the_model_a_spawn_given_none_starts_with(self):
         # spec/domains/install.spec.html#acceptance-set-operating-model: the
         # file is in a worktree of the clone's repository, whose key is its
@@ -778,7 +782,7 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(self.onboarding.read_text()),
                          {**before, "operating_models": {"o/other": "/other/AGENTS.md", str(self.upstream): str(model)}})
         self.started(self.spawn("w1"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.handed(), self.part() + "\n# Model\n")
 
     def test_set_operating_model_of_a_file_in_no_repository_records_nothing(self):
         # spec/domains/install.spec.html#install-operating-model
@@ -800,7 +804,7 @@ class AfterPullTest(unittest.TestCase):
         r = self.set_model(others)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.started(self.spawn("w2"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.handed(), self.part("w2") + "\n# Model\n")
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
                          {str(self.upstream): str(model), "o/other": str(others)})
 
@@ -813,7 +817,7 @@ class AfterPullTest(unittest.TestCase):
         r = self.set_model(shared, "--project", self.clone)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.started(self.spawn("w1"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Shared\n")
+        self.assertEqual(self.handed(), self.part() + "\n# Shared\n")
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
                          {"o/other": str(shared), str(self.upstream): str(shared)})
 
@@ -833,7 +837,7 @@ class AfterPullTest(unittest.TestCase):
         out, err = spawn.communicate()
         self.assertEqual(spawn.returncode, 0, err)
         self.assertIn("operating_model=none", out)
-        self.assertEqual(self.handed(), PART.read_text())
+        self.assertEqual(self.handed(), self.part())
 
     def test_check_names_an_open_lanes_repository_left_to_another_repositorys_default(self):
         # spec/domains/install.spec.html#acceptance-check-operating-model: lanes
@@ -873,7 +877,7 @@ class AfterPullTest(unittest.TestCase):
         r = self.after_pull()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.started(self.spawn("w1"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Default\n")
+        self.assertEqual(self.handed(), self.part() + "\n# Default\n")
         state = tomllib.loads(self.onboarding.read_text())
         self.assertEqual((state["operating_model"], state.get("operating_models")), (str(default), None))
 
