@@ -2,10 +2,11 @@
 // writes for its lane. It reads the screen's mockup file, loads its route on the worker's running prototype, and
 // reaches each walkthrough step by its actions as Spec Chat does (mockups #prototype-steps), as a person would, at the
 // pace of Stageshow's motion rules: the cursor, on a phone a touch, travels to each part an action names, the page
-// first scrolling the whole part into view, rests on its middle so its hover shows, and does that action there, judged
-// with the hover it will have, on what Spec Chat acts on (#delivery-round-video-actions): it presses, holds, carries,
-// right-clicks, picks an option, or only rests, with a mark wherever it pressed, types one key at a time, and presses a
-// key with its cap showing. Each change plays at the product's own speed and each step's result holds before the next.
+// first scrolling the whole part into view and out from under any part over it, rests on its middle so its hover shows,
+// and does that action there, judged with the hover it will have, on what Spec Chat acts on
+// (#delivery-round-video-actions): it presses, holds, carries, right-clicks, picks an option, or only rests, with a mark
+// wherever it pressed, types one key at a time, and presses a key with its cap showing. Each change plays at the
+// product's own speed and each step's result holds before the next.
 // It checks the video as it records it, each action on a part against the frames the video shows at it (check.mjs),
 // and keeps every viewport's, with captions timed to its own frames, where Spec Chat reads them (mockups
 // #round-video-store), only once all pass. A route that shows only to a signed-in user opens signed in by the sign-in
@@ -177,7 +178,9 @@ async function record(browser, url, steps, viewport, file, signIn) {
     // The pointer goes to the part `selector` names once it shows, the page first scrolling the whole part into view,
     // inside the frame and every scroller holding it, when any of it lies outside them, and rests on its middle, or the
     // middle of what the frame shows of a part larger than it (sight), in place of Stageshow's aim off a part's words,
-    // so a part at the frame's edge is pressed inside the frame. The part shows once a press there lands on it, as Spec
+    // so a part at the frame's edge is pressed inside the frame. When another part lies over that point, as a bar fixed
+    // to the frame's edge, the page first scrolls the part to the middle of the frame, as far as the scrollers holding
+    // it scroll; one that stays there fails the recording, named. The part shows once a press there lands on it, as Spec
     // Chat's click on it does, however the page hid it until then; a hover, which presses nothing, lands on it over a
     // link inside it too. The pointer rests there, judged again once it rests, as its hover may show a part over that
     // point, or the page, still drawing, may have moved the part; else it goes again. A press still down travels there
@@ -190,10 +193,11 @@ async function record(browser, url, steps, viewport, file, signIn) {
         { timeout: Math.max(1, by - Date.now()) }).catch(() => null)
       let shown = false
       let setOff = false
+      let over = null
       for (const by = Date.now() + WAIT.part; Date.now() < by;) {
         let view = await look(by)
         shown ||= Boolean(view)
-        if (view && !view.whole) {
+        if (view && (!view.whole || view.over)) {
           if (view.away && !setOff && pointer.down !== null) { // the pointer, on the screen, is never at that middle
             const [dx, dy] = [view.away.x - pointer.x, view.away.y - pointer.y]
             const off = LIFT / Math.hypot(dx, dy)
@@ -202,6 +206,7 @@ async function record(browser, url, steps, viewport, file, signIn) {
           }
           view = await look(by, true)
         }
+        if (view) over = view.over // as it last showed: a look the deadline cuts short sees nothing
         const point = view && { x: view.x, y: view.y }
         if (!point || !await lands(target, point, hover)) {
           await sleep(20)
@@ -223,6 +228,8 @@ async function record(browser, url, steps, viewport, file, signIn) {
         if (await lands(target, point, hover)) return target
       }
       if (!shown) throw new Error(`step "${step.name}": nothing on the route matches "${selector}", or the first part it matches never shows`)
+      if (over) throw new Error(`step "${step.name}": ${doing} on "${selector}" never lands on it at the ${viewport} viewport: `
+        + `"${over}" lies over it as far as the page scrolls it`)
       throw new Error(`step "${step.name}": ${doing} on "${selector}" never lands on it: it does not show there `
         + 'or lets presses through, or another part lies over it or acts inside it')
     }
@@ -342,11 +349,12 @@ async function record(browser, url, steps, viewport, file, signIn) {
 // person can scroll, on each side it scrolls, and the frame, within a px of their edges as layout rounds; where its
 // middle lies (`away`) when off the frame; and the middle of what shows of it, x and y, inside every box that clips it
 // too, as one that hides what overflows it, which no person scrolls. The body is such a box only while html hides what
-// overflows it, else CSS hands the body's overflow to the frame. With `ms`, when it lies not whole, the page first
-// scrolls it smoothly to the middle of each of those scrollers it does not lie whole in once those inside have moved
-// it, as far as each scrolls, the innermost first, moving no other box, then tells what shows; the scroll ends as each
-// that moves ends, at once when none moves, as for a part larger than the frame already at its middle, and at the
-// latest in `ms`.
+// overflows it, else CSS hands the body's overflow to the frame. Of a part lying whole, it names, as a selector does,
+// the part over that middle (`over`) when another lies there: the outermost box there not holding the part. With `ms`,
+// when it lies not whole, the page first scrolls it smoothly to the middle of each of those scrollers it does not lie
+// whole in once those inside have moved it, or of each, so of the frame, when another part lies over it, as far as
+// each scrolls, the innermost first, moving no other box, then tells what shows; the scroll ends as each that moves
+// ends, at once when none moves, as for a part larger than the frame already at its middle, and at the latest in `ms`.
 async function sight(part, ms) {
   const box = part.getBoundingClientRect()
   if (!box.width || !box.height) return null
@@ -376,11 +384,16 @@ async function sight(part, ms) {
   const inside = ({ sides, axes }, moved = { left: 0, top: 0 }) =>
     axes.every(({ from, to }) => box[from] - moved[from] >= sides[from] - 1 && box[to] - moved[from] <= sides[to] + 1)
   const whole = scrollers.every(scroller => inside(scroller))
-  if (ms && !whole) {
+  const x = Math.round((Math.max(box.left, shows.left) + Math.min(box.right, shows.right)) / 2)
+  const y = Math.round((Math.max(box.top, shows.top) + Math.min(box.bottom, shows.bottom)) / 2)
+  let over = whole ? document.elementFromPoint(x, y) : null
+  if (over?.contains(part) || part.contains(over)) over = null
+  while (over && !over.parentElement?.contains(part)) over = over.parentElement
+  if (ms && (!whole || over)) {
     const moved = { left: 0, top: 0 } // how far the scrollers inside one move the part
     const ends = []
     for (const scroller of scrollers) {
-      if (inside(scroller, moved)) continue
+      if (!over && inside(scroller, moved)) continue
       const { el, sides, axes } = scroller
       const by = {}
       for (const { from, to, at, length, size } of axes) {
@@ -400,8 +413,9 @@ async function sight(part, ms) {
   return {
     whole,
     away: middle.x < 0 || middle.y < 0 || middle.x >= innerWidth || middle.y >= innerHeight ? middle : null,
-    x: Math.round((Math.max(box.left, shows.left) + Math.min(box.right, shows.right)) / 2),
-    y: Math.round((Math.max(box.top, shows.top) + Math.min(box.bottom, shows.bottom)) / 2),
+    x,
+    y,
+    over: over && over.localName + (over.id ? `#${over.id}` : '') + [...over.classList].map(name => `.${name}`).join(''),
   }
 }
 
