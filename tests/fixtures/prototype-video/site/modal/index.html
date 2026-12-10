@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reels</title>
+<style>
+  body { height: 3000px; margin: 0; font: 16px system-ui, sans-serif; background: #f6f6f4 }
+  body.scrolled { background: #dc2626 }
+  .modal { position: fixed; left: 520px; top: 200px; width: 400px; height: 660px; background: #fff }
+  .list { height: 600px; margin: 30px 0; padding: 0; overflow-y: auto; list-style: none }
+  .list li { height: 110px; box-sizing: border-box; padding: 0 12px; border-bottom: 1px solid #ddd }
+  .list li.picked { background: #16a34a }
+</style>
+<!-- A page 3000 px tall under a fixed 400 x 660 modal, whose list scrolls, 600 px tall, its sixth reel, 110 px tall,
+     hidden below its bottom for its last 60 px; a reel pressed turns green. The page turns red once the frame scrolls. -->
+<div class="modal">
+  <ul class="list">
+    <li>Reel 1<li>Reel 2<li>Reel 3<li>Reel 4<li>Reel 5<li class="sixth">Reel 6<li>Reel 7<li>Reel 8
+  </ul>
+</div>
+<script>
+  for (const reel of document.querySelectorAll('.list li')) reel.addEventListener('click', () => reel.classList.add('picked'))
+  addEventListener('scroll', () => document.body.classList.add('scrolled'))
+</script>

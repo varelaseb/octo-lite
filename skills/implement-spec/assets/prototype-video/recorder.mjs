@@ -2,29 +2,37 @@
 // writes for its lane. It reads the screen's mockup file, loads its route on the worker's running prototype, and
 // reaches each walkthrough step by its actions as Spec Chat does (mockups #prototype-steps), as a person would, at the
 // pace of Stageshow's motion rules: the cursor, on a phone a touch, travels to each part an action names, the page
-// first scrolling it into view, rests on it so its hover shows, and does that action there, judged with the hover it
-// will have, on what Spec Chat acts on (#delivery-round-video-actions): it presses, holds, carries, right-clicks,
-// picks an option, or only rests, with a mark wherever it pressed, and types one key at a time. Each change plays at
-// the product's own speed and each step's result holds before the next. It checks the video as it records it, each
-// action against the frames the video shows at it (check.mjs), and keeps every viewport's, with captions timed to its
-// own frames, where Spec Chat reads them (mockups #round-video-store), only once all pass.
+// first scrolling the whole part into view, rests on its middle so its hover shows, and does that action there, judged
+// with the hover it will have, on what Spec Chat acts on (#delivery-round-video-actions): it presses, holds, carries,
+// right-clicks, picks an option, or only rests, with a mark wherever it pressed, types one key at a time, and presses a
+// key with its cap showing. Each change plays at the product's own speed and each step's result holds before the next.
+// It checks the video as it records it, each action on a part against the frames the video shows at it (check.mjs),
+// and keeps every viewport's, with captions timed to its own frames, where Spec Chat reads them (mockups
+// #round-video-store), only once all pass. A route that shows only to a signed-in user opens signed in by the sign-in
+// setup the worker passes (`--setup`): a module whose default export, an async function, takes a page of each
+// viewport's browser and the prototype address, and signs that browser in there before the route loads, off the video.
 
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { crop, shows, verify } from './check.mjs'
-import { walkthrough } from './mockup.mjs'
+import { KEYS, walkthrough } from './mockup.mjs'
 import { ARROW, EDGE, MARK, TOUCH, overlay } from './overlay.mjs'
 
 const USAGE = 'usage: prototype-video <mockup.html> <prototype-address> [--viewport desktop|phone]... [--spool <mockup>.review]'
+  + ' [--setup <sign-in module>]'
 // The sizes Spec Chat frames a prototype at (mockups #frame-viewports).
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
 // Stageshow motion.md, Pace and easing: travel's curve, and a person's timing in ms.
 const TRAVEL = [0.45, 0, 0.1, 1]
 const PACE = { open: 1200, reach: 500, rest: 400, press: 90, key: 90, hold: 1400, last: 2200 }
+// Stageshow's act.key, in ms: its cap shows this long before the key goes down, the key stays down this long, and the
+// cap stays this long over what the key does.
+const CAP = { show: 180, down: 140, linger: 600 }
 // How far, in px, a press still down sets off as a drag starts, past the browser's own threshold.
 const LIFT = 12
 // How long, in ms, a part may take to show and take a press, and the video to show an action, however loaded the box.
@@ -39,7 +47,8 @@ const sleep = ms => new Promise(done => setTimeout(done, ms))
 export async function main(argv) {
   let args
   try {
-    args = parseArgs({ args: argv, allowPositionals: true, options: { viewport: { type: 'string', multiple: true }, spool: { type: 'string' } } })
+    args = parseArgs({ args: argv, allowPositionals: true, options: { viewport: { type: 'string', multiple: true },
+      spool: { type: 'string' }, setup: { type: 'string' } } })
   } catch (e) {
     return fail(`${e.message}\n${USAGE}`, 2)
   }
@@ -50,6 +59,7 @@ export async function main(argv) {
   let browser
   let files = []
   try {
+    const setup = args.values.setup && (await import(pathToFileURL(resolve(args.values.setup)).href)).default
     browser = await launch()
     const { route, steps } = await walkthrough(browser, readFileSync(mockup, 'utf8'))
     const commit = execFileSync('git', ['-C', dirname(resolve(mockup)), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
@@ -57,7 +67,8 @@ export async function main(argv) {
     const videos = join(args.values.spool ?? `${realpathSync(mockup)}.review`, 'videos')
     files = viewports.map(viewport => ({ viewport, part: join(videos, `.${commit}-${viewport}.part.webm`), name: join(videos, `${commit}-${viewport}`) }))
     mkdirSync(videos, { recursive: true })
-    for (const file of files) file.captions = await record(browser, url, steps, file.viewport, file.part)
+    const signIn = args.values.setup && (async page => setup(page, address))
+    for (const file of files) file.captions = await record(browser, url, steps, file.viewport, file.part, signIn)
     for (const { part, name, captions } of files) {
       writeFileSync(`${name}.vtt`, captions)
       renameSync(part, `${name}.webm`)
@@ -103,18 +114,19 @@ function installer() {
   }
 }
 
-// One viewport's video into `file`, each action checked as it plays; returns its captions.
-async function record(browser, url, steps, viewport, file) {
+// One viewport's video into `file`, each action checked as it plays, its browser first signed in by `signIn`; returns
+// its captions.
+async function record(browser, url, steps, viewport, file, signIn) {
   const size = VIEWPORTS[viewport]
   const touch = viewport === 'phone'
   const { jpegjs } = createRequire(import.meta.url)('playwright-core/lib/utilsBundle')
   const context = await browser.newContext({ viewport: size, ...(touch && { isMobile: true, hasTouch: true }) })
   try {
     // The pointer the overlay draws (overlay.mjs): where it is, whether a phone's finger is on the screen, since when a
-    // press is down, and where and when the last let go. The video opens on the first step's finished screen, the
-    // cursor resting below the middle of it; a phone's finger is on the screen from when it reaches a part until it
-    // lets go of it, or reaches the next.
-    const pointer = { x: Math.round(size.width * 0.62), y: Math.round(size.height * 0.68), finger: false, down: null, lifted: null }
+    // press is down, where and when the last let go, and the cap of the key pressed. The video opens on the first step's
+    // finished screen, the cursor resting below the middle of it; a phone's finger is on the screen from when it
+    // reaches a part until it lets go of it, or reaches the next.
+    const pointer = { x: Math.round(size.width * 0.62), y: Math.round(size.height * 0.68), finger: false, down: null, lifted: null, key: null }
     const now = () => ({
       ...pointer,
       down: pointer.down === null ? null : Date.now() - pointer.down,
@@ -123,6 +135,9 @@ async function record(browser, url, steps, viewport, file) {
     await context.exposeBinding('octoLiteRecorder', now)
     await context.addInitScript(overlay, { ARROW, EDGE, MARK, TOUCH, touch })
     const page = await context.newPage()
+    await signIn?.(page).catch(e => {
+      throw new Error(`the sign-in setup fails at the ${viewport} viewport: ${e.message}`)
+    })
     // The fetches the page has sent that have not answered yet, which each step's result may wait on (settle); an event
     // stream answers for as long as the page reads it, so none counts once it starts, as annotateanything's QA settle
     // never counts one busy (jev-capture #jc-ac-settle).
@@ -159,39 +174,36 @@ async function record(browser, url, steps, viewport, file) {
       verify(viewport, step.name, [{ action, crops, mark }])
     }
 
-    // The pointer goes to the part `selector` names once it shows, the page first scrolling it into view, once when a
-    // point to rest on lies off the screen, and while no press at either lands on it, as when a scroller holding it
-    // hides it (scroll), and rests on it: inside it but off its words (Stageshow motion.md, The cursor), else its middle.
-    // The part shows once a press at such a point lands on it, as Spec Chat's click on it does, however the page hid it
-    // until then, a point off the screen never; the pointer rests at the first such point, judged again once it rests
-    // there, as its hover may show a part over that point, or the page, still drawing, may have moved the part; else it
-    // goes again to the first point a press lands on then. A press still down travels there by `move`, first setting off
-    // toward where the part lies off the screen before the page scrolls it in, as a drag starts, so what it lifts goes
-    // along; while it waits on the part to show, it stays still. A phone's tap hovers the point before it presses there,
-    // so the mouse hovers it, the finger resting there as the cause of that hover.
-    const reach = async (step, selector, doing, move = !touch && mouse) => {
+    // The pointer goes to the part `selector` names once it shows, the page first scrolling the whole part into view,
+    // inside the frame and every scroller holding it, when any of it lies outside them, and rests on its middle, or the
+    // middle of what the frame shows of a part larger than it (sight), in place of Stageshow's aim off a part's words,
+    // so a part at the frame's edge is pressed inside the frame. The part shows once a press there lands on it, as Spec
+    // Chat's click on it does, however the page hid it until then; a hover, which presses nothing, lands on it over a
+    // link inside it too. The pointer rests there, judged again once it rests, as its hover may show a part over that
+    // point, or the page, still drawing, may have moved the part; else it goes again. A press still down travels there
+    // by `move`, first setting off toward where the part lies off the screen before the page scrolls it in, as a drag
+    // starts, so what it lifts goes along; while it waits on the part to show, it stays still. A phone's tap hovers the
+    // point before it presses there, so the mouse hovers it, the finger resting there as the cause of that hover.
+    const reach = async (step, selector, doing, hover = false, move = !touch && mouse) => {
       const target = page.locator(selector).first()
-      const { width, height } = page.viewportSize()
+      const look = (by, scroll) => target.evaluate(sight, scroll && Math.max(1, by - Date.now()),
+        { timeout: Math.max(1, by - Date.now()) }).catch(() => null)
       let shown = false
-      let centered = false // scrolled once to the middle of the screen from off it
+      let setOff = false
       for (const by = Date.now() + WAIT.part; Date.now() < by;) {
-        const box = await target.boundingBox({ timeout: Math.max(1, by - Date.now()) }).catch(() => null)
-        shown ||= Boolean(box)
-        const rests = box ? points(box) : []
-        const away = rests.find(({ x, y }) => x < 0 || y < 0 || x >= width || y >= height)
-        let point = null
-        for (const rest of rests) if (!point && await lands(target, rest)) point = rest
-        if (box && (!point || (away && !centered))) {
-          if (away && !centered && pointer.down !== null) { // the pointer, on the screen, is never at that point
-            const [dx, dy] = [away.x - pointer.x, away.y - pointer.y]
+        let view = await look(by)
+        shown ||= Boolean(view)
+        if (view && !view.whole) {
+          if (view.away && !setOff && pointer.down !== null) { // the pointer, on the screen, is never at that middle
+            const [dx, dy] = [view.away.x - pointer.x, view.away.y - pointer.y]
             const off = LIFT / Math.hypot(dx, dy)
             await travel(pointer, { x: Math.round(pointer.x + dx * off), y: Math.round(pointer.y + dy * off) }, move)
+            setOff = true
           }
-          await target.evaluate(scroll, { away: Boolean(away), ms: by - Date.now() })
-          centered ||= Boolean(away)
-          continue
+          view = await look(by, true)
         }
-        if (!point) {
+        const point = view && { x: view.x, y: view.y }
+        if (!point || !await lands(target, point, hover)) {
           await sleep(20)
           continue
         }
@@ -208,7 +220,7 @@ async function record(browser, url, steps, viewport, file) {
           await mouse(point.x, point.y)
         }
         await sleep(PACE.rest)
-        if (await lands(target, point)) return target
+        if (await lands(target, point, hover)) return target
       }
       if (!shown) throw new Error(`step "${step.name}": nothing on the route matches "${selector}", or the first part it matches never shows`)
       throw new Error(`step "${step.name}": ${doing} on "${selector}" never lands on it: it does not show there `
@@ -242,16 +254,35 @@ async function record(browser, url, steps, viewport, file) {
       await settle(page, pending)
     }
 
+    // A key, as Stageshow's act.key shows one: its cap shows, drawn by the page before it takes the key, so the video
+    // shows the cap before what the key does however slow the page is to draw; then the key goes down and up on what has
+    // focus, and the cap stays over what it does, then fades; the cursor rests where it was.
+    const key = async name => {
+      pointer.key = KEYS[name]
+      await show()
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+      await sleep(CAP.show)
+      await page.keyboard.down(name)
+      await sleep(CAP.down)
+      await page.keyboard.up(name)
+      await settle(page, pending)
+      await sleep(CAP.linger)
+      pointer.key = null
+      await show()
+    }
+
     // One action, as a person does it (#delivery-round-video-actions); then the motion it starts ends, as Spec Chat waits
     // (mockups #prototype-steps).
     const act = async (step, action) => {
       await letGo()
-      const target = await reach(step, action.selector, action.kind === 'hover' ? 'the pointer' : 'a press')
+      if (action.kind === 'key') return key(action.key)
+      const hover = action.kind === 'hover'
+      const target = await reach(step, action.selector, hover ? 'the pointer' : 'a press', hover)
       const label = {
         press: `press ${action.selector}`, type: `type into ${action.selector}`, menu: `open the menu of ${action.selector}`,
         hover: `hover ${action.selector}`, hold: `hold ${action.selector}${action.to ? ` to ${action.to}` : ''}`,
       }[action.kind]
-      if (action.kind === 'hover') return seen(step, label, false)
+      if (hover) return seen(step, label, false)
       // A select picks its option with no list open: the list a browser draws apart from the page shows in no recording.
       const select = action.kind === 'type' && await target.evaluate(el => el.localName === 'select')
       const up = await press(step, label, select ? null : action.kind === 'menu' && !touch ? 'right' : 'left')
@@ -263,7 +294,7 @@ async function record(browser, url, steps, viewport, file) {
           return settle(page, pending)
         }
         // Held until the part `data-to` names shows, then carried there still down and let go on it.
-        await reach(step, action.to, 'letting go', touch ? (x, y) => finger('touchMove', { x, y }) : mouse)
+        await reach(step, action.to, 'letting go', false, touch ? (x, y) => finger('touchMove', { x, y }) : mouse)
         await show()
         await seen(step, label, true)
       } else {
@@ -307,36 +338,82 @@ async function record(browser, url, steps, viewport, file) {
   }
 }
 
-// Inside the part but off its words, else its middle.
-function points(box) {
-  return [[box.width > 40 ? 0.85 : 0.5, 0.6], [0.5, 0.5]]
-    .map(([across, down]) => ({ x: Math.round(box.x + box.width * across), y: Math.round(box.y + box.height * down) }))
+// What the frame shows of `part`, none while it has no box: whether it lies whole inside every scroller holding it a
+// person can scroll, on each side it scrolls, and the frame, within a px of their edges as layout rounds; where its
+// middle lies (`away`) when off the frame; and the middle of what shows of it, x and y, inside every box that clips it
+// too, as one that hides what overflows it, which no person scrolls. The body is such a box only while html hides what
+// overflows it, else CSS hands the body's overflow to the frame. With `ms`, when it lies not whole, the page first
+// scrolls it smoothly to the middle of each of those scrollers it does not lie whole in once those inside have moved
+// it, as far as each scrolls, the innermost first, moving no other box, then tells what shows; the scroll ends as each
+// that moves ends, at once when none moves, as for a part larger than the frame already at its middle, and at the
+// latest in `ms`.
+async function sight(part, ms) {
+  const box = part.getBoundingClientRect()
+  if (!box.width || !box.height) return null
+  const axes = [
+    { from: 'left', to: 'right', overflow: 'overflowX', at: 'scrollLeft', length: 'scrollWidth', size: 'clientWidth' },
+    { from: 'top', to: 'bottom', overflow: 'overflowY', at: 'scrollTop', length: 'scrollHeight', size: 'clientHeight' },
+  ]
+  const frame = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
+  const shows = { ...frame }
+  const scrollers = []
+  const root = document.documentElement
+  const end = getComputedStyle(root).overflow === 'visible' ? document.body : root
+  for (let el = part.parentElement; el && el !== end; el = el.parentElement) {
+    const style = getComputedStyle(el)
+    const { left, top } = el.getBoundingClientRect()
+    const sides = { left: left + el.clientLeft, top: top + el.clientTop }
+    Object.assign(sides, { right: sides.left + el.clientWidth, bottom: sides.top + el.clientHeight })
+    const scrolls = axes.filter(axis => /auto|scroll/.test(style[axis.overflow]))
+    if (scrolls.length) scrollers.push({ el, sides, axes: scrolls })
+    for (const { from, to, overflow } of axes) {
+      if (style[overflow] === 'visible') continue
+      shows[from] = Math.max(shows[from], sides[from])
+      shows[to] = Math.min(shows[to], sides[to])
+    }
+  }
+  scrollers.push({ el: document.scrollingElement, sides: frame, axes })
+  const inside = ({ sides, axes }, moved = { left: 0, top: 0 }) =>
+    axes.every(({ from, to }) => box[from] - moved[from] >= sides[from] - 1 && box[to] - moved[from] <= sides[to] + 1)
+  const whole = scrollers.every(scroller => inside(scroller))
+  if (ms && !whole) {
+    const moved = { left: 0, top: 0 } // how far the scrollers inside one move the part
+    const ends = []
+    for (const scroller of scrollers) {
+      if (inside(scroller, moved)) continue
+      const { el, sides, axes } = scroller
+      const by = {}
+      for (const { from, to, at, length, size } of axes) {
+        const off = (box[from] + box[to] - sides[from] - sides[to]) / 2 - moved[from]
+        by[from] = Math.round(Math.max(-el[at], Math.min(el[length] - el[size] - el[at], off)))
+        moved[from] += by[from]
+      }
+      if (!by.left && !by.top) continue
+      const on = el === document.scrollingElement ? document : el
+      ends.push(new Promise(done => on.addEventListener('scrollend', done, { once: true })))
+      el.scrollBy({ ...by, behavior: 'smooth' })
+    }
+    await Promise.race([Promise.all(ends), new Promise(done => setTimeout(done, ms))])
+    return sight(part)
+  }
+  const middle = { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 }
+  return {
+    whole,
+    away: middle.x < 0 || middle.y < 0 || middle.x >= innerWidth || middle.y >= innerHeight ? middle : null,
+    x: Math.round((Math.max(box.left, shows.left) + Math.min(box.right, shows.right)) / 2),
+    y: Math.round((Math.max(box.top, shows.top) + Math.min(box.bottom, shows.bottom)) / 2),
+  }
 }
 
-// The page scrolls `part` into view, every scroller holding it: to the middle of the screen when it lies `away` from
-// it, else only as far as it then shows. It ends as the scroll ends, at once when nothing scrolls, as for a part the
-// page hides or covers where it already shows, and at the latest in `ms`.
-function scroll(part, { away, ms }) {
-  return new Promise(done => {
-    let moving = false
-    addEventListener('scroll', () => { moving = true }, { capture: true, once: true })
-    addEventListener('scrollend', done, { capture: true, once: true })
-    setTimeout(done, ms)
-    const to = away ? 'center' : 'nearest'
-    part.scrollIntoView({ block: to, inline: to, behavior: 'smooth' })
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => moving || done())))
-  })
+function lands(target, point, hover) {
+  return target.evaluate(actsOn, { ...point, acts: hover ? null : ACTS })
 }
 
-function lands(target, point) {
-  return target.evaluate(pressesPart, { ...point, acts: ACTS })
-}
-
-// Whether a press at x, y presses the part as Spec Chat's click on it does: what lies there is the part or inside it,
-// with nothing between that acts of its own.
-function pressesPart(part, { x, y, acts }) {
+// Whether the pointer at x, y acts on the part as Spec Chat's click on it does: what lies there is the part or inside
+// it, with nothing between that acts of its own, unless `acts` is none, as for a hover, which presses nothing.
+function actsOn(part, { x, y, acts }) {
   const hit = document.elementFromPoint(x, y)
-  const own = hit?.closest(acts)
+  const own = acts && hit?.closest(acts)
   return Boolean(hit && part.contains(hit) && (!own || own === part || !part.contains(own)))
 }
 
