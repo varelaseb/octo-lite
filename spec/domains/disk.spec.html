@@ -129,7 +129,7 @@
 
 <section data-anchor="scratch" id="scratch">
 <h2>Scratch</h2>
-<p data-anchor="scratch-folder" id="scratch-folder"><code>herdr-spawn</code> gives each agent it starts a scratch folder of its own, on disk in a folder of octo-lite's own at the top of the user's home folder, created empty, and exports it as <code>TMPDIR</code> into the agent's tab, as it exports the caller's <code>HOME</code>.
+<p data-anchor="scratch-folder" id="scratch-folder"><code>herdr-spawn</code> gives each agent it starts a scratch folder of its own, on disk in a folder of octo-lite's own at the top of the user's home folder, created empty, and exports it as <code>TMPDIR</code> into the agent's tab, as it exports the caller's <code>HOME</code>, or into the shell of the pane it starts the agent in, keeping what the folder holds.
 Only that user can write there, so no other user of the box can make, read, swap, or redirect an agent's folder.
 The folder's name is drawn from the agent's Herdr session and agent name.
 Its path is short, since a browser puts its socket under <code>TMPDIR</code> and fails to start once that path is too long: Chromium starts only while <code>TMPDIR</code> is 62 characters or fewer.
