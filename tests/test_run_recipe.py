@@ -42,7 +42,11 @@ def session(sid: int) -> list[int]:
     return sorted(found)
 
 
-class RecipeTest(unittest.TestCase):
+class Recipe(unittest.TestCase):
+    """The part's recipe, run in a lane's checkout on this checkout's lock."""
+
+    CPUS = 16  # the faked box's
+
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -56,25 +60,26 @@ class RecipeTest(unittest.TestCase):
         limited = heavy.replace("octo-lite-lock [asks] ", "")
         self.assertIn(limited, run, "the heavy job puts the lock before the run's own limit")
         self.runs = {False: run, True: run.replace(limited, heavy)}
-        # this checkout's lock, on a box of 16 CPUs and 64 GB, 62 GB free
+        # this checkout's lock, on a box of CPUS CPUs and 64 GB, 62 GB free
         meminfo = self.tmp / "meminfo"
         meminfo.write_text(f"MemTotal: {64 * 10**9 // 1024} kB\nMemFree: 1024 kB\n"
                            f"MemAvailable: {62 * 10**9 // 1024} kB\n")
         bin = self.tmp / "bin"
         bin.mkdir()
-        (bin / "octo-lite-lock").write_text(
-            f'#!/bin/sh\nexec {shlex.join([sys.executable, "-B", "-c", BOX, str(LOCK), "16", str(meminfo)])} "$@"\n')
+        lock = shlex.join([sys.executable, "-B", "-c", BOX, str(LOCK), str(self.CPUS), str(meminfo)])
+        (bin / "octo-lite-lock").write_text(f'#!/bin/sh\nexec {lock} "$@"\n')
         (bin / "octo-lite-lock").chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k != "BOX_HEAVY_CORES"}  # no outer job here
         self.env = {**env, "PATH": f"{bin}:{env['PATH']}", "XDG_STATE_HOME": str(self.tmp / "state")}
 
-    def start(self, lane: str, limit: str, heavy: bool) -> tuple[subprocess.Popen, Path]:
-        """Run NEVER in lane's checkout by the recipe, as a shell tool runs
-        it; the run and its checkout."""
+    def start(self, lane: str, limit: str, heavy: bool, command: str = NEVER,
+              asks: str = "") -> tuple[subprocess.Popen, Path]:
+        """Run command in lane's checkout by the recipe, a heavy job asking
+        asks, as a shell tool runs it; the run and its checkout."""
         folder = self.tmp / lane
         subprocess.run(["git", "init", "-q", str(folder)], check=True)
         run = (self.runs[heavy].replace("<name>", NAME).replace("<limit>", limit)
-               .replace("[asks] ", "").replace("<command>", NEVER))
+               .replace("[asks] ", asks and f"{asks} ").replace("<command>", command))
         with open(self.tmp / f"{lane}.out", "w") as out:
             proc = subprocess.Popen(["bash", "-c", f"{self.mkdir} && {run}"], cwd=folder, env=self.env,
                                     stdin=subprocess.DEVNULL, stdout=out, stderr=out)
@@ -102,13 +107,15 @@ class RecipeTest(unittest.TestCase):
             time.sleep(0.02)
         return int((folder / ".git/pids" / NAME).read_text()), int(started.read_text())
 
-    def left(self, sid: int, worker: int) -> list[int]:
-        """What still runs of session sid or of its worker, given a moment to end."""
+    def left(self, sid: int, *workers: int) -> list[int]:
+        """What still runs of session sid or of its workers, given a moment to end."""
         deadline = time.monotonic() + FAULT
-        while (procs := sorted({*session(sid), *filter(alive, [worker])})) and time.monotonic() < deadline:
+        while (procs := sorted({*session(sid), *filter(alive, workers)})) and time.monotonic() < deadline:
             time.sleep(0.02)
         return procs
 
+
+class RecipeTest(Recipe):
     def ends_at_its_limit(self, heavy: bool) -> None:
         # #acceptance-test-run-ends
         began = time.monotonic()
