@@ -29,6 +29,14 @@ NEVER = 'sh -c "sleep 86400 & echo \\$! > ran; wait"'
 NAME = "suite"
 
 
+def spans(anchor: str, *starts: str) -> list[str]:
+    """The part's rule at anchor, as its code: its first code span starting
+    with each of starts."""
+    rule = next(rule for rule in PART.read_text(encoding="utf-8").split("\n\n") if f"`{anchor}`" in rule)
+    code = re.findall(r"`([^`]+)`", rule)
+    return [next(span for span in code if span.startswith(start)) for start in starts]
+
+
 def session(sid: int) -> list[int]:
     """The live processes of session sid, as setsid starts a run in one."""
     found = []
@@ -53,10 +61,7 @@ class Recipe(unittest.TestCase):
         self.tmp = Path(tmp.name)
         # The part's rule, as its code: the folder it makes, a test run, a
         # heavy job's lock put before its limit, and the stop.
-        rule = next(rule for rule in PART.read_text(encoding="utf-8").split("\n\n") if "`#roles-test-run`" in rule)
-        code = re.findall(r"`([^`]+)`", rule)
-        pick = lambda start: next(span for span in code if span.startswith(start))
-        self.mkdir, run, heavy, self.stop = pick("mkdir "), pick("setsid "), pick("exec octo-lite-lock "), pick("kill ")
+        self.mkdir, run, heavy, self.stop = spans("#roles-test-run", "mkdir ", "setsid ", "exec octo-lite-lock ", "kill ")
         limited = heavy.replace("octo-lite-lock [asks] ", "")
         self.assertIn(limited, run, "the heavy job puts the lock before the run's own limit")
         self.runs = {False: run, True: run.replace(limited, heavy)}

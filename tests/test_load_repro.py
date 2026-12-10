@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_box_lock import FAULT
-from tests.test_run_recipe import NAME, PART, Recipe, session
+from tests.test_run_recipe import NAME, Recipe, session, spans
 
 # A test counting its runs beside it that fails the run its argument names, as
 # a time bound a busy box trips fails.
@@ -38,10 +38,7 @@ class LoadReproTest(Recipe):
         super().setUp()
         # The part's recipe, as its code: the script, and the asks and command
         # of the heavy job that runs it.
-        rule = next(rule for rule in PART.read_text(encoding="utf-8").split("\n\n") if "`#roles-load-repro`" in rule)
-        code = re.findall(r"`([^`]+)`", rule)
-        pick = lambda start: next(span for span in code if span.startswith(start))
-        self.script, self.asks, self.command = pick("for "), pick("--cores "), pick("sh ")
+        self.script, self.asks, self.command = spans("#roles-load-repro", "for ", "--cores ", "sh ")
         self.test = self.tmp / "test"
 
     def repro(self, test: str, runs: str, fails: str = "0", limit: str = "1h") -> tuple[subprocess.Popen, Path]:
