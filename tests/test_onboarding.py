@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_box_lock import DOCTOR
-from tests.test_herdr import FAKE_HERDR, PART, fake_herdr_env
+from tests.test_herdr import FAKE_HERDR, fake_herdr_env, part_handed
 from tests.test_install_keys import give_keys, install_command, main_installer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -333,6 +333,59 @@ class OnboardingTest(unittest.TestCase):
         ])
         self.assertIn("  gh: ok (99.0.0)", r.stdout)
 
+    def test_check_answers_within_its_hosts_limit_when_every_call_hangs(self):
+        """Project rule spec/domains/install.spec.html#acceptance-check-time: on
+        a box where every service the check asks and every tool whose version
+        it reads hangs, the check answers within the limit of annotateanything's
+        box read, names each on standard output as not answering and none as a
+        problem, and leaves none running. A change that makes the check call
+        another service adds its hanging stand-in to services; each tool with a
+        version floor hangs as the installer lists it."""
+        services = {"aside": "Aside sign-in not proved, Aside did not answer",
+                    "curl": f"X token not proved, X did not answer: {self.prefix / '.config/workbench/x.env'}"}
+        floors = re.findall(r'^  "([^":]+):([0-9.]+):', INSTALLER.read_text(), re.M)
+        self.assertIn(("python3", "3.12.0"), floors)
+        self.run_installer()
+        hang, hung = self.prefix.parent / "hang", self.prefix.parent / "hung"
+        hang.mkdir()
+        hung.mkdir()
+        for name in [*services, *(tool for tool, _ in floors)]:
+            # a tool runs as the box's own, or as its floor stub, for all but
+            # its version, since the check runs git and python3 itself
+            own = shutil.which(name, path=OFFLINE) if name not in services else None
+            (hang / name).write_text(
+                "#!/bin/sh\n"
+                + (f'[ "$*" = --version ] || exec {shlex.quote(own)} "$@"\n' if own else "")
+                + f'echo $$ >{shlex.quote(str(hung / name))}\nexec sleep 60\n')
+            (hang / name).chmod(0o755)
+        self.env["PATH"] = f"{hang}:{OFFLINE}"
+        started = time.monotonic()
+        # as the box read runs it: in its own session, with nothing on its input
+        r = subprocess.run([str(self.installer), "--prefix", str(self.prefix), "--check"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, env=self.env, start_new_session=True, timeout=60)
+        # annotateanything's box read stops a setup check READ_SPARE before its
+        # READ_LIMIT: 15 - 3 seconds (box_repos.py)
+        self.assertLess(time.monotonic() - started, 12, r.stdout)
+        self.assertEqual(problems(r), [], r.stderr)
+        for line in services.values():
+            self.assertIn(line, r.stdout.splitlines())
+        for tool, floor in floors:
+            self.assertIn(f"  {tool}: installed (did not answer, version unknown, need >= {floor})",
+                          r.stdout.splitlines())
+        self.assertCountEqual([p.name for p in hung.iterdir()], [*services, *(tool for tool, _ in floors)])
+
+        def running(record):
+            """Whether the stand-in that wrote RECORD runs still: its process
+            is there and has not ended."""
+            try:
+                return Path(f"/proc/{record.read_text().strip()}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            except FileNotFoundError:
+                return False
+        stopped = time.monotonic() + 5  # a stopped process may take a moment to end on a busy box
+        while (left := [record.name for record in hung.iterdir() if running(record)]) and time.monotonic() < stopped:
+            time.sleep(0.1)
+        self.assertEqual(left, [], "left running")
+
     def test_every_line_of_the_check_error_output_is_one_problem_with_its_fix(self):
         """Project rule spec/domains/install.spec.html#acceptance-check-lines:
         a box holding a problem of each feature the check verifies, and another
@@ -648,16 +701,17 @@ class AfterPullTest(unittest.TestCase):
             self.assertIn(f"dangling link (not ours): {link} -> {target}", r.stdout)
 
     def test_a_lane_worktrees_check_names_the_install_that_clears_its_lines(self):
-        # spec/domains/install.spec.html#install-check: the check reads
-        # Stageshow and the recorder in the worktree it ran from.
+        # spec/domains/install.spec.html#install-check: the check reads the
+        # recorder in the worktree it ran from, and Stageshow there, else
+        # main's, the box's.
         worktree = self.prefix.parent / "lane"
         self.git(self.clone, "worktree", "add", "-q", str(worktree))
         check = [str(worktree / "scripts/install-octo-lite"), "--check", "--prefix", str(self.prefix)]
         r = subprocess.run(check, capture_output=True, text=True, env=self.env)
         fix = install_command(worktree / "scripts/install-octo-lite", self.prefix)
-        self.assertEqual(r.stderr.splitlines()[-2:], [
-            f"prototype-video not installed: browser driver not installed; fix: {fix}",
-            f"Stageshow not installed: filming dependencies not installed; fix: {fix}"])
+        self.assertEqual(r.stderr.splitlines()[-1],
+                         f"prototype-video not installed: browser driver not installed; fix: {fix}")
+        self.assertNotIn("Stageshow not installed", r.stderr)
         self.run_ok(shlex.split(fix[1:-1]))
         r = subprocess.run(check, capture_output=True, text=True, env=self.env)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
@@ -708,6 +762,10 @@ class AfterPullTest(unittest.TestCase):
         # What the last spawned Claude read as its every-role part and model.
         return Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text()
 
+    def part(self, name="w1"):
+        # What a spawn hands agent name ahead of any operating model.
+        return part_handed(self.env, name)
+
     def test_set_operating_model_is_the_model_a_spawn_given_none_starts_with(self):
         # spec/domains/install.spec.html#acceptance-set-operating-model: the
         # file is in a worktree of the clone's repository, whose key is its
@@ -724,7 +782,7 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(self.onboarding.read_text()),
                          {**before, "operating_models": {"o/other": "/other/AGENTS.md", str(self.upstream): str(model)}})
         self.started(self.spawn("w1"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.handed(), self.part() + "\n# Model\n")
 
     def test_set_operating_model_of_a_file_in_no_repository_records_nothing(self):
         # spec/domains/install.spec.html#install-operating-model
@@ -746,7 +804,7 @@ class AfterPullTest(unittest.TestCase):
         r = self.set_model(others)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.started(self.spawn("w2"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.handed(), self.part("w2") + "\n# Model\n")
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
                          {str(self.upstream): str(model), "o/other": str(others)})
 
@@ -759,7 +817,7 @@ class AfterPullTest(unittest.TestCase):
         r = self.set_model(shared, "--project", self.clone)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.started(self.spawn("w1"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Shared\n")
+        self.assertEqual(self.handed(), self.part() + "\n# Shared\n")
         self.assertEqual(tomllib.loads(self.onboarding.read_text())["operating_models"],
                          {"o/other": str(shared), str(self.upstream): str(shared)})
 
@@ -779,7 +837,7 @@ class AfterPullTest(unittest.TestCase):
         out, err = spawn.communicate()
         self.assertEqual(spawn.returncode, 0, err)
         self.assertIn("operating_model=none", out)
-        self.assertEqual(self.handed(), PART.read_text())
+        self.assertEqual(self.handed(), self.part())
 
     def test_check_names_an_open_lanes_repository_left_to_another_repositorys_default(self):
         # spec/domains/install.spec.html#acceptance-check-operating-model: lanes
@@ -819,7 +877,7 @@ class AfterPullTest(unittest.TestCase):
         r = self.after_pull()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.started(self.spawn("w1"))
-        self.assertEqual(self.handed(), PART.read_text() + "\n# Default\n")
+        self.assertEqual(self.handed(), self.part() + "\n# Default\n")
         state = tomllib.loads(self.onboarding.read_text())
         self.assertEqual((state["operating_model"], state.get("operating_models")), (str(default), None))
 

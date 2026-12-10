@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+  html { height: 100%; overflow: hidden }
+  html[data-frame] { overflow: visible }
+  body { height: 100%; margin: 0; overflow: auto; font: 16px system-ui, sans-serif; background: #f6f6f4 }
+  .go { display: block; width: 600px; height: 80px; margin: 1500px 40px 600px; font: inherit; background: #fff }
+  .go.sent { background: #16a34a }
+</style>
+<!-- A body that scrolls, as html hides what overflows it, its button 1500 px down, which turns green once pressed.
+     With ?frame, html shows what overflows it, so the body's overflow is the frame's, and the frame scrolls. -->
+<button class="go" type="button">Go</button>
+<script>
+  if (new URLSearchParams(location.search).has('frame')) document.documentElement.dataset.frame = ''
+  const go = document.querySelector('.go')
+  go.addEventListener('click', () => go.classList.add('sent'))
+</script>
