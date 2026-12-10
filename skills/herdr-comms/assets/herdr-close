@@ -133,7 +133,7 @@ fi
 # its output goes to.
 tell() {
   local env argv
-  mapfile -d '' -t env <"/proc/$1/environ" && mapfile -d '' -t argv <"/proc/$1/cmdline" || return 0
+  mapfile -d '' -t env 2>/dev/null <"/proc/$1/environ" && mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline" || return 0
   (cd / && env -i "${env[@]}" HERDR_CLOSE_KEPT=1 setsid -f "$here/herdr-close" "$1" "$pane" \
     "Your test kept running through your park has ended: ${argv[*]}, run in $(readlink "/proc/$1/cwd"); read how it went in $(readlink "/proc/$1/fd/1")." \
     </dev/null >/dev/null 2>&1)
@@ -186,7 +186,7 @@ lane() {
 recorded() {
   local git tmp
   git="$(git -C "/proc/$1/cwd" rev-parse --absolute-git-dir 2>/dev/null)"
-  tmp="$(tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | sed -n 's/^TMPDIR=//p')"
+  tmp="$(tr '\0' '\n' 2>/dev/null <"/proc/$1/environ" | sed -n 's/^TMPDIR=//p')"
   grep -sqxF "$1" -- "$git"/pids/* "$tmp"/pids/*
 }
 

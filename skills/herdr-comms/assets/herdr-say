@@ -24,10 +24,17 @@
 # capped, about two hours in all. The error names no time it clears.
 # Codex and pi keep no Claude session: the state change alone confirms.
 #
+# A prompt Herdr reports stalled (agent_prompt_stalled: typed, no turn seen)
+# to a Claude agent landed when its transcript shows it taken in; else Enter
+# once in the agent's input submits it where it sits typed, and the transcript
+# decides again (spec/domains/herdr-transport.spec.html#transport-say-stalled).
+# A stall to Codex or pi fails.
+#
 # Exit codes are the contract callers rely on, including
 # `herdr-wake`, Spec Chat's wake provider:
-#   0   delivered, and Herdr observed the agent change state; a Claude agent
-#       also processed it
+#   0   delivered: Herdr observed the agent change state, or a Claude agent's
+#       transcript shows a stalled prompt taken in; a Claude agent also
+#       processed it
 #   69  not processed: a Claude agent's turn died on an API rate limit at every
 #       send; stderr names the target, the number of sends, the last API error;
 #       every re-send is already spent, so the caller never sends it again
@@ -95,13 +102,22 @@ prompt() {
 code() { jq -r '.error.code // empty' <<<"$out" 2>/dev/null || true; }
 # Exit unless the last prompt landed. A blocked target is a retry, not a
 # failure: it is sitting on a dialog and Herdr correctly declined to type past it.
+# A stalled prompt to a Claude agent is decided as the header says.
 landed() {
   [[ "$rc" == 0 ]] && return
   [[ "$(code)" == agent_blocked ]] && {
     echo "herdr-say: $target is blocked on interactive input; not delivered" >&2; exit 75; }
+  if [[ "$(code)" == agent_prompt_stalled ]] && pane="$(herdr agent get "$name" 2>/dev/null |
+      jq -r '.result.agent.pane_id // empty')" && "$here/herdr-claude-session" "$pane" >/dev/null; then
+    taken && return
+    herdr agent send-keys "$name" enter >/dev/null 2>&1 || :
+    taken && return
+    echo "herdr-say: $target: message never taken in; its prompt stalled, unsent after Enter" >&2; exit 1
+  fi
   printf '%s\n' "$out" >&2
   exit "$rc"
 }
+taken() { local r; r="$(reply "$pane")" && [[ "$r" != '"queued"' ]]; }
 # The last send's reply in the transcript of pane $1's Claude session: the
 # first reply after the record carrying the message since the send, a user
 # record or the queued_command a running turn took it in by, either may wrap
@@ -111,8 +127,9 @@ landed() {
 # the message is enqueued behind a turn Herdr shows running (working, or
 # blocked on a dialog). Claude takes it in at once when that turn ends, so once
 # Herdr shows the turn ended or Claude gone, the same few seconds decide.
-# Prints the reply, or "queued" for a message never taken in; fails for no
-# reply or no Claude session. A transcript is null until a fresh agent's first message lands, and
+# Prints the reply, "taken" for a message taken in with no reply yet, or
+# "queued" for one never taken in; fails for a message the transcript does not
+# hold, or no Claude session. A transcript is null until a fresh agent's first message lands, and
 # is read from its tail: it grows to hundreds of MB, and a take-in lands
 # within 20 lines of its enqueue.
 reply() {
@@ -125,12 +142,12 @@ reply() {
       [inputs | select(.timestamp >= $at)] as $t
       | ($t | map(.type == "user" and (.message.content | carries)
           or .attachment.type == "queued_command" and (.attachment.prompt | carries)) | index(true)) as $i
-      | if $i then first($t[$i:][] | select(.type == "assistant" and .isSidechain == false)) // empty
+      | if $i then first($t[$i:][] | select(.type == "assistant" and .isSidechain == false)) // "taken"
         elif any($t[]; .operation == "enqueue" and (.content | carries)) then "queued" else empty end' 2>/dev/null)"
     case "$r" in
       '"queued"') herdr agent get "$1" 2>/dev/null |
           jq -e '.result.agent.agent_status | IN("working", "blocked")' >/dev/null || n=$((n + 1)) ;;
-      '') n=$((n + 1)) ;;
+      ''|'"taken"') n=$((n + 1)) ;;
       *) break ;;
     esac
     sleep 0.5
@@ -141,7 +158,7 @@ limited() {
   r="$(reply "$pane")" || return 1
   [[ "$r" != '"queued"' ]] || {
     echo "herdr-say: $target: message never taken in; its running turn ended or its Claude exited first" >&2; exit 1; }
-  [[ "$(jq -r .error <<<"$r")" == rate_limit ]]
+  [[ "$(jq -r '.error?' <<<"$r")" == rate_limit ]]
 }
 
 # One send, the first and every re-send: the message goes to $name, resuming
