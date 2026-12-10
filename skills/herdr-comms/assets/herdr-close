@@ -80,12 +80,13 @@ roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
 scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:xdigit:]]) ]] || return 0; done; return 1; }
 
 # True when a live process that command $2 does not pick by its pid has folder
-# $1, or a folder under it, as its working folder or TMPDIR.
+# $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
+# process table anew, so a process since exited, reaped or not, counts no more.
 used() {
   local dir pid
   while IFS=$'\t' read -r dir pid; do
     [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
-  done < <(find /proc/[0-9]* -maxdepth 1 -name cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
+  done < <(find /proc/[0-9]*/cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
            grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
              sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')
   return 1
@@ -107,27 +108,23 @@ if [[ -n "${HERDR_CLOSE_AGEING:-}" ]]; then
 fi
 age() { ! scratched "${TMPDIR:-}" || HERDR_CLOSE_AGEING=1 setsid -f "$here/herdr-close" </dev/null >/dev/null 2>&1; }
 
-# True when process $1 is a herdr-await of the caller's pane on one of $agents,
-# names and pane ids one per line: it leads its process group and carries
-# HERDR_AWAIT_ON=<that name or pane id>.
-awaits() {
-  local vars v
-  mapfile -d '' vars 2>/dev/null <"/proc/$1/environ" || return
-  for v in "${vars[@]}"; do
-    [[ "$v" == HERDR_AWAIT_ON=* ]] && grep -qxF -e "${v#*=}" <<<"$agents" &&
-      ours "/proc/$1/environ" "HERDR_PANE_ID=${HERDR_PANE_ID:-}" && return
-  done
-  return 1
-}
+# The lines a herdr-await on one of $agents, names and pane ids one per line,
+# carries: HERDR_AWAIT_ON=<that name or pane id>. It leads its process group.
+awaited() { sed 's/^/HERDR_AWAIT_ON=/' <<<"$agents"; }
+# True when process $1 is of the caller's pane.
+callers() { ours "/proc/$1/environ" "HERDR_PANE_ID=${HERDR_PANE_ID:-}"; }
 
-# End each process $1 picks; given -, all of its process group.
+# End each process whose environ holds one of lines $1 whole and that check $2
+# picks; given $3 -, all of its process group. One read of the process table
+# finds those, so the check, which forks, runs only on them: run over every
+# process, it takes seconds on a loaded box.
 ended=()
 sweep() {
   local env pid
-  for env in /proc/[0-9]*/environ; do
+  while IFS= read -r env; do
     pid="${env#/proc/}"; pid="${pid%/environ}"
-    "$1" "$pid" && kill -TERM -- "${2:-}$pid" 2>/dev/null && ended+=("$pid")
-  done
+    "$2" "$pid" && kill -TERM -- "${3:-}$pid" 2>/dev/null && ended+=("$pid")
+  done < <(grep -lzxF -e "$1" /proc/[0-9]*/environ 2>/dev/null)
 }
 # Until what it ended has exited, since a dying browser still writes to its
 # scratch, or 5s; a zombie has exited.
@@ -168,7 +165,7 @@ if [[ "${1:-}" == --park ]]; then
   # The processes under process $1: the agent's Claude, what it runs, theirs.
   under() { local c; for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do echo "$c"; under "$c"; done; }
   # The caller's own waits on the agent end first, so none sees it gone.
-  sweep awaits -
+  sweep "$(awaited)" callers -
   run=("$(jq -r .pid <<<"$session")" $(under "$shell"))
   kill -TERM "${run[@]}" 2>/dev/null
   ended+=("${run[@]}")
@@ -214,10 +211,10 @@ trees="$(herdr pane list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
   while IFS= read -r dir; do lane "$dir"; done 2>/dev/null | sort -u)"
 
 # Its own awaits end before the close, so none waits again on a closed agent.
-sweep awaits -
+sweep "$(awaited)" callers -
 rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
-sweep tagged
+sweep "$tag=$id" tagged
 exited
 # Each, unless a live process outside what it closed still uses it: one inside
 # it still running at 5s keeps none.
