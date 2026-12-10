@@ -339,7 +339,7 @@ class OnboardingTest(unittest.TestCase):
         it reads hangs, the check answers within the limit of annotateanything's
         box read, names each on standard output as not answering and none as a
         problem, and leaves none running. A change that makes the check call
-        another service adds its hanging stand-in to SERVICES; each tool with a
+        another service adds its hanging stand-in to services; each tool with a
         version floor hangs as the installer lists it."""
         services = {"aside": "Aside sign-in not proved, Aside did not answer",
                     "curl": f"X token not proved, X did not answer: {self.prefix / '.config/workbench/x.env'}"}
