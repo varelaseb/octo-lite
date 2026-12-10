@@ -19,13 +19,13 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.test_box_lock import BOX, LOCK, alive
+from tests.test_box_lock import BOX, FAULT, LOCK, alive
 
 ROOT = Path(__file__).resolve().parents[1]
 PART = ROOT / "agents/parts/every-role.md"
 # A test that never finishes, holding a worker as a test runner does: the same
-# command in every lane, its file written in the folder it runs in.
-NEVER = 'sh -c "sleep 600 & touch ran; wait"'
+# command in every lane, recording the worker it started in the folder it runs in.
+NEVER = 'sh -c "sleep 86400 & echo \\$! > ran; wait"'
 NAME = "suite"
 
 
@@ -82,29 +82,30 @@ class RecipeTest(unittest.TestCase):
         return proc, folder
 
     def end(self, proc: subprocess.Popen, folder: Path) -> None:
-        """Kill what a failed test leaves of the run in folder, by its record."""
+        """Kill what the test leaves of the run in folder, by its record: a
+        failed test's run, or one whose limit is not under test."""
         if (record := folder / ".git/pids" / NAME).exists():
             for pid in session(int(record.read_text())):
                 try:
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-        proc.wait(30)
+        proc.wait(FAULT)
 
-    def ran(self, folder: Path) -> int:
-        """The session of the run in folder, once its command runs."""
-        record, deadline = folder / ".git/pids" / NAME, time.monotonic() + 30
-        while not ((folder / "ran").exists() and record.exists()):
+    def ran(self, folder: Path) -> tuple[int, int]:
+        """The session of the run in folder and the worker its command
+        recorded, once recorded: the record is written before the command
+        runs, so its limit may end the run before this reads them."""
+        started, deadline = folder / "ran", time.monotonic() + FAULT
+        while not (started.exists() and started.read_text().endswith("\n")):
             self.assertLess(time.monotonic(), deadline, f"the run in {folder} never ran")
             time.sleep(0.02)
-        sid = int(record.read_text())
-        self.assertGreaterEqual(len(session(sid)), 3, "its limit or lock, the test, and its worker")
-        return sid
+        return int((folder / ".git/pids" / NAME).read_text()), int(started.read_text())
 
-    def left(self, sid: int) -> list[int]:
-        """What still runs of session sid, given a moment to end."""
-        deadline = time.monotonic() + 5
-        while (procs := session(sid)) and time.monotonic() < deadline:
+    def left(self, sid: int, worker: int) -> list[int]:
+        """What still runs of session sid or of its worker, given a moment to end."""
+        deadline = time.monotonic() + FAULT
+        while (procs := sorted({*session(sid), *filter(alive, [worker])})) and time.monotonic() < deadline:
             time.sleep(0.02)
         return procs
 
@@ -112,21 +113,24 @@ class RecipeTest(unittest.TestCase):
         # #acceptance-test-run-ends
         began = time.monotonic()
         proc, folder = self.start("lane", "2s", heavy)
-        sid = self.ran(folder)
-        self.assertEqual(proc.wait(30), 124, (self.tmp / "lane.out").read_text())  # timeout's, at its limit
+        sid, worker = self.ran(folder)
+        self.assertEqual(proc.wait(FAULT), 124, (self.tmp / "lane.out").read_text())  # timeout's, at its limit
         self.assertGreaterEqual(time.monotonic() - began, 2)
-        self.assertEqual(self.left(sid), [], "no process of the run is left")
+        self.assertEqual(self.left(sid, worker), [], "no process of the run is left, its worker either")
 
     def stops_alone(self, heavy: bool) -> None:
-        # #acceptance-test-run-stop, #acceptance-test-run-stop-lock
-        mine, folder = self.start("mine", "60s", heavy)
-        _, other = self.start("other", "60s", heavy)
-        sid, other_sid = self.ran(folder), self.ran(other)
+        # #acceptance-test-run-stop, #acceptance-test-run-stop-lock: neither
+        # limit is under test, so neither may fire first; cleanup ends the
+        # other run by its record.
+        mine, folder = self.start("mine", "1h", heavy)
+        _, other = self.start("other", "1h", heavy)
+        (sid, worker), (other_sid, other_worker) = self.ran(folder), self.ran(other)
         running = session(other_sid)
+        self.assertIn(other_worker, running, "the other lane's record names its run")
         stop = self.stop.replace("<file>", shlex.quote(str(folder / ".git/pids" / NAME)))
         subprocess.run(["bash", "-c", stop], cwd=folder, env=self.env, check=True)
-        mine.wait(30)
-        self.assertEqual(self.left(sid), [], "every process of the stopped run ends")
+        mine.wait(FAULT)
+        self.assertEqual(self.left(sid, worker), [], "every process of the stopped run ends")
         self.assertEqual([pid for pid in running if alive(pid)], running, "the other lane's run runs on")
 
     def test_a_run_that_never_finishes_ends_at_its_limit_with_nothing_left(self):
