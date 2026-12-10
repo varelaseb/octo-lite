@@ -36,6 +36,8 @@ live Herdr 0.9.0:
     it work though it never processed the message
   * a message queued behind a running turn may never be taken in, and Claude
     records a slash command transformed, never as typed
+  * Herdr reports a prompt stalled that the agent took in all the same, or
+    that sits typed in its input, unsent
   * a wake send outliving Spec Chat's bound fails after Spec Chat counted it
     sent, so only the operator can be told
   * a box that protects its Herdr server from the out-of-memory killer passes
@@ -153,6 +155,53 @@ booted() {
   if ((n > 1)); then echo "$((n - 1)) $rec" >"$FAKE_CLAUDES.booting"; return; fi
   jq -c '.status = "idle"' "$rec" >"$rec.new" && mv "$rec.new" "$rec" && rm "$FAKE_CLAUDES.booting"
 }
+# A Claude agent taking in message $1.
+# FAKE_REPLIES: one line per message, the Claude agent's reply that its
+# transcript FAKE_TRANSCRIPT records after the record carrying the message,
+# as Claude does: rate_limit, ok, or none. Two words pose a target already
+# working: the message is enqueued, the running turn's reply (the first)
+# lands at once, and the message is taken in later, its reply the second:
+# mid-turn after an ok, at the turn's end after a rate_limit; a second
+# exit: the turn ends, or Claude exits, before taking it in.
+# FAKE_TRANSCRIPT.later holds what lands later, one line per wait (sleep),
+# a blank line the running turn's time.
+# A slash command's user record is Claude's: its name and args in tags.
+take_in() {
+  [[ -n "${FAKE_REPLIES:-}" ]] || return 0
+  local first second text="$1" said="$1" cmd args submitted
+  read -r first second <"$FAKE_REPLIES" || true; sed -i 1d "$FAKE_REPLIES"
+  mkdir -p "$(dirname "$FAKE_TRANSCRIPT")"
+  at() { date -u +%FT%T.%3NZ; }
+  record() { jq -nc --arg m "$text" --arg s "$said" --arg at "$(at)" "{isSidechain: false, timestamp: \$at} + $1"; }
+  reply() { case "$1" in
+      rate_limit) record '{type: "assistant", isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429, message: {content: [{type: "text", text: "API Error: Request rejected (429) · All credentials are cooling down"}]}}' ;;
+      ok) record '{type: "assistant", message: {content: [{type: "text", text: "on it"}]}}' ;;
+    esac; }
+  if [[ "$text" == /* ]]; then
+    cmd="${text%% *}" args="${text#"${text%% *}"}"
+    said="<command-name>$cmd</command-name>
+        <command-message>${cmd#/}</command-message>
+        <command-args>${args# }</command-args>"
+  fi
+  if [[ -z "$second" ]]; then
+    { record '{type: "user", message: {role: "user", content: $s}}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
+  else
+    submitted="$(at)"
+    { record '{type: "queue-operation", operation: "enqueue", content: $m}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
+    { printf '\n%.0s' {1..12}
+      if [[ "$second" == exit ]]; then
+        :
+      elif [[ "$first" == ok ]]; then
+        record '{type: "queue-operation", operation: "remove", reason: "absorbed_mid_turn", content: $m}'
+        record '{type: "user", message: {role: "user", content: [{type: "tool_result", content: "done"}]}}'
+        record "{type: \"attachment\", attachment: {type: \"queued_command\", prompt: \$m}, timestamp: \"$submitted\"}"
+      else
+        record '{type: "queue-operation", operation: "dequeue"}'
+        record '{type: "user", message: {role: "user", content: $s}}'
+      fi
+      reply "$second"; } >>"$FAKE_TRANSCRIPT.later"
+  fi
+}
 
 case "$sub" in
   "workspace create")
@@ -259,9 +308,14 @@ case "$sub" in
     esac
     echo '{"result":{}}' ;;
   "agent send-keys")
-    # A blocked agent refuses agent-level input; the dialog must be answered at
-    # the pane. Failing here keeps the wrappers honest about which one they use.
-    echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:send-keys"}' >&2; exit 1 ;;
+    # An agent on a dialog refuses agent-level input; the dialog must be answered
+    # at the pane. Failing here keeps the wrappers honest about which one they use.
+    if [[ "$(dialog_state)" != none ]] || blocked "$3"; then
+      echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:send-keys"}' >&2; exit 1
+    fi
+    # Enter submits what sits typed in its input.
+    if [[ "$4" == enter && -s "${FAKE_PROMPT:-}" ]]; then take_in "$(cat "$FAKE_PROMPT")"; : >"$FAKE_PROMPT"; fi
+    echo '{"result":{}}' ;;
   "agent get")
     # FAKE_NEVER_READY poses an agent that starts but never reports a session,
     # which is the window in which a prompt is silently lost.
@@ -298,57 +352,20 @@ case "$sub" in
       echo '{"error":{"code":"agent_blocked","message":"requires interactive input"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
     # Typed into a Claude still booting, the message stays in its prompt unsubmitted.
+    # FAKE_PROMPT_STALLED poses Herdr seeing no turn start, the message:
+    # taken, taken in all the same; typed, kept typed in the agent's input
+    # (FAKE_PROMPT) until an Enter submits it; else never submitted.
     if [[ -n "${FAKE_PROMPT_STALLED:-}" || -e "$FAKE_CLAUDES.booting" ]]; then
+      case "${FAKE_PROMPT_STALLED:-}" in
+        taken) take_in "$4" ;;
+        typed) printf '%s' "$4" >>"$FAKE_PROMPT" ;;
+      esac
       echo '{"error":{"code":"agent_prompt_stalled","message":"no reaction"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
     if [[ -n "${FAKE_PROMPT_NOT_FOUND:-}" ]]; then
       echo '{"error":{"code":"agent_not_found","message":"not found"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
-    # FAKE_REPLIES: one line per prompt, the Claude agent's reply that its
-    # transcript FAKE_TRANSCRIPT records after the record carrying the message,
-    # as Claude does: rate_limit, ok, or none. Two words pose a target already
-    # working: the message is enqueued, the running turn's reply (the first)
-    # lands at once, and the message is taken in later, its reply the second:
-    # mid-turn after an ok, at the turn's end after a rate_limit; a second
-    # exit: the turn ends, or Claude exits, before taking it in.
-    # FAKE_TRANSCRIPT.later holds what lands later, one line per wait (sleep),
-    # a blank line the running turn's time.
-    # A slash command's user record is Claude's: its name and args in tags.
-    if [[ -n "${FAKE_REPLIES:-}" ]]; then
-      read -r first second <"$FAKE_REPLIES" || true; sed -i 1d "$FAKE_REPLIES"
-      mkdir -p "$(dirname "$FAKE_TRANSCRIPT")"
-      at() { date -u +%FT%T.%3NZ; }
-      record() { jq -nc --arg m "$text" --arg s "$said" --arg at "$(at)" "{isSidechain: false, timestamp: \$at} + $1"; }
-      reply() { case "$1" in
-          rate_limit) record '{type: "assistant", isApiErrorMessage: true, error: "rate_limit", apiErrorStatus: 429, message: {content: [{type: "text", text: "API Error: Request rejected (429) · All credentials are cooling down"}]}}' ;;
-          ok) record '{type: "assistant", message: {content: [{type: "text", text: "on it"}]}}' ;;
-        esac; }
-      text="$4" said="$4"
-      if [[ "$text" == /* ]]; then
-        cmd="${text%% *}" args="${text#"${text%% *}"}"
-        said="<command-name>$cmd</command-name>
-            <command-message>${cmd#/}</command-message>
-            <command-args>${args# }</command-args>"
-      fi
-      if [[ -z "$second" ]]; then
-        { record '{type: "user", message: {role: "user", content: $s}}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
-      else
-        submitted="$(at)"
-        { record '{type: "queue-operation", operation: "enqueue", content: $m}'; reply "$first"; } >>"$FAKE_TRANSCRIPT"
-        { printf '\n%.0s' {1..12}
-          if [[ "$second" == exit ]]; then
-            :
-          elif [[ "$first" == ok ]]; then
-            record '{type: "queue-operation", operation: "remove", reason: "absorbed_mid_turn", content: $m}'
-            record '{type: "user", message: {role: "user", content: [{type: "tool_result", content: "done"}]}}'
-            record "{type: \"attachment\", attachment: {type: \"queued_command\", prompt: \$m}, timestamp: \"$submitted\"}"
-          else
-            record '{type: "queue-operation", operation: "dequeue"}'
-            record '{type: "user", message: {role: "user", content: $s}}'
-          fi
-          reply "$second"; } >>"$FAKE_TRANSCRIPT.later"
-      fi
-    fi
+    take_in "$4"
     echo "delivered $3 $4" >>"$FAKE_LOG"
     echo '{"result":{"agent":{"agent_status":"working"}}}' ;;
   "agent wait")
@@ -2168,6 +2185,45 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(self.sends("implementer-ann-1"), 1)
             self.log.unlink()
 
+    def test_say_counts_a_stalled_prompt_its_transcript_shows_taken_in_delivered(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-taken-in:
+        # Herdr sees no turn start though the worker took the message in, its
+        # reply landed or still to come, so no key is pressed; its reply
+        # decides it as any send's, a rate limit sent again.
+        for i, replies in enumerate((("ok",), ("none",), ("rate_limit", "ok"))):
+            r = self.say_to_claude(*replies, pane=f"w{i}:p1", FAKE_PROMPT_STALLED="taken")
+            self.assertEqual((r.returncode, r.stderr), (0, ""), replies)
+            self.assertEqual(self.sends("implementer-ann-1"), len(replies))
+            self.assertNotIn("send-keys", self.calls())
+            self.log.unlink()
+
+    def test_say_submits_a_stalled_prompt_left_typed_with_one_enter(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-unsent:
+        # the message sits typed in the worker's input; one Enter, typing no
+        # text, submits it, and the worker takes it in once and replies.
+        typed = Path(self.tmp.name) / "input"
+        r = self.say_to_claude("ok", FAKE_PROMPT_STALLED="typed", FAKE_PROMPT=str(typed))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.sends("implementer-ann-1"), 1)
+        self.assertEqual(self.calls().count("send-keys"), 1)
+        self.assertIn("agent send-keys implementer-ann-1 enter\n", self.calls())
+        self.assertEqual(typed.read_text(), "")
+        transcript = Path(f"{self.env['HOME']}/.claude/projects/-p-s-1/s-1.jsonl")
+        records = [json.loads(line) for line in transcript.read_text().splitlines()]
+        self.assertEqual([(x["type"], x.get("message", {}).get("content")) for x in records],
+                         [("user", "review ANN-1"), ("assistant", [{"type": "text", "text": "on it"}])])
+
+    def test_say_fails_a_stalled_prompt_enter_does_not_submit(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-never:
+        # the worker's input never submits what is typed into it, so after one
+        # Enter its transcript still holds no record of the message.
+        r = self.say_to_claude("ok", FAKE_PROMPT_STALLED="1")
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, r"^herdr-say: implementer-ann-1: message never taken in\b[^\n]*\n$")
+        self.assertEqual(self.sends("implementer-ann-1"), 1)
+        self.assertEqual(self.calls().count("send-keys"), 1)
+        self.assertIn("agent send-keys implementer-ann-1 enter\n", self.calls())
+
     def test_say_judges_a_slash_command_by_the_record_claude_makes_of_it(self):
         # Claude records /goal ARGS as its name and args in tags, so a /goal
         # whose turn dies on a rate limit is sent again like any message.
@@ -3046,9 +3102,21 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.wake(*send, status="working").returncode, 75)
         self.assertNotIn("agent prompt", self.log.read_text())
         self.assertEqual(self.wake(*send, FAKE_PROMPT_BLOCKED="1").returncode, 75)
-        self.assertEqual(self.wake(*send, FAKE_PROMPT_STALLED="1").returncode, 0)
         self.assertNotIn(self.wake(*send, FAKE_PROMPT_NOT_FOUND="1").returncode, (0, 75))
         self.assertNotIn(self.wake(*send, pane="w1:p9").returncode, (0, 75))
+
+    def test_wake_send_counts_a_stalled_hand_off_sent_only_once_taken_in(self):
+        # spec/domains/herdr-transport.spec.html#transport-wake-bound: a stall
+        # is no exception, herdr-wake returns herdr-say's exit. An owner with
+        # no Claude session (Codex, pi) fails, no key pressed; a Claude owner
+        # whose transcript shows the hand-off taken in counts it sent.
+        send = ("send", "w1:p1", "a.spec.html", "m")
+        r = self.wake(*send, FAKE_PROMPT_STALLED="1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertRegex(r.stderr, r'^herdr-wake: [^\n]*"agent_prompt_stalled"[^\n]*\n$')
+        self.assertNotIn("send-keys", self.calls())
+        r = self.wake(*send, FAKE_PROMPT_STALLED="taken", **self.replying("ok"))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def test_wake_reaches_an_owner_in_the_session_it_names(self):
         # spec/domains/herdr-transport.spec.html#acceptance-session-wake-owner:
