@@ -30,7 +30,9 @@ CHECK = ROOT / "scripts/octo-lite-decision-check"
 # The human's own key, already in the box's authorized keys: kept byte for byte.
 HUMAN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGh1bWFuLW93bi1rZXktb24tdGhlLWJveC14eHh4eHg human@mac\n"
 ASIDE_VARIABLES = ("ASIDE_STUB", "ASIDE_EMAIL", "ASIDE_DOOR", "XDG_STATE_HOME", "HERDR_SESSION", "HERDR_PANE_ID",
-                   "HERDR_SOCKET_PATH")
+                   "HERDR_SOCKET_PATH", "OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
+RULES = (ROOT / "agents/parts/aside.md").read_text().strip()
+NONE = "This box names no browser agent entries."
 
 
 class StubCase(unittest.TestCase):
@@ -122,7 +124,9 @@ echo '{agent}'
         [task] = self.tasks()
         box = socket.gethostname()
         door = "ssh -i ~/.ssh/octo-lite-door -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new agent@box.example"
-        header, message, footer = task.split("\n\n", 2)
+        before, message, footer = task.split("\n---\n")
+        header = before.split("\n\n")[0]
+        message = message.strip()
         self.assertRegex(header.splitlines()[0], rf"^From the box {re.escape(box)} \(agent@box\.example\), through"
                                                  r" octo-lite's Aside route, at \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$")
         self.assertEqual(header.splitlines()[1:], [
@@ -153,6 +157,54 @@ echo '{agent}'
         self.assertIn("StrictHostKeyChecking=accept-new agent@box.example default/ops-1` with your message", operator[1])
         self.assertEqual(outside[0], "Sent by an agent outside Herdr, whose messages the box's fleet operator takes.")
         self.assertIn("StrictHostKeyChecking=accept-new agent@box.example` with your message", outside[1])
+
+    def model(self, text: str) -> None:
+        """The sender was handed an operating model holding TEXT."""
+        model = self.tmp / "AGENTS.md"
+        model.write_text(text)
+        self.env["OCTO_LITE_OPERATING_MODEL"] = str(model)
+
+    def test_the_task_opens_with_the_rules_then_the_entries_then_the_message(self) -> None:
+        # #acceptance-aside-rules-open, #aside-route-names, #aside-rules-entries:
+        # the part, then the model's Browser agent section through the next
+        # heading of its level or above, ahead of the message
+        entries = ("## Browser agent\n\nTest identity dev@example.com on staging.example.com, 1Password"
+                   ' ("use 1Password for dev@", 2026-12-09).\n\n### Hosts\n\nstaging.example.com is staging.')
+        self.model(f"# Operating model\n\n## Sources\n\nLinear.\n\n{entries}\n\n## Runtime\n\nNot Aside's.\n")
+        self.route("Add the fixture staging-db.")
+        [task] = self.tasks()
+        header = task.split("\n\n")[0]
+        self.assertTrue(task.startswith(f"{header}\n\n{RULES}\n\n{entries}\n\n---\nAdd the fixture staging-db.\n\n"),
+                        task)
+        self.assertNotIn("Linear.", task)
+        self.assertNotIn("Not Aside's.", task)
+
+    def test_no_model_or_no_section_names_no_entries(self) -> None:
+        # #aside-rules-entries: no model handed, its file gone, or a model
+        # with no Browser agent section
+        self.route("Add the fixture staging-db.")
+        self.env["OCTO_LITE_OPERATING_MODEL"] = str(self.tmp / "gone.md")
+        self.route("Add the fixture staging-db.")
+        self.model("# Operating model\n\n## Browser agents elsewhere\n\nNone here.\n\n## Runtime\n\nNot Aside's.\n")
+        self.route("Add the fixture staging-db.")
+        for task in self.tasks():
+            header = task.split("\n\n")[0]
+            self.assertTrue(task.startswith(f"{header}\n\n{RULES}\n\n{NONE}\n\n---\nAdd the fixture staging-db.\n\n"),
+                            task)
+
+    def test_an_answer_carries_neither_rules_nor_entries(self) -> None:
+        # #aside-route-names: an answer that continues a task carries neither again
+        self.model("# Operating model\n\n## Browser agent\n\nTest identity dev@example.com.\n")
+        self.stub_file("answer.1", "Question: which region is staging-db for?")
+        self.route("Add the fixture staging-db.")
+        r = self.route("eu-west.", "--answer", "ses_stub1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        task, answer = self.tasks()
+        self.assertIn(f"{RULES}\n\n## Browser agent\n\nTest identity dev@example.com.\n\n---\n", task)
+        self.assertTrue(answer.startswith("Its sender answers your question"), answer)
+        self.assertNotIn(RULES.splitlines()[0], answer)
+        self.assertNotIn("Browser agent", answer)
+        self.assertNotIn("dev@example.com", answer)
 
     def test_a_question_prints_how_to_answer_and_the_answer_continues_its_task(self) -> None:
         # #acceptance-aside-question, #acceptance-aside-continue,

@@ -239,7 +239,15 @@ on the route's standard input. It prints `aside session <id>` on stderr once
 the task starts, and Aside's answer on stdout once it ends, exiting 0 when
 Aside's last line is `Done`, 1 when not, and 75 when Aside was not reached
 within its bound, 12 hours, a sleeping Mac included. Each task's header names
-its sender, `<Herdr session>/<agent name>`, its lane, and the box. A last line
+its sender, `<Herdr session>/<agent name>`, its lane, and the box. After it
+come [Aside's standing rules](spec/domains/aside.spec.html#aside-rules),
+[`agents/parts/aside.md`](agents/parts/aside.md), then the
+[box's entries](spec/domains/aside.spec.html#aside-rules-entries): the section
+of the sender's operating model under the Markdown heading reading
+`Browser agent`, at any level, through the next heading of its level or above;
+with no such section, one line saying the box names none. Then the job, written
+as the [browser job](spec/domains/octo-lite.spec.html#gates-browser-job) rule
+says. An answer that continues a task carries neither again. A last line
 `Question: ...` ends the report with the route command, `--answer <id>`, that
 continues that task with the sender's answer. Aside answers a box through its
 door, [`octo-lite-aside-door`](scripts/octo-lite-aside-door): the agent's name
