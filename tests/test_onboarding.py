@@ -333,6 +333,59 @@ class OnboardingTest(unittest.TestCase):
         ])
         self.assertIn("  gh: ok (99.0.0)", r.stdout)
 
+    def test_check_answers_within_its_hosts_limit_when_every_call_hangs(self):
+        """Project rule spec/domains/install.spec.html#acceptance-check-time: on
+        a box where every service the check asks and every tool whose version
+        it reads hangs, the check answers within the limit of annotateanything's
+        box read, names each on standard output as not answering and none as a
+        problem, and leaves none running. A change that makes the check call
+        another service adds its hanging stand-in to SERVICES; each tool with a
+        version floor hangs as the installer lists it."""
+        services = {"aside": "Aside sign-in not proved, Aside did not answer",
+                    "curl": f"X token not proved, X did not answer: {self.prefix / '.config/workbench/x.env'}"}
+        floors = re.findall(r'^  "([^":]+):([0-9.]+):', INSTALLER.read_text(), re.M)
+        self.assertIn(("python3", "3.12.0"), floors)
+        self.run_installer()
+        hang, hung = self.prefix.parent / "hang", self.prefix.parent / "hung"
+        hang.mkdir()
+        hung.mkdir()
+        for name in [*services, *(tool for tool, _ in floors)]:
+            # a tool runs as the box's own, or as its floor stub, for all but
+            # its version, since the check runs git and python3 itself
+            own = shutil.which(name, path=OFFLINE) if name not in services else None
+            (hang / name).write_text(
+                "#!/bin/sh\n"
+                + (f'[ "$*" = --version ] || exec {shlex.quote(own)} "$@"\n' if own else "")
+                + f'echo $$ >{shlex.quote(str(hung / name))}\nexec sleep 60\n')
+            (hang / name).chmod(0o755)
+        self.env["PATH"] = f"{hang}:{OFFLINE}"
+        started = time.monotonic()
+        # as the box read runs it: in its own session, with nothing on its input
+        r = subprocess.run([str(self.installer), "--prefix", str(self.prefix), "--check"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, env=self.env, start_new_session=True, timeout=60)
+        # annotateanything's box read stops a setup check READ_SPARE before its
+        # READ_LIMIT: 15 - 3 seconds (box_repos.py)
+        self.assertLess(time.monotonic() - started, 12, r.stdout)
+        self.assertEqual(problems(r), [], r.stderr)
+        for line in services.values():
+            self.assertIn(line, r.stdout.splitlines())
+        for tool, floor in floors:
+            self.assertIn(f"  {tool}: installed (did not answer, version unknown, need >= {floor})",
+                          r.stdout.splitlines())
+        self.assertCountEqual([p.name for p in hung.iterdir()], [*services, *(tool for tool, _ in floors)])
+
+        def running(record):
+            """Whether the stand-in that wrote RECORD runs still: its process
+            is there and has not ended."""
+            try:
+                return Path(f"/proc/{record.read_text().strip()}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            except FileNotFoundError:
+                return False
+        stopped = time.monotonic() + 5  # a stopped process may take a moment to end on a busy box
+        while (left := [record.name for record in hung.iterdir() if running(record)]) and time.monotonic() < stopped:
+            time.sleep(0.1)
+        self.assertEqual(left, [], "left running")
+
     def test_every_line_of_the_check_error_output_is_one_problem_with_its_fix(self):
         """Project rule spec/domains/install.spec.html#acceptance-check-lines:
         a box holding a problem of each feature the check verifies, and another
