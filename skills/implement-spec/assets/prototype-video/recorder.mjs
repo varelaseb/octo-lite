@@ -350,11 +350,12 @@ async function record(browser, url, steps, viewport, file, signIn) {
 // middle lies (`away`) when off the frame; and the middle of what shows of it, x and y, inside every box that clips it
 // too, as one that hides what overflows it, which no person scrolls. The body is such a box only while html hides what
 // overflows it, else CSS hands the body's overflow to the frame. It names, as a selector does, the part over that
-// middle (`over`) when another lies there: the outermost box there not holding the part. With `ms`, when it lies not
-// whole, the page first scrolls it smoothly to the middle of each of those scrollers it does not lie whole in once those
-// inside have moved it, or of each, so of the frame, when it lies whole under another part, as far as each scrolls, the
-// innermost first, moving no other box, then tells what shows; the scroll ends as each that moves ends, at once when
-// none moves, as for a part larger than the frame already at its middle, and at the latest in `ms`.
+// middle (`over`) when another lies there: the outermost box there not holding the part. With nothing of it showing,
+// that middle lies off it, so none lies over it. With `ms`, when it lies not whole, the page first scrolls it smoothly
+// to the middle of each of those scrollers it does not lie whole in once those inside have moved it, or of each, so of
+// the frame, when it lies whole under another part, as far as each scrolls, the innermost first, moving no other box,
+// then tells what shows; the scroll ends as each that moves ends, at once when none moves, as for a part larger than
+// the frame already at its middle, and at the latest in `ms`.
 async function sight(part, ms) {
   const box = part.getBoundingClientRect()
   if (!box.width || !box.height) return null
@@ -384,9 +385,11 @@ async function sight(part, ms) {
   const inside = ({ sides, axes }, moved = { left: 0, top: 0 }) =>
     axes.every(({ from, to }) => box[from] - moved[from] >= sides[from] - 1 && box[to] - moved[from] <= sides[to] + 1)
   const whole = scrollers.every(scroller => inside(scroller))
-  const x = Math.round((Math.max(box.left, shows.left) + Math.min(box.right, shows.right)) / 2)
-  const y = Math.round((Math.max(box.top, shows.top) + Math.min(box.bottom, shows.bottom)) / 2)
-  let over = document.elementFromPoint(x, y)
+  const seen = { left: Math.max(box.left, shows.left), right: Math.min(box.right, shows.right),
+    top: Math.max(box.top, shows.top), bottom: Math.min(box.bottom, shows.bottom) }
+  const x = Math.round((seen.left + seen.right) / 2)
+  const y = Math.round((seen.top + seen.bottom) / 2)
+  let over = seen.left < seen.right && seen.top < seen.bottom ? document.elementFromPoint(x, y) : null
   if (over?.contains(part) || part.contains(over)) over = null
   while (over && !over.parentElement?.contains(part)) over = over.parentElement
   if (ms && (!whole || over)) {
