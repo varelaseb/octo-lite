@@ -598,6 +598,7 @@ The <a href="./herdr-transport.spec.html#roles-every-role">every-role part</a> s
 <p data-anchor="roles-load-repro" id="roles-load-repro">An agent that reproduces a test failure the box's load causes, such as a time bound a busy box trips, runs it by one recipe, before its fix and after it, the same way both times.
 Its load is its own: one <a href="./box-lock.spec.html#lock-light">short</a> box lock job on one CPU starts a few busy loops beside the test, so the loops and the test share that CPU at the box lock's <a href="./box-lock.spec.html#lock-yield">priority</a>, and the box's agents and services get it first.
 No load runs outside that job, where it would slow every agent on the box, and no loop takes a box lock ask of its own, since each ask holds one of the box's places for short jobs.
+The job takes the box lock though the test it runs is a ticket's own, which <a href="#roles-load">never takes it</a> alone, since only the lock keeps its loops to its CPU.
 The job runs the one failing test alone, never its file or the suite, a fresh run each time, until a run fails or each of its runs passes, so a failing run prints its assertion as it ends, well within the job's <a href="#roles-test-run">time limit</a>.
 The job ends with every loop it started, at its own end or at its limit.
 Before the fix, a run failing with the failure's assertion reproduces it, and the agent reports that assertion; when every run passes, the agent reports the failure not reproduced.
