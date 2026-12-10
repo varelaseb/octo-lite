@@ -6,7 +6,9 @@ octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]
 runs CMD as a heavy job on N of the box's CPUs, 4 when it names no number and
 every CPU on a box of fewer, the box's CPUs counted each run (#lock-cores). CMD
 runs on those CPUs only and is told their count in BOX_HEAVY_CORES
-(#lock-share). Jobs asking for more than one CPU, short ones aside, that wait
+(#lock-share), at the lowest CPU priority, nice 19, as does each process it
+starts, so the box's agents, services, and checks get the CPU first
+(#lock-yield). Jobs asking for more than one CPU, short ones aside, that wait
 line up, merge-path jobs (--merge) ahead of every other, each kind in the order
 it asked: the first in line takes CPUs as they come free and keeps them until
 it holds all it asks for (#lock-in-turn), save that a first in line not
@@ -499,6 +501,7 @@ def main(argv: list[str]) -> int:
         done.set()
         teller.join()
     os.sched_setaffinity(0, held)
+    os.setpriority(os.PRIO_PROCESS, 0, 19)  # the lowest, which CMD and all it starts inherit (#lock-yield)
     print(f"flock: getting lock took {time.monotonic() - start:.6f} seconds",
           file=sys.stderr, flush=True)
     if started := head():
