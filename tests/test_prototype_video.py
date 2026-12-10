@@ -1,10 +1,11 @@
 """octo-lite's round video recorder fails a recording that would skip a step or hide a press, naming the step, and
 records real use of a prototype, each step action as a person does it. Spec: spec/domains/octo-lite.spec.html
 #delivery-round-video, #delivery-round-video-actions; criteria #acceptance-video-unknown-action, -check, -drag, -hold,
--hold-slide, -menu, -hover, -hover-links, -edge, -scroll-whole, -key, -signed-in, -select, -busy, and -length. The
-recorder reads a mockup file in its browser, so these tests need its pinned driver and browser, as the installer adds
-them (install.spec.html #install-recorder): run `npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install
-chromium` at the clone root once per clone. The check reads crops of frames the recorder recorded, kept as fixtures."""
+-hold-slide, -menu, -hover, -hover-links, -edge, -scroll-whole, -covered, -covered-fail, -key, -signed-in, -select, -busy,
+and -length. The recorder reads a mockup file in its browser, so these tests need its pinned driver and browser, as the
+installer adds them (install.spec.html #install-recorder): run `npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core
+install chromium` at the clone root once per clone. The check reads crops of frames the recorder recorded, kept as
+fixtures."""
 
 from __future__ import annotations
 
@@ -501,6 +502,27 @@ const [tap] = of('touchStart')
 console.log(JSON.stringify({ tap: [tap.x, tap.y], closed: like(color(frames.at(-1), { x: 200, y: 400 }), '#16a34a') }))
 """)
         self.assertEqual(seen, {"tap": [362, 30], "closed": True})
+
+    def test_phone_tap_on_a_card_a_tab_bar_covers_scrolls_it_to_the_middle_and_lands(self):
+        """#acceptance-video-covered: the seventh card shows whole, its middle under the tab bar fixed to the screen's
+        bottom; the page scrolls the card to the middle of the screen, and the touch taps its middle there, which opens
+        it."""
+        seen = self.probe(mockup("/tabbar/", ("saved", "The saved reels", ""),
+                                 ("opened", "The seventh reel opened", '<li data-press=".seventh">')), "phone", """
+const [tap] = of('touchStart')
+console.log(JSON.stringify({ tap: [tap.x, tap.y], opened: like(color(frames.at(-1), { x: tap.x - 150, y: tap.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"tap": [195, 422], "opened": True})
+
+    def test_press_on_a_card_the_tab_bar_covers_wherever_the_page_scrolls_fails_naming_the_bar(self):
+        """#acceptance-video-covered-fail: the page keeps no room below its last card for the tab bar, so the bar lies
+        over the card's middle however far the page scrolls; the recording fails, naming the step, the viewport, and
+        the bar, not the tab inside it at that point."""
+        result = self.record(mockup("/tabbar/", ("saved", "The saved reels", ""),
+                                    ("opened", "The last reel opened", '<li data-press=".last">')), "phone")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('step "opened": a press on ".last" never lands on it at the phone viewport: "nav.tabs" lies over'
+                      ' it as far as the page scrolls it', result.stderr)
 
     def test_press_at_the_screen_bottom_edge_is_judged_by_what_of_it_shows(self):
         """#delivery-round-video: the cursor presses the middle of the footer's Terms, 8 px above the screen's bottom
