@@ -73,7 +73,7 @@ import uuid
 from pathlib import Path
 
 from tests.test_box_lock import BOX, LOCK, alive
-from tests.test_run_recipe import session
+from tests.test_run_recipe import session, spans
 
 ROOT = Path(__file__).resolve().parents[1]
 SPAWN = ROOT / "skills/herdr-comms/assets/herdr-spawn"
@@ -482,10 +482,7 @@ def by_recipe(name, command, heavy=False):
     """Command run as the test name by the every-role part's recipe, as its
     code (octo-lite.spec.html#roles-test-run), heavy under the box lock asking
     nothing, its limit 600s."""
-    rule = next(rule for rule in PART.read_text(encoding="utf-8").split("\n\n") if "`#roles-test-run`" in rule)
-    code = re.findall(r"`([^`]+)`", rule)
-    pick = lambda start: next(span for span in code if span.startswith(start))
-    mkdir, run, lock = pick("mkdir "), pick("setsid "), pick("exec octo-lite-lock ")
+    mkdir, run, lock = spans("#roles-test-run", "mkdir ", "setsid ", "exec octo-lite-lock ")
     if heavy:
         run = run.replace(lock.replace("octo-lite-lock [asks] ", ""), lock)
     return f"{mkdir} && " + (run.replace("<name>", name).replace("<limit>", "600").replace("[asks] ", "")
