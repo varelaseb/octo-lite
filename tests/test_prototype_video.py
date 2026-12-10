@@ -534,6 +534,16 @@ console.log(JSON.stringify({ tap: [tap.x, tap.y], opened: like(color(frames.at(-
         self.assertIn('step "pressed": a press on ".poster" never lands on it at the phone viewport: "div.veil" lies'
                       ' over it as far as the page scrolls it', result.stderr)
 
+    def test_press_on_a_part_a_collapsed_fold_hides_fails_naming_no_part_over_it(self):
+        """#delivery-round-video: a collapsed accordion's fold, 0 px tall, hides its button whole, the next section
+        lying where the button's middle would show; nothing of the button shows, so no part lies over it, and the
+        recording fails as for a part that does not show, not naming that section."""
+        result = self.record(mockup("/fold/", ("order", "The order", ""),
+                                    ("more", "More shown", '<li data-press=".more">')), "phone")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('step "more": a press on ".more" never lands on it: it does not show there or lets presses'
+                      ' through, or another part lies over it or acts inside it', result.stderr)
+
     def test_press_at_the_screen_bottom_edge_is_judged_by_what_of_it_shows(self):
         """#delivery-round-video: the cursor presses the middle of the footer's Terms, 8 px above the screen's bottom
         edge, so its arrow and mark run past that edge; the check judges what of them shows, and the recording passes."""
