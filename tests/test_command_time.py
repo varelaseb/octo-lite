@@ -221,7 +221,8 @@ class CommandTimeTests(HookCase):
 
 class BoxLockTests(HookCase):
     """A real flock holder fixture, another job holding heavy.lock a while,
-    and real searches naming the box lock or quoting its wait line."""
+    real searches naming the box lock or quoting its wait line, and a real
+    print of a lock job's saved output."""
 
     def hold_lock(self) -> Path:
         lock = self.state / "octo-lite" / "heavy.lock"
@@ -263,6 +264,15 @@ class BoxLockTests(HookCase):
         self.codex("PreToolUse", command, "call_q")
         line = self.told(self.codex("PostToolUse", command, "call_q", f"Output:\n{output}"))
         self.assertRegex(line, r"^octo-lite: this command took \S+\.$")
+
+    def test_printing_a_lock_jobs_saved_output_reports_no_wait(self) -> None:
+        log = self.tmp / "suite.log"
+        log.write_text("flock: getting lock took 65.000000 seconds\nflock: executing python3\nOK\n")
+        command = f"cat {log}"
+        ms, output = self.run_command(command)
+        self.assertIn("\nflock: getting lock took 65.000000 seconds\n", f"\n{output}")
+        self.assertEqual(f"octo-lite: this command took {ms / 1000:.1f}s.",
+                         self.told(self.claude(command, ms, output=output)))
 
 
 class SlowLoopTests(HookCase):
