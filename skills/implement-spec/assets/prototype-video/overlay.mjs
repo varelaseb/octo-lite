@@ -126,8 +126,9 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
   else addEventListener('mousemove', follow, options)
   addEventListener('dragover', follow, options)
   // The item as the page draws it as the drag starts, each part with the styles the page gives it, lifted. Each takes
-  // the overlay's pointer-events, none, so no drag or drop finds it.
-  addEventListener('dragstart', ({ target }) => {
+  // the overlay's pointer-events, none, so no drag or drop finds it. It is taken up where the press went down, which
+  // the browser's dragstart carries, however far the move past its threshold that starts the drag has gone.
+  addEventListener('dragstart', ({ target, clientX, clientY }) => {
     if (!state || !(target instanceof Element)) return
     const box = target.getBoundingClientRect()
     const el = target.cloneNode(true)
@@ -139,7 +140,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     Object.assign(el.style, { position: 'absolute', inset: 'auto', left: '0', top: '0', margin: '0', transition: 'none',
       animation: 'none', opacity: '0.92', boxShadow: '0 14px 30px rgba(0, 0, 0, 0.28)' })
     root.insertBefore(el, root.querySelector('.beat').nextSibling) // under the mark and the cursor
-    item = { el, dx: state.x - box.left, dy: state.y - box.top }
+    item = { el, dx: clientX - box.left, dy: clientY - box.top }
     move(state.x, state.y)
   }, options)
   addEventListener('dragend', () => {

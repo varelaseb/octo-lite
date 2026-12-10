@@ -91,7 +91,8 @@ for (const step of steps) {
 
 # Runs the recorder on its arguments, logging each input it sends and every frame its video is made of, as its
 # screencast hands them over, for the test's own lines after it to read: `inputs`, each mouse move, down, and up with
-# its button, each touch, with its point and time; `frames`; and helpers that read a frame at a point.
+# its button, each touch, with its point and time, and each scroll a script asks of the page, as the recorder's look
+# does, whether or not it can start; `frames`; and helpers that read a frame at a point.
 HARNESS = """
 import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -110,6 +111,19 @@ chromium.launch = async options => {
   const newContext = browser.newContext.bind(browser)
   browser.newContext = async options => {
     const context = await newContext(options)
+    await context.exposeBinding('harnessScroll', (source, name) => log('scroll', {}, { name }))
+    await context.addInitScript(() => {
+      for (const [on, names] of [[Element.prototype, ['scroll', 'scrollBy', 'scrollTo', 'scrollIntoView']],
+        [window, ['scroll', 'scrollBy', 'scrollTo']]]) {
+        for (const name of names) {
+          const call = on[name]
+          on[name] = function (...args) {
+            harnessScroll(name)
+            return call.apply(this, args)
+          }
+        }
+      }
+    })
     const newCDPSession = context.newCDPSession.bind(context)
     context.newCDPSession = async page => {
       const session = await newCDPSession(page)
@@ -373,25 +387,26 @@ class RecordingTest(unittest.TestCase):
 
     def test_drag_lifts_the_card_under_the_cursor_and_drops_it_on_the_day(self):
         """#acceptance-video-drag: the browser draws the card a native drag lifts outside the page, so the recorder
-        draws it, lifted under the cursor as it travels through the gap between the tray and the week, where the page
-        shows no card; then the card sits on Tuesday where the cursor let go."""
-        seen = self.probe(mockup("/calendar/", ("week", "The week with its pitch deck", ""),
-                                 ("planned", "The deck sits on Tuesday",
-                                  '<li data-hold=".tray .card" data-to=".day[data-day=tue]">')), "desktop", """
-const [down] = of('down')
+        draws it, lifted under the cursor where the press took it up: as the cursor rests on Tuesday before it lets go,
+        the card lies over Monday to its left and Wednesday to its right, where the page shows no card; then the card
+        sits on Tuesday where the cursor let go. With ?busy the page is too busy to draw on the first move after the
+        press, as on a loaded box, so the drag starts far from the press."""
+        for route in ("/calendar/", "/calendar/?busy"):
+            with self.subTest(route=route):
+                seen = self.probe(mockup(route, ("week", "The week with its pitch deck", ""),
+                                         ("planned", "The deck sits on Tuesday",
+                                          '<li data-hold=".tray .card" data-to=".day[data-day=tue]">')), "desktop", """
 const [up] = of('up')
-const gap = Array.from({ length: 23 * 8 }, (_, n) => ({ x: 400 + 20 * (n % 23), y: 40 + 20 * Math.floor(n / 23) }))
-const carried = frames.filter(frame => frame.timestamp > down.at && frame.timestamp < up.at)
-const blue = frame => {
-  const { width, data } = decode(frame)
-  return gap.filter(({ x, y }) => like([...data.subarray(4 * (y * width + x), 4 * (y * width + x) + 3)], '#2563eb')).length
-}
+// The newest frame before the let-go, which shows the cursor resting on Tuesday with its mark, as the recorder waits for
+// one; frames can arrive slightly out of order.
+const rest = frames.filter(frame => frame.timestamp < up.at).reduce((a, b) => b.timestamp > a.timestamp ? b : a)
+const blue = (frame, dx, dy) => like(color(frame, { x: up.x + dx, y: up.y + dy }), '#2563eb') // below the card's words
 console.log(JSON.stringify({
-  lifted: carried.some(frame => blue(frame) >= 3),
-  dropped: like(color(frames.at(-1), { x: up.x - 30, y: up.y + 30 }), '#2563eb'), // below the card's words
+  lifted: blue(rest, -120, 24) && blue(rest, 120, 24),
+  dropped: blue(frames.at(-1), -30, 30),
 }))
 """)
-        self.assertEqual(seen, {"lifted": True, "dropped": True})
+                self.assertEqual(seen, {"lifted": True, "dropped": True})
 
     def test_drag_to_a_day_far_below_scrolls_it_into_view_and_rests_there(self):
         """#delivery-round-video: the card held, the page first scrolls Tuesday, 1600 px below, into view, and the
@@ -445,8 +460,10 @@ console.log(JSON.stringify({
         self.assertEqual(seen, {"held": True, "after": False, "down": True})
 
     def test_hold_slides_still_down_to_the_item_its_menu_opened_and_picks_it(self):
-        """#acceptance-video-hold-slide: the touch holds Save until its menu shows, however the page hides it until
-        then, slides still down to Trips, and lifts there, which saves to Trips."""
+        """#acceptance-video-hold-slide: the touch holds Save until its menu shows, 500 ms after it goes down, however
+        the page hides it until then, slides still down to Trips, and lifts there, which saves to Trips. The page fits
+        the screen, so no look asks it for a scroll, which could not start: none holds the touch on Save while the
+        menu opens."""
         for hide in ("opacity", "visibility", "display"):
             with self.subTest(hide=hide):
                 seen = self.probe(mockup(f"/save/?hide={hide}", ("reel", "The reel with Save", ""),
@@ -456,12 +473,13 @@ const starts = of('touchStart')
 const [end] = of('touchEnd')
 const slides = of('touchMove')
 console.log(JSON.stringify({
-  heldUntilOpen: slides.length > 0 && slides[0].at - starts[0].at >= 500 && slides[0].at - starts[0].at < 2500,
+  heldUntilOpen: slides.length > 0 && slides[0].at - starts[0].at >= 500,
   stillDown: starts.length === 1 && slides.every(slide => slide.at < end.at),
+  scrolls: of('scroll').length,
   picked: like(color(frames.at(-1), { x: 180, y: 450 }), '#16a34a'),
 }))
 """)
-                self.assertEqual(seen, {"heldUntilOpen": True, "stillDown": True, "picked": True})
+                self.assertEqual(seen, {"heldUntilOpen": True, "stillDown": True, "scrolls": 0, "picked": True})
 
     def test_menu_right_clicks_the_card_which_opens_its_menu(self):
         """#acceptance-video-menu: on a desktop the card's menu opens by a right-click, its mark checked by the
@@ -679,6 +697,15 @@ console.log(JSON.stringify(of('down').length))
                                     ("done", "Tuesday done", '<li data-hover=".card.done">')), "desktop", "phone")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_press_on_a_page_that_draws_its_mark_late_shows_its_mark(self):
+        """#delivery-round-video: the page draws nothing for 12 s from when the press's mark is put in it, as a loaded
+        box keeps a page from drawing for seconds; the recorder waits for the page to draw it, so the recording passes,
+        its check finding the touch and its mark at the press, which still opens Tuesday."""
+        result = self.record(mockup("/busy/?stall=12000", ("card", "Tuesday's card", ""),
+                                    ("open", "Pressed &rarr; Tuesday done", '<li data-press=".card">'),
+                                    ("done", "Tuesday done", '<li data-hover=".card.done">')), "phone")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_video_lasts_as_long_as_its_captions_to_the_last_step_result(self):
         """#acceptance-video-length: the last step scrolls to Send far below and presses it, then nothing moves; the
         video, read back as a browser plays it, lasts as long as its captions, and its last frame shows Send sent."""
@@ -707,16 +734,20 @@ console.log(JSON.stringify({ drift: Math.abs(played.duration - (h * 3600 + m * 6
 
     def test_press_again_on_a_part_taller_than_the_screen_waits_on_no_scroll(self):
         """#delivery-round-video: a part taller than the screen never fits in view, so the page scrolls it no further
-        once the pointer can rest on it there: its second press follows its first by the step's hold, with no wait on a
-        scroll that cannot start."""
+        once the pointer can rest on it there: its first press scrolls it to the middle of the screen, and its second
+        asks the page for no scroll, so it waits on none, which could not start."""
         seen = self.probe(mockup("/tall/", ("poster", "The poster", ""),
                                  ("once", "Pressed once", '<li data-press=".poster">'),
                                  ("twice", "Pressed twice", '<li data-press=".poster">')), "desktop", """
+const [once, twice] = of('down')
 const [up] = of('up')
-const next = of('move').find(move => move.at > up.at)
-console.log(JSON.stringify(next.at - up.at))
+const scrolls = sent => sent.filter(input => input.type === 'scroll').length
+console.log(JSON.stringify({
+  once: scrolls(inputs.slice(0, inputs.indexOf(once))) > 0,
+  twice: Boolean(twice) && scrolls(inputs.slice(inputs.indexOf(up))),
+}))
 """)
-        self.assertLess(seen, 1400 + 2000)
+        self.assertEqual(seen, {"once": True, "twice": 0})
 
     def test_part_that_shows_long_after_its_press_is_waited_for(self):
         """#delivery-round-video: a loaded box can take a page seconds to draw what a press shows, so a working step
