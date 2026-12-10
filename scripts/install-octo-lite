@@ -31,6 +31,9 @@ while (($#)); do
 done
 
 root="$(readlink -f "${BASH_SOURCE[0]}")" root="${root%/*/*}"
+# The main checkout, the one git names first; this clone when git names none.
+main_root="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || true
+main_root="${main_root:-$root}"
 # Two roots: the prefix, the home every link and key lives under, and the
 # state home. --prefix owns both unless --state-home names the second; without
 # it, XDG decides under $HOME. Each resolves whether or not it exists, so
@@ -630,8 +633,7 @@ if [[ "$check" != true ]]; then
   [[ -z "$tables" ]] || tables=$'\n'"$tables"$'\n'
   mkdir -p "$(dirname "$onboarding")"
   commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
-  main="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || true
-  main="${main:-$root}/scripts/install-octo-lite"
+  main="$main_root/scripts/install-octo-lite"
   kept=("$root")
   for c in "${checkouts[@]}"; do [[ ! -d "$c" || "$c" == "$root" ]] || kept+=("$c"); done
   printf 'status = "done"\ndoc = %s\nafter_pull = %s\ncheck = %s\ndoctor = %s\nset_operating_model = %s\ncommit = %s\ncheckouts = %s\n%s%s' \
@@ -806,7 +808,11 @@ done
 # ignores. It and the round video recorder (#install-recorder) get the
 # dependencies their lockfiles name by npm ci, rerun only when that lockfile is
 # newer than npm's record of the last install, which is also what --check takes
-# as installed; each one's pinned driver then installs its Chromium, a no-op
+# as installed, but in a lane worktree whose packages are main's, linked
+# (disk.spec.html#share-link): its lockfile bears its checkout's time and the
+# record main's install's, so there the folder is installed when its lockfile
+# and record are main's at the same path, byte for byte, and main's install is
+# current; each one's pinned driver then installs its Chromium, a no-op
 # once there, which for Stageshow every mode also takes as installed
 # (#install-stageshow-browser): install records where the driver puts it beside
 # npm's record, which the next npm ci, the one way a new driver arrives,
@@ -817,13 +823,21 @@ done
 # A failed step leaves Stageshow out, leaves the recorder linked, and
 # everything else still links; every mode then fails naming why, last.
 # Of the runs that get this far, only --check skips the fetch, so only a fetch
-# failure is install's alone.
+# failure is install's alone. A lane worktree fetches no Stageshow of its own,
+# and a lane only reads main (disk.spec.html#share-main): --check in a clone
+# with none reads the box's, the main checkout's.
 stageshow="$root/agents/skills/stageshow"
+[[ "$check" != true || -d "$stageshow" ]] || stageshow="$main_root/agents/skills/stageshow"
 recorder="$root/skills/implement-spec/assets/prototype-video"
 [[ "$check" == true ]] || rm -rf "$recorder/node_modules"
-deps_current() {
+deps_fresh() {
   [[ -e "$1/node_modules/.package-lock.json" &&
      ! "$1/package-lock.json" -nt "$1/node_modules/.package-lock.json" ]]
+}
+deps_current() {
+  local m="$main_root${1#"$root"}"
+  deps_fresh "$1" || { cmp -s "$1/package-lock.json" "$m/package-lock.json" &&
+    cmp -s "$1/node_modules/.package-lock.json" "$m/node_modules/.package-lock.json" && deps_fresh "$m"; }
 }
 npm_deps() { deps_current "$1" || (cd "$1" && npm ci --no-audit --no-fund --loglevel=error); }
 # Every browser install keeps the browsers already on the box: another lane's
