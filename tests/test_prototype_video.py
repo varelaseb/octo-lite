@@ -186,6 +186,19 @@ console.log(JSON.stringify({
 }))
 """
 
+# Runs the recorder on its arguments with its clock, Date.now, standing still, so each wait it bounds (recorder.mjs
+# WAIT) ends only on what it waits for, never on its bound.
+STILL = """
+const [dir, ...argv] = process.argv.slice(1)
+const still = Date.now()
+Date.now = () => still
+const { main } = await import(`${dir}/recorder.mjs`)
+await main(argv)
+"""
+
+# Seconds of a wait only a fault reaches: under box load a wait of seconds is a clock window, so a correct run fails it.
+FAULT = 600
+
 class Site(ThreadingHTTPServer):
     """The fixture prototype, served on a free port; /answer?ms=N answers after N ms, as a slow fixture does, and
     /stream is an event stream that sends a message every 0.5 s until the page leaves."""
@@ -307,8 +320,9 @@ class RecordingTest(unittest.TestCase):
         self.addCleanup(self.site.server_close)
         self.addCleanup(self.site.shutdown)
 
-    def record(self, mockup, *viewports, program=None, args=()):
-        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS)."""
+    def record(self, mockup, *viewports, program=None, args=(), timeout=None):
+        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS, STILL), killed after
+        `timeout` s."""
         (self.repo / "screen.mockup.html").write_text(mockup)
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                "GIT_COMMITTER_EMAIL": "t@t"}
@@ -318,7 +332,7 @@ class RecordingTest(unittest.TestCase):
             str(RECORDER / "prototype-video")]
         return subprocess.run([*recorder, str(self.repo / "screen.mockup.html"),
                                self.site.address, *(f"--viewport={v}" for v in viewports), *args],
-                              capture_output=True, text=True, cwd=self.repo)
+                              capture_output=True, text=True, cwd=self.repo, timeout=timeout)
 
     def test_presses_that_open_pages_record_and_pass_their_check(self):
         """The card's press lands on the card, not the button over its right, on a desktop judged once the cursor
@@ -766,13 +780,11 @@ console.log(JSON.stringify(like(color(frames.at(-1), { x: press.x - 150, y: pres
 
     def test_event_stream_kept_open_holds_no_step(self):
         """#delivery-round-video: the chat reads an event stream by fetch that never ends, so a step's result waits on
-        no answer from it, as annotateanything's QA settle never counts one busy (jev-capture #jc-ac-settle): the
-        recording ends well within the 30 s a step's wait may last, where waiting on the stream would cost it that at
-        every step."""
-        started = time.monotonic()
-        result = self.record(mockup("/stream/", ("chat", "The chat", "")), "desktop")
+        no answer from it, as annotateanything's QA settle never counts one busy (jev-capture #jc-ac-settle): with the
+        recorder's clock standing still (STILL), the recording ends, however slow the box, where a step waiting on the
+        stream never would, as no bound ends that wait."""
+        result = self.record(mockup("/stream/", ("chat", "The chat", "")), "desktop", program=STILL, timeout=FAULT)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(time.monotonic() - started, 30)
 
     def test_part_no_press_reaches_fails_naming_its_step(self):
         result = self.record(COVERED, "desktop")
