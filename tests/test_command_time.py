@@ -158,14 +158,11 @@ class HookCase(unittest.TestCase):
 
     def messages(self, count: int, within: float = 10.0) -> list:
         """The operator's messages, once there are count of them, else at the bound."""
-        end = time.monotonic() + within
-        while time.monotonic() < end:
-            sent = [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
-            if len(sent) >= count:
-                break
-            time.sleep(0.05)
+        def sent() -> list:
+            return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+        self.until(lambda: len(sent()) >= count, within)
         time.sleep(0.3)  # and no more after it
-        return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
+        return sent()
 
     def told(self, result: subprocess.CompletedProcess, event: str = "PostToolUse") -> str:
         """The one line the agent is told, checked to only inform."""
