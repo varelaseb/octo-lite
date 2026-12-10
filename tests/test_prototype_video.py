@@ -1,10 +1,10 @@
 """octo-lite's round video recorder fails a recording that would skip a step or hide a press, naming the step, and
 records real use of a prototype, each step action as a person does it. Spec: spec/domains/octo-lite.spec.html
 #delivery-round-video, #delivery-round-video-actions; criteria #acceptance-video-unknown-action, -check, -drag, -hold,
--hold-slide, -menu, -hover, -select, -busy, and -length. The recorder reads a mockup file in its browser, so these
-tests need its pinned driver and browser, as the installer adds them (install.spec.html #install-recorder): run
-`npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install chromium` at the clone root once per clone. The check reads crops of frames the
-recorder recorded, kept as fixtures."""
+-hold-slide, -menu, -hover, -hover-links, -edge, -scroll-whole, -key, -signed-in, -select, -busy, and -length. The
+recorder reads a mockup file in its browser, so these tests need its pinned driver and browser, as the installer adds
+them (install.spec.html #install-recorder): run `npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install
+chromium` at the clone root once per clone. The check reads crops of frames the recorder recorded, kept as fixtures."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ const { verify } = await import(check)
 const crop = file => {
   const data = readFileSync(file)
   const [header, size] = data.toString('latin1').match(/^P5\\s+(\\d+)\\s+\\d+\\s+255\\s/)
-  return { size: Number(size), luma: data.subarray(header.length) }
+  return { size: Number(size), luma: data.subarray(header.length), off: new Uint8Array(size ** 2) }
 }
 for (const step of steps) {
   const [name, file] = step.split('=')
@@ -126,6 +126,10 @@ chromium.launch = async options => {
       mouse.move = (x, y, ...rest) => (at = { x, y }, log('move', at), move(x, y, ...rest))
       mouse.down = options => (log('down', at, { button: options?.button ?? 'left' }), down(options))
       mouse.up = options => (log('up', at, { button: options?.button ?? 'left' }), up(options))
+      const { keyboard } = page
+      const [keyDown, keyUp] = [keyboard.down, keyboard.up].map(call => call.bind(keyboard))
+      keyboard.down = (key, ...rest) => (log('keyDown', at, { key }), keyDown(key, ...rest))
+      keyboard.up = (key, ...rest) => (log('keyUp', at, { key }), keyUp(key, ...rest))
       const start = screencast.start.bind(screencast)
       screencast.start = ({ onFrame, ...rest }) =>
         start({ ...rest, onFrame: frame => (frames.push(frame), onFrame(frame)) })
@@ -228,6 +232,19 @@ class UnknownActionTest(unittest.TestCase):
             self.assertIn('step "planned" is reached by the action "drag"', result.stderr)
             self.assertFalse((Path(tmp) / "week.mockup.html.review").exists())
 
+    def test_key_spec_chat_does_not_list_fails_naming_its_step_and_key(self):
+        """#delivery-round-video: Spec Chat's key action lists Escape alone, so Enter fails before any recording."""
+        with tempfile.TemporaryDirectory() as tmp:
+            screen = Path(tmp) / "export.mockup.html"
+            screen.write_text(mockup("/dialog/", ("dialog", "The dialog", ""),
+                                     ("sent", "Entered &rarr; sent", '<li data-key="Enter">')))
+            result = subprocess.run([str(RECORDER / "prototype-video"), str(screen), "http://127.0.0.1:9/"],
+                                    capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('step "sent" is reached by the key "Enter", which Spec Chat\'s key action does not list',
+                          result.stderr)
+            self.assertFalse((Path(tmp) / "export.mockup.html.review").exists())
+
 
 class LaunchHintTest(unittest.TestCase):
     """With no browser starting, the recorder's fix is the installer's own line with the box's scope, as the installer
@@ -289,8 +306,8 @@ class RecordingTest(unittest.TestCase):
         self.addCleanup(self.site.server_close)
         self.addCleanup(self.site.shutdown)
 
-    def record(self, mockup, *viewports, program=None):
-        """The recorder's run on the mockup, or `program`'s, which runs it (TAPS)."""
+    def record(self, mockup, *viewports, program=None, args=()):
+        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS)."""
         (self.repo / "screen.mockup.html").write_text(mockup)
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                "GIT_COMMITTER_EMAIL": "t@t"}
@@ -299,7 +316,7 @@ class RecordingTest(unittest.TestCase):
         recorder = ["node", "--input-type=module", "-e", program, str(RECORDER)] if program else [
             str(RECORDER / "prototype-video")]
         return subprocess.run([*recorder, str(self.repo / "screen.mockup.html"),
-                               self.site.address, *(f"--viewport={v}" for v in viewports)],
+                               self.site.address, *(f"--viewport={v}" for v in viewports), *args],
                               capture_output=True, text=True, cwd=self.repo)
 
     def test_presses_that_open_pages_record_and_pass_their_check(self):
@@ -334,9 +351,9 @@ class RecordingTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout.splitlines()[-1]),
                          {"corner": False, "taps": [{"rested": True, "after": False}] * 2})
 
-    def probe(self, mockup, viewport, program):
+    def probe(self, mockup, viewport, program, args=()):
         """The harness's run of the recorder (HARNESS), passing, and what `program` read of it."""
-        result = self.record(mockup, viewport, program=HARNESS + program)
+        result = self.record(mockup, viewport, program=HARNESS + program, args=args)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout.splitlines()[-1])
 
@@ -357,7 +374,7 @@ const blue = frame => {
 }
 console.log(JSON.stringify({
   lifted: carried.some(frame => blue(frame) >= 3),
-  dropped: like(color(frames.at(-1), { x: up.x - 30, y: up.y - 30 }), '#2563eb'),
+  dropped: like(color(frames.at(-1), { x: up.x - 30, y: up.y + 30 }), '#2563eb'), // below the card's words
 }))
 """)
         self.assertEqual(seen, {"lifted": True, "dropped": True})
@@ -457,6 +474,134 @@ console.log(JSON.stringify({
 }))
 """)
         self.assertEqual(seen, {"presses": 0, "cursor": True, "mark": False, "tip": True})
+
+    def test_hover_rests_on_the_middle_of_a_section_of_links(self):
+        """#acceptance-video-hover-links: the cursor rests on the middle of a section of link cards, which lies on a
+        link, pressing nothing, and no frame from then shows a press mark there, while the section shows highlighted."""
+        seen = self.probe(mockup("/links/", ("page", "The comparisons", ""),
+                                 ("more", "Resting on the comparisons &rarr; highlighted", '<li data-hover=".more">')),
+                          "desktop", """
+const rest = of('move').at(-1)
+const since = frames.filter(frame => frame.timestamp > rest.at)
+console.log(JSON.stringify({
+  rest: [rest.x, rest.y],
+  presses: of('down').length,
+  mark: since.some(frame => shape(frame, rest, SHAPES.desktop.mark)),
+  highlighted: like(color(frames.at(-1), { x: 48, y: 48 }), '#7c3aed'),
+}))
+""")
+        self.assertEqual(seen, {"rest": [340, 136], "presses": 0, "mark": False, "highlighted": True})
+
+    def test_phone_taps_the_middle_of_a_close_button_at_the_screen_edge(self):
+        """#acceptance-video-edge: the touch taps the close button's middle, 28 px in from the screen's right edge, so
+        its press mark lies whole inside the screen, and the sheet closes on the page under it."""
+        seen = self.probe(mockup("/edge/", ("sheet", "The sheet", ""),
+                                 ("closed", "Closed &rarr; the page", '<li data-press=".close">')), "phone", """
+const [tap] = of('touchStart')
+console.log(JSON.stringify({ tap: [tap.x, tap.y], closed: like(color(frames.at(-1), { x: 200, y: 400 }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"tap": [362, 30], "closed": True})
+
+    def test_press_at_the_screen_bottom_edge_is_judged_by_what_of_it_shows(self):
+        """#delivery-round-video: the cursor presses the middle of the footer's Terms, 8 px above the screen's bottom
+        edge, so its arrow and mark run past that edge; the check judges what of them shows, and the recording passes."""
+        result = self.record(mockup("/edge/", ("sheet", "The sheet", ""),
+                                    ("terms", "Terms", '<li data-press=".foot button">')), "desktop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_item_partly_hidden_in_a_list_is_scrolled_whole_into_view_and_rested_on_its_middle(self):
+        """#acceptance-video-scroll-whole: the fifth reel lies partly below the bottom of its scrolling list; the list
+        scrolls until the whole reel shows, and the cursor rests on its middle, where its hover shows across it."""
+        seen = self.probe(mockup("/list/", ("reels", "The reels", ""),
+                                 ("reel", "Resting on the fifth reel", '<li data-hover=".list .fifth">')), "desktop", """
+const rest = of('move').at(-1)
+const green = (dx, dy) => like(color(frames.at(-1), { x: rest.x + dx, y: rest.y + dy }), '#16a34a')
+console.log(JSON.stringify(green(0, -28) && green(0, 28) && green(-190, 0) && green(190, 0)))
+""")
+        self.assertTrue(seen)
+
+    def test_link_a_card_cuts_short_is_rested_on_with_no_scroll_of_the_card(self):
+        """#delivery-round-video: the title's 300 px link is cut short by its 200 px card, which hides what overflows
+        it and no person can scroll; on the screen, or below it once the page scrolls it into view, the cursor rests on
+        what shows of it with no scroll of the card, which would slide the title with no cause on screen, and its tip
+        shows."""
+        for route in ("/clipped/", "/clipped/?below"):
+            with self.subTest(route=route):
+                seen = self.probe(mockup(route, ("title", "The reel's title, cut short", ""),
+                                         ("tip", "Resting on the title &rarr; its tip", '<li data-hover=".title a">')),
+                                  "desktop", """
+const last = frames.at(-1)
+console.log(JSON.stringify({ scrolled: like(color(last, { x: 600, y: 400 }), '#dc2626'),
+                             tip: like(color(last, { x: 190, y: 240 }), '#7c3aed') }))
+""")
+                self.assertEqual(seen, {"scrolled": False, "tip": True})
+
+    def test_press_far_down_a_body_that_scrolls_scrolls_it_into_view_and_lands(self):
+        """#delivery-round-video: Go lies 1500 px down a body that scrolls, as html hides what overflows it, or, where
+        html shows it, the frame scrolls in the body's place; either scrolls Go into view, and its press turns it green."""
+        for route in ("/body/", "/body/?frame"):
+            with self.subTest(route=route):
+                seen = self.probe(mockup(route, ("chat", "The chat", ""),
+                                         ("sent", "Go, far below &rarr; sent", '<li data-press=".go">')), "desktop", """
+const press = of('down').at(-1)
+console.log(JSON.stringify(like(color(frames.at(-1), { x: press.x - 200, y: press.y }), '#16a34a')))
+""")
+                self.assertTrue(seen)
+
+    def test_item_partly_hidden_in_a_fixed_modal_list_scrolls_only_the_list(self):
+        """#delivery-round-video: the sixth reel lies partly below the bottom of a list that scrolls in a fixed modal;
+        the list scrolls it whole into view, and the page behind, under which it already lies whole, stays still."""
+        seen = self.probe(mockup("/modal/", ("reels", "The reels", ""),
+                                 ("picked", "The sixth reel picked", '<li data-press=".list .sixth">')), "desktop", """
+const press = of('down').at(-1)
+const last = frames.at(-1)
+console.log(JSON.stringify({ scrolled: like(color(last, { x: 100, y: 100 }), '#dc2626'),
+                             picked: like(color(last, { x: press.x - 150, y: press.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"scrolled": False, "picked": True})
+
+    def test_key_shows_its_cap_while_down_then_the_dialog_closes(self):
+        """#acceptance-video-key: Escape goes down and up with the cursor at rest; the video shows its cap at the
+        screen's bottom middle while the dialog is still open, then the dialog closed on the page under it, the cap still
+        over it, then the cap gone. The video is read in its own order, as a loaded box draws a frame well after the
+        input it shows."""
+        seen = self.probe(mockup("/dialog/", ("page", "The page", ""),
+                                 ("dialog", "Export &rarr; its dialog", '<li data-press=".open">'),
+                                 ("closed", "Escape &rarr; closed", '<li data-key="Escape">')), "desktop", """
+const [down] = of('keyDown')
+const [up] = of('keyUp')
+const cap = frame => Array.from({ length: 9 }, (_, n) => color(frame, { x: 716 + n, y: 859 }))
+  .every(([r, g, b]) => 0.299 * r + 0.587 * g + 0.114 * b < 70)
+const open = frames.findLastIndex(frame => like(color(frame, { x: 720, y: 450 }), '#7c3aed'))
+console.log(JSON.stringify({
+  keys: [down.key, up.key],
+  rested: of('move').every(move => move.at < down.at),
+  cap: open > 0 && cap(frames[open]) && cap(frames[open + 1]),
+  gone: !cap(frames.at(-1)),
+  closed: like(color(frames.at(-1), { x: 720, y: 450 }), '#16a34a'),
+}))
+""")
+        self.assertEqual(seen, {"keys": ["Escape", "Escape"], "rested": True, "cap": True, "gone": True,
+                                "closed": True})
+
+    def test_route_the_setup_signs_in_to_opens_signed_in(self):
+        """#acceptance-video-signed-in: the worker's sign-in setup signs the browser in before the route loads, off the
+        video, so every frame of the video shows the home signed in, and none the sign-in."""
+        (self.repo / "sign-in.mjs").write_text("export default async (page, address) => {\n"
+                                               "  await page.goto(new URL('signin/', address).href)\n"
+                                               "  await page.click('button')\n"
+                                               "}\n")
+        seen = self.probe(mockup("/private/", ("home", "The home, signed in", "")), "desktop", """
+console.log(JSON.stringify(frames.length > 0 && frames.every(frame => like(color(frame, { x: 100, y: 100 }), '#16a34a'))))
+""", args=("--setup", "sign-in.mjs"))
+        self.assertTrue(seen)
+
+    def test_setup_with_no_default_export_fails_rather_than_record_signed_out(self):
+        (self.repo / "sign-in.mjs").write_text("export const signIn = async () => {}\n")
+        result = self.record(mockup("/private/", ("home", "The home, signed in", "")), "desktop",
+                             args=("--setup", "sign-in.mjs"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("the sign-in setup fails at the desktop viewport", result.stderr)
 
     def test_select_picks_its_option_with_a_mark_and_no_list_opened(self):
         """#acceptance-video-select: the cursor presses the select, its mark checked by the recorder, with no press
@@ -563,8 +708,8 @@ console.log(JSON.stringify(like(color(frames.at(-1), { x: press.x - 150, y: pres
 
     def test_phone_row_wider_than_the_screen_is_pressed_where_it_shows(self):
         """#delivery-round-video: the plan's row, wider than a phone's screen in a table that scrolls sideways, never
-        shows the point off its words, however the table scrolls; once scrolled into view, the touch presses it where
-        it shows, its middle."""
+        shows whole, however the table scrolls; once scrolled to its middle, the touch presses the middle of what the
+        screen shows of it."""
         result = self.record(mockup("/wide/", ("plan", "The plan", ""),
                                     ("opened", "Tuesday's row opened", '<li data-press=".row">')), "phone")
         self.assertEqual(result.returncode, 0, result.stderr)
