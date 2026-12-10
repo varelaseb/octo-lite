@@ -45,12 +45,17 @@ live Herdr 0.9.0:
     typed to a Claude caller reads as the operator's, so a wait on an agent
     ends a Claude caller's own task, wakes any other by message, and ends
     with the caller's tab
+  * an ending Claude ends every process under it, a test the every-role
+    recipe runs in a session of its own too, and a background task's end
+    seen while it runs starts a turn, so a park must move a kept test out
+    from under a Claude it has stopped (Claude 2.1.341, 2026-12-10)
 """
 
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -59,10 +64,14 @@ import sys
 import tempfile
 import time
 import tomllib
+import types
 import unittest
 import urllib.request
 import uuid
 from pathlib import Path
+
+from tests.test_box_lock import BOX, LOCK, alive
+from tests.test_run_recipe import session
 
 ROOT = Path(__file__).resolve().parents[1]
 SPAWN = ROOT / "skills/herdr-comms/assets/herdr-spawn"
@@ -169,6 +178,9 @@ case "$sub" in
     [[ "$1" == tab ]] && f=tab_id || f=workspace_id
     jq -r --arg f "$f" --arg id "$3" '.result.agents[]? | select(.[$f] == $id) | (.name // empty), .pane_id' \
       <<<"${FAKE_AGENT_LIST:-{\}}" >>"$FAKE_GONE"
+    # Nor has it any pane it closed.
+    jq -r --arg f "$f" --arg id "$3" '.result.panes[]? | select(.[$f] == $id) | .pane_id' \
+      <<<"${FAKE_PANE_LIST:-{\}}" | while read -r p; do sed -i "/^$p\$/d" "$FAKE_PANES" 2>/dev/null || :; done
     "$FAKE_SLEEP" 0.5
     echo "CLOSED" >>"$FAKE_CLOSED"; echo '{"result":{}}' ;;
   "agent start")
@@ -433,6 +445,34 @@ echo "octo-lite-lock $*" >>"$FAKE_LOG"
 shift 2
 exec "$@"
 """
+# A stand-in for an agent's Claude running one background Bash task, $0, as
+# Claude runs one: in a shell leading a session of its own, its output to file
+# $1. Once the task's end reaches it, it logs `noticed` to $2, as Claude reads
+# that end as news; ended, it ends every process under it, as Claude does, a
+# test in a session of its own too.
+ENDING_CLAUDE = r"""
+tree() { local c; for c in $(cat /proc/$1/task/*/children 2>/dev/null); do echo $c; tree $c; done; }
+trap 'kill -KILL $(tree $$) 2>/dev/null; exit 0' TERM
+until [ -e "$HOME/.claude/sessions/$$.json" ]; do sleep 0.05; done
+setsid -w bash -c "$0; :" >"$1" 2>&1 </dev/null &
+wait $!
+echo noticed >>"$2"
+sleep 600 & wait
+"""
+
+
+def by_recipe(name, command, heavy=False):
+    """Command run as the test name by the every-role part's recipe, as its
+    code (octo-lite.spec.html#roles-test-run), heavy under the box lock asking
+    nothing, its limit 600s."""
+    rule = next(rule for rule in PART.read_text(encoding="utf-8").split("\n\n") if "`#roles-test-run`" in rule)
+    code = re.findall(r"`([^`]+)`", rule)
+    pick = lambda start: next(span for span in code if span.startswith(start))
+    mkdir, run, lock = pick("mkdir "), pick("setsid "), pick("exec octo-lite-lock ")
+    if heavy:
+        run = run.replace(lock.replace("octo-lite-lock [asks] ", ""), lock)
+    return f"{mkdir} && " + (run.replace("<name>", name).replace("<limit>", "600").replace("[asks] ", "")
+                             .replace("<command>", command))
 
 
 def end_claudes(claudes):
@@ -1566,6 +1606,202 @@ class HerdrWrapperTest(unittest.TestCase):
                 "replies": ["2026-10-21T08:30:00.000Z"], "sidechain": "2026-10-21T11:00:00.000Z", "kind": kind})])
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout)["session"], sid, kind)
+
+    # --- a park's kept tests ----------------------------------------------
+
+    def box(self):
+        # This checkout's box lock on the PATH, on a box of 4 CPUs, 62 GB of
+        # its 64 GB free, as tests/test_box_lock.py fakes one.
+        d = Path(self.tmp.name)
+        (d / "box.py").write_text(BOX)
+        (d / "meminfo").write_text(f"MemTotal: {64 * 10**9 // 1024} kB\nMemFree: 1024 kB\n"
+                                   f"MemAvailable: {62 * 10**9 // 1024} kB\n")
+        lock = d / "bin/octo-lite-lock"
+        lock.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, "-B", str(d / "box.py"), str(LOCK), "4", str(d / "meminfo")])} "$@"\n')
+        lock.chmod(0o755)
+        self.env.pop("BOX_HEAVY_CORES", None)  # no outer job here
+
+    def file(self, name):
+        # File name in the test's folder.
+        return Path(self.tmp.name) / name
+
+    def text(self, name):
+        # The text of file name in the test's folder, empty while there is none.
+        return self.file(name).read_text() if self.file(name).exists() else ""
+
+    def until_end(self, name):
+        # A command that marks name.ran, runs until the test makes name.end,
+        # then marks name.finished.
+        ran, end, finished = (self.file(f"{name}.{mark}") for mark in ("ran", "end", "finished"))
+        return f"touch {ran}; until [ -e {end} ]; do sleep 0.05; done; touch {finished}"
+
+    def job(self, name):
+        # A heavy job of the box's 4 CPUs, run apart from any agent, its output
+        # in name.out, until the test ends it (until_end), else stopped as
+        # the test ends.
+        with open(self.file(f"{name}.out"), "w") as out:
+            p = subprocess.Popen(["octo-lite-lock", "sh", "-c", self.until_end(name)], cwd=self.tmp.name,
+                                 env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                 start_new_session=True)
+        self.addCleanup(lambda: (p.terminate(), p.wait(30)))
+
+    def hold(self):
+        # The box held whole by a job of all its CPUs.
+        self.job("hold")
+        self.assertTrue(self.until(self.file("hold.ran").exists), "the job holding the box never ran")
+
+    def behind(self, later):
+        # Once the suite waits first in line, a job lines up behind it.
+        if not later:
+            later.append(self.job("later"))
+        return "place 2 in line" in self.text("later.out")
+
+    def kept_park(self, heavy=False, line=False, behind=lambda: True):
+        # The idle lane owner ann45, in its lane worktree, parked while its
+        # Claude, one that ends as Claude does, runs as a background task a
+        # plain process and its suite, by the every-role recipe, heavy under
+        # the box lock, until the test ends it (until_end). Parked once the
+        # suite runs, or when line, waits first in the lock's line, and
+        # behind() holds.
+        tree = self.cwd = self.lane(self.checkout())
+        record = Path(self.git(tree, "rev-parse", "--absolute-git-dir").strip()) / "pids/suite"
+        out, noticed = self.file("task.out"), self.file("noticed")
+        suite = by_recipe("suite", f'sh -c "{self.until_end("suite")}"', heavy)
+        waits = lambda: "place 1 in line" in self.text("task.out") if line else self.file("suite.ran").exists()
+        self.addCleanup(self.file("suite.end").touch)
+        before = self.tree(tree)
+        p, r, pane, tab, space = self.park(
+            name="ann45", agent="orchestrator",
+            cmd=("bash", "-c", ENDING_CLAUDE, f"sleep 600 & {suite}", str(out), str(noticed)),
+            ready=lambda: record.exists() and waits() and behind())
+        test = int(record.read_text())
+        self.addCleanup(lambda: alive(test) and os.killpg(test, signal.SIGKILL))
+        return types.SimpleNamespace(test=test, tree=tree, before=before, out=out, noticed=noticed,
+                                     p=p, r=r, pane=pane, tab=tab, space=space)
+
+    def told(self, k):
+        # The messages delivered to the parked owner's pane.
+        return re.findall(rf"^delivered {re.escape(k.pane)} (.*)$", self.calls(), re.M)
+
+    def parked_owner(self, k):
+        # The owner's parked line appended to its lane's log, as the operator
+        # does, its pane still Herdr's with no agent in it.
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        lanes = self.session_dir() / "lanes"
+        lanes.mkdir(parents=True, exist_ok=True)
+        (lanes / "ann45.handoffs.jsonl").write_text(k.r.stdout)
+        self.dialog.write_text("none\n")
+        self.panes.write_text(f"{k.pane}\n")
+        self.gone_file.write_text(f"{k.pane}\nann45\n")
+
+    def test_parking_keeps_the_tests_the_agent_ran_by_their_record_and_ends_the_rest(self):
+        # acceptance-park-owner-free, transport-park, park-own: the owner's
+        # Claude, which ends every process under it as it ends, its task's
+        # shell, and a plain process it ran end; its suite runs on, every
+        # process of it, its Claude never seeing its task end; nothing else of
+        # its tab runs but the pane's shell and what tells the suite's end; and
+        # the lane worktree the suite runs in keeps its packages.
+        k = self.kept_park()
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        self.assertEqual(json.loads(k.r.stdout)["session"], "s-1")
+        self.assertTrue(self.ended(k.p.claude), "the parked agent's Claude survived")
+
+        def rest():
+            left = []
+            for pid in self.tagged_pids(k.tab):
+                try:
+                    env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                    sid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[3])
+                except OSError:
+                    continue
+                if sid != k.test and b"HERDR_CLOSE_KEPT=1" not in env:
+                    left.append(pid)
+            return sorted(left)
+        self.assertTrue(self.until(lambda: rest() == [k.p.pid]), f"left running: {rest()}, shell {k.p.pid}")
+        self.assertTrue(alive(k.test) and len(session(k.test)) >= 2, "the park ended the suite")
+        self.assertFalse(k.noticed.exists(), "the parked Claude saw its task end")
+        self.assertEqual(self.tree(k.tree), k.before)
+
+    def test_park_keeps_its_suite_in_the_box_lock_line_at_its_place(self):
+        # acceptance-park-test-line: the box held whole, the owner's suite
+        # first in line, a job behind it; once parked and the box frees, the
+        # suite runs in its turn, the job behind it waiting on.
+        self.box()
+        self.hold()
+        later = []
+        k = self.kept_park(heavy=True, line=True, behind=lambda: self.behind(later))
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        self.assertTrue(self.ended(k.p.claude), "the parked agent's Claude survived")
+        self.assertTrue(alive(k.test), "the park ended the suite waiting in line")
+        self.file("hold.end").touch()
+        self.assertTrue(self.until(lambda: self.file("suite.ran").exists()), "the suite never ran")
+        self.assertFalse(self.file("later.ran").exists(), "the job behind the suite ran first")
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: self.file("later.ran").exists()), "the job behind never ran")
+
+    def test_park_keeps_its_suite_running_under_the_box_lock_to_its_end(self):
+        # acceptance-park-test-runs
+        self.box()
+        k = self.kept_park(heavy=True)
+        self.assertEqual((k.r.returncode, k.r.stderr), (0, ""))
+        self.assertTrue(self.ended(k.p.claude), "the parked agent's Claude survived")
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: self.file("suite.finished").exists()), "the suite never ended")
+
+    def test_a_kept_suites_end_resumes_its_parked_owner_in_its_pane_naming_it(self):
+        # acceptance-park-test-wake, transport-park-test: the suite waits in
+        # line as its owner parks; once it has run and ended, the owner is
+        # resumed in its pane under the lane's name and role, and gets one
+        # message naming the suite's command, its folder, and its output file.
+        self.box()
+        self.hold()
+        k = self.kept_park(heavy=True, line=True)
+        self.parked_owner(k)
+        self.file("hold.end").touch()
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: self.told(k)), f"never told: {self.calls()}")
+        [message] = self.told(k)
+        self.assertIn(f"timeout -k 10s 600 sh -c {self.until_end('suite')}, run in {k.tree}; ", message)
+        self.assertIn(str(k.out), message)
+        argv = self.start_argv()
+        self.assertEqual(argv[2:7], ["ann45", "--kind", "claude", "--pane", k.pane])
+        self.assertEqual(self.claude_args(),
+                         ["--name", "ann45", "--agent", "orchestrator", "--resume", "s-1", "--system-prompt-snapshot", "off"])
+        self.assertNotRegex(self.calls(), r"(tab|workspace) create")
+
+    def test_a_kept_suites_end_goes_to_its_owner_resumed_already_as_its_next_message(self):
+        # acceptance-park-test-resumed: the operator's message resumes the
+        # owner first; the suite's end then reaches it as a message of its
+        # own, and no second agent starts.
+        self.box()
+        self.hold()
+        k = self.kept_park(heavy=True, line=True)
+        self.parked_owner(k)
+        r = self.say(k.pane, "what are you waiting on?")
+        self.assertEqual((r.returncode, r.stdout), (0, f"pane={k.pane}\n"), r.stderr)
+        self.file("hold.end").touch()
+        self.file("suite.end").touch()
+        self.assertTrue(self.until(lambda: len(self.told(k)) == 2), f"never told: {self.calls()}")
+        self.assertIn(str(k.out), self.told(k)[1])
+        self.assertEqual(Path(self.env["FAKE_START_COUNT"]).read_text().strip(), "1")
+
+    def test_closing_a_parked_owners_tab_ends_its_kept_suite_and_starts_no_agent(self):
+        # acceptance-park-test-close: the owner parked while its suite waits
+        # in line, a job behind it; its tab's close ends the suite, so the job
+        # behind it moves up, and sends nothing, so no agent starts again.
+        self.box()
+        self.hold()
+        later = []
+        k = self.kept_park(heavy=True, line=True, behind=lambda: self.behind(later))
+        self.parked_owner(k)
+        r = subprocess.run([str(CLOSE), k.tab], capture_output=True, text=True, env={**self.env, "FAKE_PANE_LIST": json.dumps(
+            {"result": {"panes": [{"pane_id": k.pane, "tab_id": k.tab, "workspace_id": k.space}]}})})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.until(lambda: not alive(k.test)), "the suite outlived its tab")
+        self.assertTrue(self.until(lambda: "place 1 in line" in self.text("later.out")), "the line still holds the suite")
+        time.sleep(2.5)  # past a teller's next look
+        self.assertEqual(self.told(k), [])
+        self.assertFalse(Path(self.env["FAKE_START_COUNT"]).exists(), "an agent started again")
 
     # --- reload --------------------------------------------------------
 
