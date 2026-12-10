@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sheet</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #16a34a }
+  .sheet { position: fixed; inset: 0; background: #fff }
+  .sheet.closed { display: none }
+  .close { position: absolute; top: 8px; right: 6px; width: 44px; height: 44px; padding: 0; border: 0;
+           background: #ddd; font: inherit }
+  .foot { position: fixed; left: 0; right: 0; bottom: 0; height: 16px; background: #bbb }
+  .foot button { display: block; width: 200px; height: 16px; margin: 0 auto; padding: 0; border: 0; background: #888 }
+</style>
+<!-- A sheet over the page, closed by its button at the screen's top right edge, whose middle lies 28 px in from the
+     right, so a press mark there lies whole inside the screen; and a footer at the screen's bottom edge, whose button's
+     middle lies 8 px above it, so a cursor and its mark there lie partly past it. -->
+<div class="sheet"><button class="close" type="button" aria-label="Close">&times;</button></div>
+<footer class="foot"><button type="button">Terms</button></footer>
+<script>
+  document.querySelector('.close').addEventListener('click', e => e.target.closest('.sheet').classList.add('closed'))
+</script>

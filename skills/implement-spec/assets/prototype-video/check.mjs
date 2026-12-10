@@ -1,6 +1,7 @@
-// The recorder's check of each video it records (octo-lite #delivery-round-video): every action shows the cursor, on a
-// phone the touch, on the part it acts on, with its press mark wherever it pressed, in a frame the video shows; a step
-// that does not fails, naming the step and its viewport. It reads the frames for the shapes overlay.mjs draws.
+// The recorder's check of each video it records (octo-lite #delivery-round-video): every action on a part shows the
+// cursor, on a phone the touch, on that part, with its press mark wherever it pressed, in a frame the video shows,
+// judged by what of them lies inside the frame; a step that does not fails, naming the step and its viewport. It reads
+// the frames for the shapes overlay.mjs draws.
 
 import { ARROW, EDGE, MARK, TOUCH } from './overlay.mjs'
 
@@ -9,20 +10,24 @@ const LIGHT = 160 // luma over which a pixel reads as its white edge
 const SHOWN = 0.8 // the share of a shape's probes that must read as drawn
 export const HALF = MARK.radius + MARK.halo + 1 // a crop reaches from the press point past the mark's halo
 
-// A frame's luma (2 * HALF + 1) px square around the press point at x, y, with what lies off the frame mid grey.
+// A frame's luma (2 * HALF + 1) px square around the press point at x, y, and which of its pixels lie off the frame.
 export function crop({ width, height, data }, x, y) {
   const size = 2 * HALF + 1
-  const luma = new Uint8Array(size * size).fill(128)
+  const luma = new Uint8Array(size * size)
+  const off = new Uint8Array(size * size)
   for (let j = 0; j < size; j++) {
     for (let i = 0; i < size; i++) {
       const fx = x - HALF + i
       const fy = y - HALF + j
-      if (fx < 0 || fy < 0 || fx >= width || fy >= height) continue
+      if (fx < 0 || fy < 0 || fx >= width || fy >= height) {
+        off[j * size + i] = 1
+        continue
+      }
       const k = 4 * (fy * width + fx)
       luma[j * size + i] = Math.round(0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2])
     }
   }
-  return { size, luma }
+  return { size, luma, off }
 }
 
 function inside([x, y], poly) {
@@ -69,12 +74,13 @@ export const SHAPES = {
   phone: { cursor: ringProbes(TOUCH), mark: ringProbes(MARK) },
 }
 
-export function drawn({ size, luma }, probes) {
-  const read = probes.filter(([dx, dy, light]) => {
-    const value = luma[(HALF + dy) * size + HALF + dx]
-    return light ? value > LIGHT : value < DARK
-  })
-  return read.length >= SHOWN * probes.length
+// Whether the probes read the shape drawn, judged by those inside the frame, as a press near its edge draws part of the
+// cursor and its mark past it.
+export function drawn({ size, luma, off }, probes) {
+  const at = ([dx, dy]) => (HALF + dy) * size + HALF + dx
+  const framed = probes.filter(probe => !off[at(probe)])
+  const read = framed.filter(probe => probe[2] ? luma[at(probe)] > LIGHT : luma[at(probe)] < DARK)
+  return framed.length > 0 && read.length >= SHOWN * framed.length
 }
 
 // Whether a crop shows the cursor, on a phone the touch, at its point, and with `mark` its press mark there.

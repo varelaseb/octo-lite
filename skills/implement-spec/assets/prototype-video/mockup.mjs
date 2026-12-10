@@ -3,9 +3,13 @@
 // it, for the route in <meta name="mockup-prototype"> and each [data-step] of [data-mockup-steps] with its caption,
 // its text outside its lists, and the actions that reach it from the step before, the items of a list in it, each
 // Spec Chat's step action (mockups #prototype-step-actions) with the selector of the part it acts on: data-press,
-// data-type with data-text, data-hold with an optional data-to, data-menu, and data-hover.
-// An action the recorder does not know fails here, naming its step and the action, before any recording starts
-// (octo-lite #delivery-round-video), so no video skips one.
+// data-type with data-text, data-hold with an optional data-to, data-menu, and data-hover; or data-key, which names a
+// key, not a part (mockups #step-action-key).
+// An action the recorder does not know, or a key Spec Chat's key action does not list, fails here, naming its step and
+// the action or key, before any recording starts (octo-lite #delivery-round-video), so no video skips one.
+
+// The keys Spec Chat's key action lists (mockups #step-action-key), each with the cap Stageshow's act.key shows for it.
+export const KEYS = { Escape: 'esc' }
 
 export async function walkthrough(browser, html) {
   const page = await browser.newPage()
@@ -21,6 +25,8 @@ export async function walkthrough(browser, html) {
   for (const step of steps) {
     const unknown = step.actions.find(action => action.unknown)
     if (unknown) throw new Error(`step "${step.name}" is reached by the action "${unknown.unknown}", which the recorder does not know`)
+    const key = step.actions.find(action => action.kind === 'key' && !Object.hasOwn(KEYS, action.key))
+    if (key) throw new Error(`step "${step.name}" is reached by the key "${key.key}", which Spec Chat's key action does not list`)
   }
   return { route, steps }
 }
@@ -39,11 +45,13 @@ function readSteps(html) {
     walk(node)
     return parts.join('').split(/\s+/).filter(Boolean).join(' ')
   }
-  const kinds = ['press', 'type', 'hold', 'menu', 'hover']
+  const kinds = ['press', 'type', 'hold', 'menu', 'hover', 'key']
   const action = el => {
     const kind = kinds.find(kind => el.hasAttribute(`data-${kind}`))
     if (!kind) return { unknown: el.getAttributeNames().find(name => name.startsWith('data-'))?.slice(5) || text(el, 'script,style') || `<${el.localName}>` }
-    return { kind, selector: el.getAttribute(`data-${kind}`), text: el.getAttribute('data-text') || '', to: el.getAttribute('data-to')?.trim() || null }
+    const value = el.getAttribute(`data-${kind}`).trim()
+    if (kind === 'key') return { kind, key: value }
+    return { kind, selector: value, text: el.getAttribute('data-text') || '', to: el.getAttribute('data-to')?.trim() || null }
   }
   const list = doc.querySelector('[data-mockup-steps]')
   return {
@@ -52,7 +60,7 @@ function readSteps(html) {
       name: item.getAttribute('data-step').trim(),
       caption: text(item, 'script,style,ul,ol'),
       actions: [...item.querySelectorAll(`:is(ul, ol) > li, ${kinds.map(kind => `[data-${kind}]`)}`)].map(action)
-        .filter(a => a.unknown || a.selector.trim()),
+        .filter(a => a.unknown || a.key || a.selector),
     })).filter(step => step.name) : [],
   }
 }
