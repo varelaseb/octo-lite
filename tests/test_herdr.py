@@ -88,6 +88,25 @@ PART = ROOT / "agents/parts/every-role.md"
 # repository it handed it in (herdr-transport.spec.html#roles-operating-model).
 HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
 
+
+def scratch_of(env, name, key=None):
+    # The scratch folder of agent name spawned from env, in Herdr session key,
+    # else env's: 12 hex characters of sha256 of <key>/<name>, in ~/.ol
+    # (disk.spec.html#scratch-folder).
+    key = key or env.get("HERDR_SESSION", "default")
+    return Path(env["HOME"], ".ol", hashlib.sha256(f"{key}/{name}".encode()).hexdigest()[:12])
+
+
+def scratch_line(folder):
+    # The line naming the scratch folder by its literal path, which every
+    # start, resume, and reload hands right after the every-role part.
+    return f"Your scratch folder, `$TMPDIR`, is `{folder}`."
+
+
+def part_handed(env, name):
+    # What a spawn from env hands agent name ahead of any operating model.
+    return PART.read_text() + "\n" + scratch_line(scratch_of(env, name)) + "\n"
+
 # A stand-in for the `herdr` binary. Behaviour is driven entirely by environment
 # variables so each test can pose one exact failure without a live server.
 FAKE_HERDR = r"""#!/usr/bin/env bash
@@ -698,6 +717,10 @@ class HerdrWrapperTest(unittest.TestCase):
         # What Claude read from that file at its start.
         return Path(self.env["FAKE_START_ARGV"] + ".prompt").read_text()
 
+    def part(self, name="a1"):
+        # What a spawn hands agent name ahead of any operating model.
+        return part_handed(self.env, name)
+
     def test_codex_contract_is_developer_instructions_not_a_prompt(self):
         # Regression: a contract sent as the first prompt was worked as a task.
         self.dialog.write_text("none\n")
@@ -713,7 +736,7 @@ class HerdrWrapperTest(unittest.TestCase):
         value = [a for a in argv if a.startswith("developer_instructions=")]
         self.assertEqual(len(value), 1, argv)
         self.assertEqual(argv[argv.index(value[0]) - 1], "-c")
-        self.assertEqual(tomllib.loads(value[0])["developer_instructions"], PART.read_text() + "\n" + contract)
+        self.assertEqual(tomllib.loads(value[0])["developer_instructions"], self.part() + "\n" + contract)
 
     def test_codex_takes_the_operating_model_ahead_of_its_contract(self):
         self.dialog.write_text("none\n")
@@ -727,7 +750,7 @@ class HerdrWrapperTest(unittest.TestCase):
         value = [a for a in self.start_argv() if a.startswith("developer_instructions=")]
         self.assertEqual(len(value), 1, value)
         self.assertEqual(tomllib.loads(value[0])["developer_instructions"],
-                         PART.read_text() + "\n# Model\n\n# Role\n")
+                         self.part() + "\n# Model\n\n# Role\n")
 
     def test_every_runtime_starts_with_the_every_role_part_given_no_model(self):
         # herdr-transport.spec.html#roles-every-role, octo-lite
@@ -741,12 +764,42 @@ class HerdrWrapperTest(unittest.TestCase):
             argv = self.start_argv()
             if runtime == "claude":
                 self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-                self.assertEqual(self.claude_prompt(), PART.read_text())
+                self.assertEqual(self.claude_prompt(), self.part())
             elif runtime == "codex":
                 value = [a for a in argv if a.startswith("developer_instructions=")]
-                self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value], [PART.read_text() + "\n"])
+                self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value], [self.part() + "\n"])
             else:
-                self.assertEqual(argv[argv.index("--") + 1:], ["--append-system-prompt", str(PART)])
+                self.assertEqual(argv[argv.index("--") + 1:], ["--append-system-prompt", str(PART),
+                                                                "--append-system-prompt", scratch_line(self.folder("a1"))])
+
+    def test_every_runtime_is_handed_its_scratch_folders_literal_path_for_its_file_tool(self):
+        # spec/domains/disk.spec.html#acceptance-disk-scratch-file-tool,
+        # scratch-folder, boundary-disk-agent: each start hands the agent the
+        # literal path of the folder its tab gets as TMPDIR, on a line right
+        # after the every-role part, ahead of the model and contract; a script
+        # its file tool writes there, before it runs any command, is in its
+        # own scratch folder, none under /tmp. pi takes the line as text.
+        self.dialog.write_text("none\n")
+        agents = Path(self.env["HOME"]) / ".claude/agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        (agents / "r.md").write_text("# Role\n")
+        model = self.model_in(self.cwd, "# Model\n")
+        for runtime in ("claude", "codex", "pi"):
+            with self.subTest(runtime=runtime):
+                r = self.spawn_as(runtime, extra=["--operating-model", str(model)])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                argv = self.start_argv()
+                if runtime == "claude":
+                    self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
+                elif runtime == "codex":
+                    value = [a for a in argv if a.startswith("developer_instructions=")]
+                    self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value],
+                                     [self.part() + "\n# Model\n\n# Role\n"])
+                else:
+                    self.assertEqual(argv[argv.index("--") + 1:],
+                                     ["--append-system-prompt", str(PART),
+                                      "--append-system-prompt", scratch_line(self.folder("a1")),
+                                      "--append-system-prompt", str(model), "--append-system-prompt", str(agents / "r.md")])
 
     def test_claude_appends_the_operating_model_to_its_system_prompt(self):
         self.dialog.write_text("none\n")
@@ -755,7 +808,7 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.spawn(extra=["--operating-model", str(model)])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
 
     def test_claude_starts_whatever_the_every_role_parts_size(self):
         # roles-every-role: a new pane's terminal cuts the launch line Herdr
@@ -779,7 +832,7 @@ class HerdrWrapperTest(unittest.TestCase):
         argv = self.start_argv()
         self.assertLess(len(" ".join(["claude", *argv[argv.index("--") + 1:]]).encode()), 4096)
         self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-        self.assertEqual(self.claude_prompt(), part + "\n# Model\n")
+        self.assertEqual(self.claude_prompt(), part + "\n" + scratch_line(self.folder("a1")) + "\n\n# Model\n")
 
     def test_the_operating_model_is_inherited_by_every_child(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model: a
@@ -800,7 +853,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.log.unlink()
                 r = self.spawn(**inherited)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
 
     def box_with_onboarding(self):
         # set_operating_model, the one writer of each repository's model
@@ -841,7 +894,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.log.unlink()
             r = self.spawn(cwd=owner)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Model\n")
+            self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
             self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), "owner/repo"])
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
@@ -864,7 +917,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(str(model), r.stderr)
             if runtime == "claude":
-                self.assertEqual(self.claude_prompt(), PART.read_text())
+                self.assertEqual(self.claude_prompt(), self.part())
             self.assertNotIn("# Model", "".join(self.start_argv()))
             self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)], cwd=lane).returncode, 66,
@@ -881,12 +934,12 @@ class HerdrWrapperTest(unittest.TestCase):
         for model in (old, new, inherited):
             model.write_text(f"# {model.stem}\n")
         self.assertEqual(self.spawn(cwd=lane).returncode, 0)
-        self.assertEqual(self.claude_prompt(), PART.read_text(), "a repository never given one")
+        self.assertEqual(self.claude_prompt(), self.part(), "a repository never given one")
         for given, env, model in ((old, None, old), (new, None, new), (None, None, new), (None, inherited, new)):
             r = self.spawn(["--operating-model", str(given)] if given else [], cwd=lane,
                            **({"OCTO_LITE_OPERATING_MODEL": str(inherited)} if env else {}))
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(self.claude_prompt(), PART.read_text() + "\n" + model.read_text())
+            self.assertEqual(self.claude_prompt(), self.part() + "\n" + model.read_text())
         self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"], {"owner/repo": str(new.resolve())})
 
     def test_a_lane_started_in_another_repository_keeps_the_first_ones_model(self):
@@ -900,7 +953,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
         r = self.spawn(cwd=first)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# First\n")
 
     def test_a_worker_starts_with_its_lanes_model_whatever_lane_its_repository_started_since(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-lane:
@@ -922,7 +975,7 @@ class HerdrWrapperTest(unittest.TestCase):
                                  {"o/first": str(kept or since)})
                 r = self.spawn(cwd=first, **owner)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# First\n")
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# First\n")
 
     def test_a_lane_started_with_another_repositorys_file_keeps_none(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-other-file:
@@ -986,7 +1039,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 r = self.spawn(cwd=other)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Other\n")
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Other\n")
                 self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"],
                                  {"o/other": str(own), "o/one": str(model)})
 
@@ -1005,7 +1058,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.gone_file.write_text("w9:p2\nann45\n")
         r = self.say("w9:p2", "what are you waiting on?", OCTO_LITE_OPERATING_MODEL=str(operator_model))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text() + "\n# Own\n")
+        self.assertEqual(self.claude_prompt(), self.part("ann45") + "\n# Own\n")
 
     def test_a_lane_start_names_the_model_it_handed_its_owner(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-shown:
@@ -1029,7 +1082,7 @@ class HerdrWrapperTest(unittest.TestCase):
         model.write_text("# Model\n")
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 0)
         self.assertEqual(self.spawn().returncode, 0)
-        self.assertEqual(self.claude_prompt(), PART.read_text())
+        self.assertEqual(self.claude_prompt(), self.part())
         self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite").exists())
 
     def test_pi_appends_the_operating_model_then_its_contract(self):
@@ -1047,6 +1100,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--kind") + 1], "pi")
         self.assertEqual(argv[argv.index("--") + 1:],
                          ["--append-system-prompt", str(PART),
+                          "--append-system-prompt", scratch_line(self.folder("a1")),
                           "--append-system-prompt", str(model.resolve()),
                           "--append-system-prompt", str(agents / "r.md")])
 
@@ -1086,13 +1140,14 @@ class HerdrWrapperTest(unittest.TestCase):
                          ["--name", "implementer-ann-1", "--agent", "implementer", "--resume", "s-1", "--system-prompt-snapshot", "off"])
 
     def exported_in(self, pane, var=HANDED[0]):
-        # The value of var, of what the spawn exports of the operating model it
-        # handed, pane's shell holds once it has run, as typed, each command
-        # the spawn ran there before the agent's start; none, "".
+        # The value of var, of what the spawn exports of what it handed, its
+        # scratch folder and operating model, pane's shell holds once it has
+        # run, as typed, each command the spawn ran there before the agent's
+        # start; none, "".
         calls = self.calls().splitlines()
         start = next(i for i, c in enumerate(calls) if c.startswith("agent start "))
         ran = [m[1] for c in calls[:start] if (m := re.fullmatch(rf"pane run {re.escape(pane)} (.*)", c))]
-        env = {k: v for k, v in os.environ.items() if k not in HANDED}
+        env = {k: v for k, v in os.environ.items() if k not in (*HANDED, "TMPDIR")}
         return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + f'printf %s "${{{var}-}}"'],
                               capture_output=True, text=True, env=env, check=True).stdout
 
@@ -1101,7 +1156,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # agent started in an existing pane carries the model it was handed in
         # its env, with the repository it was handed in, as one in a new tab
         # does, so the box's model check sees it and the agent's spawns
-        # inherit it; handed none, the spawn runs nothing in the pane.
+        # inherit it; handed none, none.
         self.dialog.write_text("none\n")
         lane = self.clone("a lane", "git@github.com:o/lane.git")
         model = self.model_in(lane, "# Model\n")
@@ -1114,8 +1169,6 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual([self.exported_in("w3:p7", var) for var in HANDED],
                                  [str(model), "o/lane"] if given else ["", ""])
-                if not given:
-                    self.assertNotIn("pane run", self.calls())
 
     def test_a_resume_naming_no_role_starts_claude_with_no_agent(self):
         # transport-resume, acceptance-park-no-role: a parked line naming no
@@ -1149,7 +1202,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.dialog.write_text("none\n")
         r = self.spawn()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.claude_prompt(), PART.read_text())
+        self.assertEqual(self.claude_prompt(), self.part())
         self.assertNotIn("OCTO_LITE_OPERATING_MODEL", self.log.read_text())
 
     def test_the_callers_home_is_forwarded_to_the_tab(self):
@@ -3514,10 +3567,10 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def folder(self, name, key=None, root=None):
         # The scratch folder of agent name in Herdr session key, else the
-        # caller's: 12 hex characters of sha256 of <key>/<name>, in ~/.ol, or
-        # under root, as an earlier octo-lite put it in the user's cache folder.
-        key = key or self.env.get("HERDR_SESSION", "default")
-        return (root or self.scratch) / hashlib.sha256(f"{key}/{name}".encode()).hexdigest()[:12]
+        # caller's, or under root, as an earlier octo-lite put it in the
+        # user's cache folder.
+        folder = scratch_of(self.env, name, key)
+        return root / folder.name if root else folder
 
     def test_spawn_gives_each_agent_an_empty_scratch_folder_of_its_own_as_tmpdir(self):
         # acceptance-disk-scratch-own, scratch-folder: in octo-lite's folder at
@@ -3949,6 +4002,36 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("tab create", self.calls())
         self.assertEqual(self.tree(folder), made)
+
+    def test_a_resume_hands_the_worker_the_scratch_folder_it_had_before_its_park(self):
+        # acceptance-disk-scratch-file-tool-resume, scratch-folder: the resume
+        # in its pane hands the worker the literal path of the folder it had,
+        # and exports it into the pane's shell, so a file its file tool writes
+        # there before it runs any command lands beside what it made before.
+        folder = self.made(self.folder("implementer-ann-1"))
+        p, r, pane, *_ = self.park()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.dialog.write_text("none\n")
+        r = subprocess.run([str(SPAWN), "--pane", pane, "--name", "implementer-ann-1", "--role", "implementer",
+                            "--resume", "s-1", "--", "claude"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_prompt(), self.part("implementer-ann-1"))
+        self.assertEqual(self.exported_in(pane, "TMPDIR"), str(folder))
+        self.assertEqual(self.tree(folder), {"tmp.x1": None, "tmp.x1/run.log": "made"})
+
+    def test_a_reload_in_a_pane_holding_no_scratch_folder_gives_the_agent_its_own(self):
+        # acceptance-disk-scratch-file-tool-pane, scratch-folder: the fleet
+        # operator runs in a pane a person started by hand, its TMPDIR no
+        # scratch folder; its reload makes it one of its own, the user's
+        # alone, exports it into the pane's shell, and hands its literal path,
+        # so a file the fresh agent's file tool writes before it runs any
+        # command lands there.
+        _, pane, _, _ = self.reloaded({}, TMPDIR=self.tmp.name)
+        folder = self.folder("ops-10")
+        self.assertEqual(self.claude_prompt(), self.part("ops-10"))
+        self.assertEqual(self.exported_in(pane, "TMPDIR"), str(folder))
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        self.assertEqual(self.tree(folder), {})
 
     def test_park_returns_once_herdr_lists_no_agent_in_the_pane_so_a_resume_there_starts(self):
         # transport-park, transport-resume: Herdr then lists no agent in the

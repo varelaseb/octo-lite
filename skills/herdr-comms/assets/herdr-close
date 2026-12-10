@@ -50,7 +50,7 @@
 #
 # Once the processes it ended have exited, or at 5s, a close removes the
 # scratch folder of each agent in what it closed, a parked one's included: the
-# TMPDIR its tab gave every process there, its pane's shell among them, read
+# TMPDIR of each process it tags, its pane's shell among them, read
 # before the close, only one in octo-lite's scratch folder or in the user's
 # cache folder, where an earlier octo-lite put it, and only while no live
 # process outside what it closed still has it, or a folder under it, as its

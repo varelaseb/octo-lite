@@ -88,10 +88,8 @@ A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's
 home: git identity and sessions.
 
-Each agent gets an empty scratch folder of its own, exported into its tab as
-`TMPDIR`, so every program it runs puts its temporary files there.
-`herdr-close` removes it when it closes the agent; a park keeps it
-(`spec/domains/disk.spec.html#scratch-folder`).
+Each start, resume, and reload gives the agent its
+[scratch folder](../../spec/domains/disk.spec.html#scratch-folder).
 
 Codex runs with `--no-daemon`, so its thread and commands live in the tab's own
 process tree, not the shared app-server that outlives the tab.
@@ -120,7 +118,7 @@ herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
 ```
 
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
-a new tab: no tab, no scratch folder, no dialog read off the old conversation
+a new tab: no tab, no dialog read off the old conversation
 its screen still shows. The pane, its tab, and its space keep their ids, so
 the lane record, review rows, and briefs naming it still reach the agent. Only
 one whose pane Herdr no longer has, as when its tab was closed, resumes in a
@@ -145,15 +143,13 @@ caller's wait prints `closed by its caller`): you closed it, so no stop reads
 as news of an agent spawned again under the same name
 (`spec/domains/herdr-transport.spec.html#transport-close-waits`).
 Then it removes the scratch folder of each agent in it, a parked one's
-included: the `TMPDIR` its tab gave the processes it tags, read before the
-close, unless a live process outside what it closed still has it, or a folder
-under it, as its working folder or `TMPDIR`, as a service the agent started
-there that outlives the tab does. Ids repeat across sessions and that read
-takes every session's processes, so it also reads the folder of another
-session's agent under the same ids, whose own folder that agent keeps; an
-agent spawned again under the name of one whose tab is still open shares the
-folder, as the Herdr server may, and keeps it too. One it closed still
-running at 5s keeps none.
+included, the TMPDIR of each process it tags, read before the close, each one
+`spec/domains/disk.spec.html#scratch-end` does not keep. Ids repeat across
+sessions and that read takes every session's processes, so it also reads the
+folder of another session's agent under the same ids, whose own folder that
+agent keeps; an agent spawned again under the name of one whose tab is still
+open shares the folder, as the Herdr server may, and keeps it too. One it
+closed still running at 5s keeps none.
 An agent spawned before scratch folders has none, so its close removes nothing
 (`spec/domains/disk.spec.html#scratch-end`, `#acceptance-disk-own-only-rule`).
 It also removes the worktree each pane in it works in, a parked agent's
