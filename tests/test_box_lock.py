@@ -55,10 +55,15 @@ TIME_WAIT = re.compile(r"^flock: getting lock took ([0-9.]+) seconds$", re.M)
 UNHELD = re.compile(r"octo-lite-lock: the job runs with no memory limit, as the box cannot hold it to one: (\S.*)\n")
 # That line where it may be, on a box that cannot hold a job to a limit.
 MAYBE_UNHELD = f"(?:{UNHELD.pattern})?"
-# The line a job is told as it ends past its limit, naming the limit.
-REACHED = re.compile(r"octo-lite-lock: the job reached its memory limit, (\S+ GB); its largest process was ended\n")
-# A process growing to 0.3 GB, past the 0.2 GB a test holds its job to.
-GROW = "python3 -c 'b\"x\" * 3 * 10**8'"
+# The line a job is told as it ends past its limit, naming the limit, then
+# each process it ended or why it names none.
+REACHED = re.compile(r"octo-lite-lock: the job reached its memory limit, (\S+ GB); it ended (.+)\n")
+# What that line says it ended where this user cannot read the kernel's log.
+UNNAMED = re.compile(r"its largest process, unnamed as this user cannot read the kernel's log: \S.*")
+# A process growing to 0.3 GB, past the 0.2 GB a test holds its job to, that
+# first records its command and pid, as the kernel names them, in "$0.grown".
+GROW = ("python3 -c 'import os, sys; open(sys.argv[1] + \".grown\", \"w\").write("
+        "open(\"/proc/self/comm\").read().strip() + \" \" + str(os.getpid())); b\"x\" * 3 * 10**8' \"$0\"")
 # The queue read run argv[2] seconds later than now, as its clock reads it.
 LATER = """
 import sys, time
@@ -76,7 +81,8 @@ MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside 
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
 REAL = os.cpu_count()
 # The lock run on a box of argv[2] CPUs with the free memory in meminfo file
-# argv[3], each fake CPU pinned as a real one, CPU i as i modulo the machine's.
+# argv[3], each fake CPU pinned as a real one, CPU i as i modulo the machine's,
+# and its kernel's log at TEST_KMSG where that is set.
 BOX = """
 import os, sys
 from importlib.machinery import SourceFileLoader
@@ -87,6 +93,8 @@ lock = module_from_spec(spec)
 spec.loader.exec_module(lock)
 lock.cpus = lambda: int(sys.argv[2])
 lock.MEMINFO = Path(sys.argv[3])
+if "TEST_KMSG" in os.environ:
+    lock.KMSG = Path(os.environ["TEST_KMSG"])
 real, pin = os.cpu_count(), os.sched_setaffinity
 os.sched_setaffinity = lambda pid, ids: pin(pid, {i % real for i in ids})
 sys.exit(lock.main(sys.argv[4:]))
@@ -449,9 +457,23 @@ class LimitTest(BoxLockCase):
             self.skipTest(f"the box cannot hold a job to a limit: {unheld[1]}")
         return out
 
+    def reads_the_kernels_log(self) -> None:
+        """Skip unless this user may read the kernel's log, as a box with
+        kernel.dmesg_restrict 0 lets it (CI sets it so)."""
+        try:
+            os.close(os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK))
+        except OSError as error:
+            self.skipTest(f"the kernel's log is kept from this user: {error}")
+
+    def grown(self, name: str) -> str:
+        """The process GROW ran as in job name, as the lock names it."""
+        task, pid = self.read(name, "grown").split()
+        return f"{task} (process {pid})"
+
     def test_a_process_past_the_jobs_share_is_ended_the_job_told_and_others_run_on(self):
         # #acceptance-lock-limit: a box of 64 CPUs and 3.2 GB, a job of 4
         # running; the agent's job of 4's share 0.2 GB, 3 GB free
+        self.reads_the_kernels_log()
         self.set_free(3, total=3.2)
         self.start("first", "--cores", "4", cpus=64)
         self.wait_ran("first")
@@ -459,17 +481,30 @@ class LimitTest(BoxLockCase):
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, 0, out)  # as its command ended
         self.assertRegex(out, rf"\ngrew 137\nran\n{REACHED.pattern}\Z")
-        self.assertEqual(REACHED.findall(out), ["0.2 GB"])
+        self.assertEqual(REACHED.findall(out), [("0.2 GB", self.grown("mine"))])
         self.assertIsNone(self.jobs["first"].poll(), "the first agent's job runs on")
 
     def test_a_job_alone_is_held_to_the_memory_free_as_it_starts(self):
         # #acceptance-lock-limit-free: 16 CPUs and 64 GB, 0.2 GB free, no
         # other job; a job of 4's share 16 GB, the job itself growing
+        self.reads_the_kernels_log()
         self.set_free(0.2)
         self.start("mine", job=f"exec {GROW}")
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
-        self.assertEqual(REACHED.findall(out), ["0.2 GB"])
+        self.assertEqual(REACHED.findall(out), [("0.2 GB", self.grown("mine"))])
+
+    def test_a_box_keeping_the_kernels_log_from_its_user_names_no_process_and_says_why(self):
+        # #acceptance-lock-limit-unnamed: the lock's kernel's log a path no
+        # user reads; 0.2 GB free, the job itself growing past it
+        self.env["TEST_KMSG"] = str(self.tmp / "kmsg")
+        self.set_free(0.2)
+        self.start("mine", job=f"exec {GROW}")
+        out = self.held("mine")
+        self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
+        [(limit, it_ended)] = REACHED.findall(out)
+        self.assertEqual(limit, "0.2 GB")
+        self.assertRegex(it_ended, rf"\A{UNNAMED.pattern}\Z")
 
     def test_a_job_ending_every_child_it_holds_still_ends_as_its_command_did(self):
         # #lock-limit, #lock-recipe: 0.2 GB free, the job growing past it,

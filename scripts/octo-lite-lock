@@ -22,9 +22,11 @@ a CPU, short jobs aside, for the first in line, or no other heavy job runs, for
 a short job; the box's load is never read (#lock-memory). CMD runs in a scope
 of the user's service manager held to that share, or to the memory free as it
 starts when less: past it the scope's largest process is ended and its others
-run on, and this command says so as CMD ends, naming the limit, read from the
-scope's memory events; where no such scope starts, CMD runs with no limit, this
-command saying why as it starts (#lock-limit). A job run under the lock by a
+run on, and this command says so as CMD ends, read from the scope's memory
+events, naming the limit and each process it ended, by command and pid as the
+kernel's log names them, or why it names none where this user cannot read that
+log; where no such scope starts, CMD runs with no limit, this command saying why
+as it starts (#lock-limit). A job run under the lock by a
 job already under it, told by BOX_HEAVY_CORES, runs at once on the outer job's
 CPUs, in its scope (#lock-nested), as does one run by a job of the old way,
 holding heavy.lock whole (#lock-old).
@@ -83,6 +85,7 @@ from pathlib import Path
 
 CORES = 4  # CPUs a job naming no number gets, what a full suite needs (#lock-cores)
 MEMINFO = Path("/proc/meminfo")
+KMSG = Path("/dev/kmsg")  # the kernel's log, a record each read
 POLL = 1  # seconds between tries while what a job waits for is held
 TOLD = "BOX_HEAVY_CORES"
 USAGE = ("usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
@@ -406,14 +409,35 @@ def unheld(limit: int) -> str | None:
     return " ".join(probe.stderr.split()) if probe.returncode else None
 
 
-def reached(pid: int) -> bool:
-    """Whether job pid's scope ended a process at its limit, as its memory
-    events count once pid ends: pid is left unreaped, so it still names the
-    scope, which its holder keeps."""
+def reached(pid: int) -> str | None:
+    """Job pid's scope, as its cgroup path, once pid ends, when the scope ended
+    a process at its limit, as its memory events count, else None: pid is left
+    unreaped, so it still names the scope, which its holder keeps."""
     os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
     scope = re.search(r"^0::(.*)$", Path(f"/proc/{pid}/cgroup").read_text(), re.M)[1]
     events = Path(f"/sys/fs/cgroup{scope}/memory.events").read_text()
-    return re.search(r"^oom_kill (\d+)$", events, re.M)[1] != "0"
+    return scope if re.search(r"^oom_kill (\d+)$", events, re.M)[1] != "0" else None
+
+
+def ended(log: int | OSError, scope: str) -> str:
+    """Each process scope's limit ended, by its command and process id as the
+    kernel's own record of each kill in log names them, "oom-kill:...,
+    oom_memcg=<scope>,task_memcg=...,task=<command>,pid=<pid>,uid=<uid>"; or,
+    log being why it cannot be read, why none is named (#lock-limit)."""
+    if isinstance(log, OSError):
+        return f"its largest process, unnamed as this user cannot read the kernel's log: {log}"
+    records = b""
+    while True:  # a record each read
+        try:
+            records += os.read(log, 8192)
+        except BrokenPipeError:  # overwritten before it was read: on to the next
+            continue
+        except BlockingIOError:  # read to its end
+            break
+    kills = re.findall(rf";oom-kill:.*,oom_memcg={re.escape(scope)},.*,task=(.*),pid=(\d+),uid=\d+$",
+                       records.decode(errors="backslashreplace"), re.M)
+    return (", ".join(f"{task} (process {pid})" for task, pid in kills)
+            or "its largest process, unnamed in the kernel's log")
 
 
 def head() -> str | None:
@@ -490,14 +514,19 @@ def main(argv: list[str]) -> int:
     if limit is not None:
         pipe, said = os.pipe()  # HOLDER's
         run = scoped(limit, ["sh", "-c", HOLDER.format(pid=os.getpid(), fd=pipe), "sh", *argv])
+        try:  # from its end, so only kills of the job's run
+            log = os.open(KMSG, os.O_RDONLY | os.O_NONBLOCK)
+            os.lseek(log, 0, os.SEEK_END)
+        except OSError as error:
+            log = error
     # returns once CMD runs, its dispositions its own
     job = subprocess.Popen(run, env={**os.environ, TOLD: str(len(held))})
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     # CMD's process, as the scope execs in place and HOLDER execs CMD (#lock-stop)
     signal.signal(signal.SIGTERM, lambda *_: os.kill(job.pid, signal.SIGTERM))
     if limit is not None:
-        if reached(job.pid):
-            print(f"octo-lite-lock: the job reached its memory limit, {gb(limit)}; its largest process was ended",
+        if scope := reached(job.pid):
+            print(f"octo-lite-lock: the job reached its memory limit, {gb(limit)}; it ended {ended(log, scope)}",
                   file=sys.stderr, flush=True)
         os.write(said, b"\n")  # what the job leaves running runs on
     code = job.wait()
