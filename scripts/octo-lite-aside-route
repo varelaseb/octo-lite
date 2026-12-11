@@ -15,14 +15,20 @@ form herdr-transport.spec.html#session-wake-owner gives an owner, its lane, the
 one whose record's owner is that pane, and this box; and how Aside answers it:
 the task's answer, a question included, and once the task has ended, the door
 naming it, with the door key alone (IdentitiesOnly), so Aside remembers nothing
-of a box or an agent and never reaches a box with another key. It asks Aside to
-end its answer with a verdict line: `Done`, `Question: <question>` for a fact
-only the sender has, or `Not done: <why>`.
+of a box or an agent and never reaches a box with another key. After the header
+come Aside's standing rules (aside.spec.html#aside-rules): octo-lite's Aside
+part, agents/parts/aside.md in the clone the route runs from, then the box's
+entries, the browser agent section, as README's Aside section bounds it, of the
+operating model $OCTO_LITE_OPERATING_MODEL names, the one herdr-spawn handed the
+sender; with no such model or section, a line saying the box names none. Then
+the message. It asks Aside to end its answer with a verdict line: `Done`,
+`Question: <question>` for a fact only the sender has, or `Not done: <why>`.
 
 A question's report ends with the command that answers it: --answer ID sends
 the message as the sender's answer to the question that ended task ID, and
 continues that task with `aside session resume`, which Aside runs as an exec of
-that session; the route then ends as for a new task.
+that session, carrying neither header nor rules again; the route then ends as
+for a new task.
 
 The Mac and this box's door address are the [aside] table onboarding records in
 the onboarding file beside the route (install.spec.html#install-aside-sign-in).
@@ -89,16 +95,43 @@ def sender():
     return f"{os.environ.get('HERDR_SESSION') or 'default'}/{agent.get('name') or pane}", lane
 
 
+def entries():
+    """The box's own entries for Aside (aside.spec.html#aside-rules-entries):
+    the browser agent section of the operating model the sender was handed,
+    else a line saying the box names none."""
+    try:
+        lines = open(os.environ["OCTO_LITE_OPERATING_MODEL"]).read().splitlines()
+    except (KeyError, OSError):
+        lines = []
+    section, level = [], None
+    for line in lines:
+        heading = re.match(r"(#{1,6})\s+(.*?)\s*$", line)
+        if heading and level and len(heading[1]) <= level:
+            break
+        if heading and not level and heading[2].lower() == "browser agent":
+            level = len(heading[1])
+        if level:
+            section.append(line)
+    return "\n".join(section).strip() or "This box names no browser agent entries."
+
+
 def prompt(message, box, door, name, lane):
-    """The task: the message, its header naming who sent it from which box and
-    how Aside answers it, and how to reach the box and sign a decision."""
+    """The task: its header naming who sent it from which box and how Aside
+    answers it, Aside's standing rules and the box's entries, the message, and
+    how to reach the box and sign a decision."""
     door_ssh = f"ssh -i {KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new {door}"
     who = (f"the Herdr agent {name}, " + (f"owner of the lane {lane}" if lane else "in no lane") if name
            else "an agent outside Herdr, whose messages the box's fleet operator takes")
+    rules = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../agents/parts/aside.md")).read().strip()
     return f"""From the box {box} ({door}), through octo-lite's Aside route, at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.
 Sent by {who}.
 Answer it with this task's answer, a question included, and never send the human what is its to answer. Once this task has ended, send it anything through the box's door: run `{f"{door_ssh} {name}" if name else door_ssh}` with your message on its standard input; exit 0 means it landed, anything else says why not.
 
+{rules}
+
+{entries()}
+
+---
 {message}
 
 ---
