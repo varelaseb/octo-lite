@@ -154,6 +154,150 @@ waker="$prefix/.local/bin/herdr-wake"
 wake_toml() { printf 'check = %s\nsend = %s' "$(toml_list "$waker" check "{owner}")" \
   "$(toml_list "$waker" send "{owner}" "{artifact}" "{message}")"; }
 
+# octo-lite's restart of its agents in Herdr (install.spec.html
+# #install-herdr-restore, herdr-transport.spec.html#transport-restart), on a box
+# with Herdr: this clone's Herdr plugin, whose one step runs
+# `octo-lite-start --restore` as Herdr's server starts, linked and enabled, and
+# Herdr's own resume of agents on restart off, by the one line octo-lite writes
+# in Herdr's config file, which --undo alone removes. One verdict for the
+# plugin in every mode, as for a link: Herdr lists it, by its manifest's id,
+# enabled from this clone, or from another live clone of this repository,
+# which it adopts as link_one adopts a link into one; install links this
+# clone's when not, --check names it, and --undo unlinks it wherever it is
+# linked from. Herdr links a plugin for the box user across every Herdr
+# session. Herdr is asked about the prefix's config folder and the server
+# socket there, never those the environment names, so a run on another prefix
+# leaves the box's own Herdr alone. Herdr 0.9.0 takes a link's flags after its
+# path, and unlinks only through a running server.
+herdr_plugin="$root/herdr-plugin"
+herdr_plugin_id=octo-lite
+herdr_config="$prefix/.config/herdr/config.toml"
+herdr_at=(env -u HERDR_SOCKET_PATH -u HERDR_CONFIG_PATH XDG_CONFIG_HOME="$prefix/.config" herdr)
+herdr_plugins() { bounded "${herdr_at[@]}" plugin list --json; }
+# octo-lite's plugin as Herdr's LIST names it: its folder, then True when it is
+# enabled from a live clone of ours, tab-separated; nothing when not listed.
+herdr_listed() {
+  local at on
+  IFS=$'\t' read -r at on < <(python3 -I -S -c 'import json, sys
+for p in json.loads(sys.argv[1])["result"]["plugins"]:
+    if p.get("plugin_id") == sys.argv[2]: print(p.get("plugin_root"), p.get("enabled"), sep="\t")' \
+    "$1" "$herdr_plugin_id" 2>/dev/null) || return 0
+  [[ "$at" == */herdr-plugin ]] && is_same_origin_clone "${at%/herdr-plugin}" || on=False
+  printf '%s\t%s\n' "$at" "$on"
+}
+# MODE install turns Herdr's own resume off unless it is, check names it on,
+# undo removes octo-lite's line alone; a file not readable as TOML, or not
+# writable, is left untouched and named, fixed by FIX after repair. What
+# install writes must read as Herdr's config with resume off, else it writes
+# nothing and names the file, so no form of the setting it does not edit
+# leaves Herdr a config it cannot read.
+herdr_resume() {
+  python3 -I -S - "$1" "$herdr_config" "$2" <<'PY'
+import os, re, shutil, sys, tomllib
+
+mode, path, fix = sys.argv[1:]
+OURS = "resume_agents_on_restore = false # octo-lite: its agents come back through octo-lite-start --restore"
+
+
+def fail(problem, step=fix):
+    print(f"{problem}; fix: {step}", file=sys.stderr)
+    sys.exit(1)
+
+
+def resumes(text):
+    return tomllib.loads(text).get("session", {}).get("resume_agents_on_restore", True) is not False
+
+
+try:
+    text = open(path).read() if os.path.exists(path) else ""
+    on = resumes(text)
+except (OSError, ValueError, AttributeError):
+    fail(f"Herdr config not readable as TOML, left untouched: {path}", f"repair it as TOML, then run {fix}")
+if mode == "check":
+    if on:
+        fail(f"Herdr's own resume of agents on restart on: {path}")
+    sys.exit()
+lines = text.splitlines(keepends=True)
+if mode == "undo":
+    kept = [line for line in lines if line.rstrip("\r\n") != OURS]
+    if kept == lines:
+        sys.exit()
+    new, said = "".join(kept), f"Herdr's own resume of agents on restart left to Herdr: {path}"
+elif not on:
+    sys.exit()
+else:
+    head = next((i for i, line in enumerate(lines) if re.fullmatch(r"\s*\[\s*session\s*\]\s*(#.*)?", line.strip())), None)
+    if head is None:
+        new = text + ("\n" if text and not text.endswith("\n") else "") + ("\n" if text else "") + f"[session]\n{OURS}\n"
+    else:
+        end = next((i for i in range(head + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+        key = next((i for i in range(head + 1, end) if re.match(r"\s*resume_agents_on_restore\s*=", lines[i])), None)
+        at = head + 1 if key is None else key
+        lines[at:at if key is None else at + 1] = [OURS + "\n"]
+        new = "".join(lines)
+    try:
+        off = not resumes(new)
+    except (ValueError, AttributeError):
+        off = False
+    if not off:
+        fail(f"Herdr's own resume of agents on restart on, set where octo-lite does not edit it: {path}",
+             f"set resume_agents_on_restore = false in its [session] table, then run {fix}")
+    said = f"Herdr's own resume of agents on restart turned off: {path}"
+real = os.path.realpath(path)
+tmp = f"{real}.octo-lite.{os.getpid()}"
+try:
+    os.makedirs(os.path.dirname(real), exist_ok=True)
+    with open(tmp, "w") as f:
+        f.write(new)
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+except OSError:
+    fail(f"Herdr config not writable, left untouched: {path}", f"make it writable, then run {fix}")
+print(said)
+PY
+}
+# The plugin's verdict, by MODE: install links this clone's unless Herdr lists
+# octo-lite's enabled, --check names it, --undo unlinks it. --check reads
+# Herdr's list as one of its calls, and a Herdr that does not answer leaves the
+# plugin unchecked, a line on standard output and no problem
+# (#install-check-time).
+herdr_restore() {
+  local status said at="" enabled="" undo_fix
+  command -v herdr >/dev/null || return 0
+  if [[ "${1-}" == undo ]]; then
+    undo_fix="$(one_command "${scope[@]}" --undo)"
+    IFS=$'\t' read -r at enabled < <(herdr_listed "$(herdr_plugins 2>/dev/null)") || true
+    if [[ -z "$at" ]]; then :
+    elif said="$("${herdr_at[@]}" plugin unlink "$herdr_plugin_id" 2>&1 </dev/null)"; then
+      echo "octo-lite's Herdr plugin unlinked: $at"
+    else problem "octo-lite's Herdr plugin left linked: $at, Herdr: $(first_line "$said")" \
+      "resolve Herdr's error, such as starting Herdr, then run $undo_fix"
+    fi
+    herdr_resume undo "$undo_fix" || problems=$((problems + 1))
+    return 0
+  fi
+  answer herdr_plugins
+  [[ "$status" != 0 ]] || IFS=$'\t' read -r at enabled < <(herdr_listed "$said") || true
+  if [[ "$enabled" == True ]]; then :
+  elif [[ "$check" == true ]]; then
+    case "$status" in
+      0) problem "octo-lite's Herdr plugin not linked and enabled: $herdr_plugin" "$fix" ;;
+      137) echo "octo-lite's Herdr plugin not checked, Herdr did not answer" ;;
+      *) echo "octo-lite's Herdr plugin not checked, Herdr answered: $(first_line "$said")" ;;
+    esac
+  elif said="$("${herdr_at[@]}" plugin link "$herdr_plugin" --enabled 2>&1 </dev/null)"; then
+    echo "octo-lite's Herdr plugin linked and enabled: $herdr_plugin"
+    enabled=True
+  else problem "octo-lite's Herdr plugin not linked: $(first_line "$said")" "resolve Herdr's error, then run $fix"
+  fi
+  # Herdr's own resume goes off only once the plugin brings agents back, so a
+  # restart at any point brings them back by one or the other.
+  if [[ "$check" == true ]]; then herdr_resume check "$fix" || problems=$((problems + 1))
+  elif [[ "$enabled" == True ]]; then herdr_resume install "$fix" || problems=$((problems + 1))
+  fi
+}
+
 # The command-time hook (command-time.spec.html) is registered in each agent
 # CLI's hook settings, beside the operator's and other tools' entries
 # (install.spec.html#install-hooks). Each CLI reads hooks only from these files,
@@ -607,6 +751,30 @@ for repo in sorted(repos):
   done
 }
 
+# True when path (existing or not) lies in a clone of this repo: this one,
+# another of the same repository, by the one key octo-lite-state derives, or a
+# checkout an install ran from, even once removed. A missing path is judged by
+# its nearest existing ancestor directory.
+is_ours() {
+  local c
+  for c in "${checkouts[@]}"; do [[ -n "$c" && "$1" == "$c"/* ]] && return 0; done
+  local dir="$1"
+  while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
+  local other_root
+  other_root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [[ "$other_root" == "$root" ]] && return 0
+  [[ -v ours_key ]] || ours_key="$("$root/scripts/octo-lite-state" --repo "$root")"
+  [[ -n "$ours_key" && "$ours_key" == "$("$root/scripts/octo-lite-state" --repo "$other_root")" ]]
+}
+
+# True when an existing resolved path lives in a different clone of this repo.
+# Used to adopt links from a prior octo-lite clone. A path outside this clone's
+# folder is in another; one inside it, only in a checkout nested there.
+is_same_origin_clone() {
+  [[ -e "$1" ]] || return 1
+  [[ "$1" != "$root"/* || "$(git -C "${1%/*}/" rev-parse --show-toplevel 2>/dev/null)" != "$root" ]] && is_ours "$1"
+}
+
 if [[ "$undo" == true ]]; then
   hook_settings undo
   [[ -f "$wake_file" ]] && echo "kept wake provider: $wake_file (spec-chat depends on it)"
@@ -615,7 +783,8 @@ if [[ "$undo" == true ]]; then
   if [[ -n "$(door_key)" ]]; then door remove; echo "Aside's door removed from: $authorized"; fi
   if [[ -e "$signers" ]]; then rm -f "$signers"; echo "Aside's signer removed: $signers"; fi
   ! command -v aside >/dev/null || echo "kept Aside sign-in (the box owner's: \`aside logout\` signs out)"
-  exit 0
+  herdr_restore undo
+  exit $((problems > 0))
 fi
 
 # Version floors (install.spec.html#install-floors): each tool octo-lite uses
@@ -634,7 +803,8 @@ floor_tools=(
 )
 version() { bounded "$1" --version 2>/dev/null; }
 # Every call a verifying run makes starts here, beside the rest
-# (#install-check-time): each tool's version, then the check's services.
+# (#install-check-time): each tool's version, then the check's services, and
+# Herdr's plugin list, which install reads too.
 if [[ "$verify" == true ]]; then
   for tool in "${floor_tools[@]}"; do call "${tool%%:*}" version "${tool%%:*}"; done
 fi
@@ -642,6 +812,7 @@ if [[ "$check" == true ]]; then
   call x x_search
   route_another || call aside aside_hosts bounded
 fi
+! command -v herdr >/dev/null || call herdr_plugins herdr_plugins
 
 # Onboarding (install.spec.html#install-onboarding): octo-lite asks no consent
 # question and keeps no answer; its one onboarding file publishes status done
@@ -688,30 +859,6 @@ if [[ "$check" != true ]]; then
   echo "onboarding done: $onboarding"
   [[ "$onboard" != true ]] || each_key onboard_key
 fi
-
-# True when path (existing or not) lies in a clone of this repo: this one,
-# another of the same repository, by the one key octo-lite-state derives, or a
-# checkout an install ran from, even once removed. A missing path is judged by
-# its nearest existing ancestor directory.
-is_ours() {
-  local c
-  for c in "${checkouts[@]}"; do [[ -n "$c" && "$1" == "$c"/* ]] && return 0; done
-  local dir="$1"
-  while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
-  local other_root
-  other_root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
-  [[ "$other_root" == "$root" ]] && return 0
-  [[ -v ours_key ]] || ours_key="$("$root/scripts/octo-lite-state" --repo "$root")"
-  [[ -n "$ours_key" && "$ours_key" == "$("$root/scripts/octo-lite-state" --repo "$other_root")" ]]
-}
-
-# True when an existing resolved path lives in a different clone of this repo.
-# Used to adopt links from a prior octo-lite clone. A path outside this clone's
-# folder is in another; one inside it, only in a checkout nested there.
-is_same_origin_clone() {
-  [[ -e "$1" ]] || return 1
-  [[ "$1" != "$root"/* || "$(git -C "${1%/*}/" rev-parse --show-toplevel 2>/dev/null)" != "$root" ]] && is_ours "$1"
-}
 
 occupant() {
   if [[ -L "$1" ]]; then echo "symlink -> $(readlink "$1")"
@@ -1122,6 +1269,7 @@ fi
 # Each call is read after what the box itself holds, so once one has run out
 # of time the check has little left to do (install.spec.html#install-check-time).
 [[ "$check" != true ]] || { model_check; aside_check; each_key check_key; }
+herdr_restore
 if [[ "$verify" == true ]]; then
   echo "version floors:"
   check_floors

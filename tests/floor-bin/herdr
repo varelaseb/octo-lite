@@ -1,7 +1,58 @@
-#!/bin/sh
-# A tool octo-lite needs at runtime, at a version above every floor. Installer
-# tests put this folder first on PATH, so a verifying run finds the same tools
-# on any box; git and python3, which the installer runs, stay the box's own.
-# Each other tool here but curl, which answers as X, and aside, which answers
-# as Aside, links to this file.
-echo "$(basename "$0") 99.0.0"
+#!/usr/bin/env python3
+"""Herdr as the installer runs it (spec/domains/install.spec.html
+#install-herdr-restore), at a version above every floor: tests put this folder
+first on PATH, so no test reaches the box's Herdr. Its plugin commands keep
+Herdr 0.9.0's plugin record, plugins.json in its config folder,
+$XDG_CONFIG_HOME/herdr, else ~/.config/herdr, and answer as Herdr's do, but
+that a folder with no manifest links as octo-lite's, herdr-plugin/'s id, since
+a test's clone may hold none. HERDR_STUB_NO_SERVER poses Herdr's server not
+running, which Herdr 0.9.0's unlink needs. Anything else prints its version."""
+import json
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+args = sys.argv[1:]
+if args[:1] != ["plugin"]:
+    print("herdr 99.0.0")
+    sys.exit()
+store = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "herdr/plugins.json"
+plugins = json.loads(store.read_text()) if store.exists() else []
+
+
+def answer(result):
+    print(json.dumps({"id": "cli:plugin", "result": result}))
+
+
+def keep():
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(json.dumps(plugins, indent=2))
+
+
+match args[1:]:
+    case ["list", "--json"]:
+        answer({"plugins": plugins, "type": "plugin_list"})
+    # Herdr takes a link's flags after its path, enabled when it names none;
+    # linking an id linked already, from any folder, replaces it.
+    case ["link", path, *flags] if not flags or flags in (["--enabled"], ["--disabled"]):
+        root = os.path.abspath(path)
+        manifest = Path(root, "herdr-plugin.toml")
+        plugin = tomllib.loads(manifest.read_text())["id"] if manifest.exists() else "octo-lite"
+        entry = {"plugin_id": plugin, "manifest_path": str(manifest), "plugin_root": root,
+                 "enabled": flags != ["--disabled"], "source": {"kind": "local"}}
+        plugins = [p for p in plugins if p["plugin_id"] != plugin] + [entry]
+        keep()
+        answer({"plugin": entry, "type": "plugin_linked"})
+    case ["unlink", _] if os.environ.get("HERDR_STUB_NO_SERVER"):
+        print(json.dumps({"id": "cli:plugin", "error": {
+            "code": "server_not_running",
+            "message": f"no herdr server is running at {store.parent}/herdr.sock; run `herdr` to start or attach it"}}))
+        sys.exit(1)
+    case ["unlink", plugin] if any(p["plugin_id"] == plugin for p in plugins):
+        plugins = [p for p in plugins if p["plugin_id"] != plugin]
+        keep()
+        answer({"plugin_id": plugin, "removed": True, "type": "plugin_unlinked"})
+    case _:
+        print(f"unknown option: {' '.join(args[1:])}", file=sys.stderr)
+        sys.exit(2)

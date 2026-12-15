@@ -92,6 +92,7 @@ never stopping at the first: a link missing or wrong, a leftover link of an
 earlier install, a pinned skill not installed or linked from two clones,
 missing hook entries, a version floor not met, a stale project skill link, a
 [key](#onboarding) missing or refused, a part of [Aside's rails](#aside)
+missing, a part of octo-lite's [restart in Herdr](spec/domains/install.spec.html#install-herdr-restore)
 missing, or an open lane's repository left to
 [another repository's default operating model](spec/domains/install.spec.html#install-operating-model-check).
 Each is one stderr line, the problem then `; fix: ` and the step that fixes it, and the check exits non-zero
@@ -143,6 +144,11 @@ that lacks the hook, and `--undo` removes only octo-lite's entries.
 Claude's settings also get the auto mode allow rules octo-lite's role contracts
 need, each starting `octo-lite: `, beside Claude's built-in rules and yours
 ([auto mode rules](spec/domains/install.spec.html#install-auto-mode)).
+
+On a box with Herdr, every install also links octo-lite's Herdr plugin and
+turns off Herdr's own resume of agents on restart, so a box restart brings
+agents back through octo-lite
+([restart in Herdr](spec/domains/install.spec.html#install-herdr-restore)).
 
 Codex runs a new or changed hook only once you trust it, one time, in Codex
 (`/hooks`). The installer says so and never records that trust for you. Until
