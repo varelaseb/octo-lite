@@ -31,10 +31,14 @@
 # job waiting in line among them, kept with all under it.
 # An ending Claude ends every process under it, such a test too, and reads a
 # task's end as news: so Claude is stopped first, what it runs ends, which
-# moves each kept test out from under it, and only then is Claude ended. Each
-# kept test's end is then told the agent, apart: once it ends, herdr-say sends
-# the pane a message naming its command, its folder, and the file its output
-# went to, which resumes the agent while parked (#transport-park-test). That
+# moves each kept test out from under it, and only then is Claude ended. That
+# Claude ends for certain, one that stops when asked to end included
+# (#transport-park): what its TERM leaves is killed, and a park that still
+# finds it alive, running or stopped, fails with exit 71 naming the pane,
+# printing no parked line. Each kept test's end is then told the agent,
+# apart: once it ends, herdr-say sends the pane a message naming its command,
+# its folder, and the file its output went to, which resumes the agent while
+# parked (#transport-park-test). That
 # telling runs under the test's environment, so closing the agent's tab ends
 # it with the test, and it sends nothing once the pane is gone. It closes
 # nothing: the pane stays at its shell prompt under its id, in its tab, with
@@ -242,8 +246,15 @@ if [[ "${1:-}" == --park ]]; then
   exited
   kill -TERM "$claude"; kill -CONT "$claude"
   ended+=("$claude")
-  unrecord "$pane"
   exited
+  # A Claude run as a foreground job of the pane's interactive bash heeds no
+  # TERM, since SIGTTOU stops it again once continued
+  # (herdr-transport.spec.html#transport-park).
+  kill -KILL "$claude" 2>/dev/null
+  exited
+  ! ps -o stat= -p "$claude" 2>/dev/null | grep -qv '^Z' ||
+    { echo "herdr-close: $pane: its Claude $claude is still alive after its kill; not parked" >&2; exit 71; }
+  unrecord "$pane"
   freed "$pane"
   # Its own lane worktree's packages, unless a live process but the pane's
   # shell works in it, as another agent, a server the parked one left

@@ -555,6 +555,23 @@ class LimitTest(BoxLockCase):
         self.assertEqual((run.returncode, run.stdout), (0, "ran\n"), run.stderr)
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{UNHELD.pattern}\Z")
 
+    def test_a_job_root_runs_is_held_by_the_system_service_manager(self):
+        # #acceptance-lock-limit-root: the lock run as root with no user
+        # service manager to reach, as #acceptance-lock-limit-none; 0.2 GB
+        # free, the job growing past it; root reads the kernel's log
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
+            self.skipTest("sudo -n fails: the lock cannot run as root")
+        self.box.mkdir(parents=True)  # the test's own, so it removes the files root leaves there
+        self.set_free(0.2)
+        run = subprocess.run(["sudo", "-n", "env", "-i", "PATH=/usr/bin:/bin", f"XDG_STATE_HOME={self.tmp / 'state'}",
+                              *self.boxed("mine", job=f'{GROW}; echo "grew $?"; {RECORD}')],
+                             cwd=self.tmp, capture_output=True, text=True, timeout=FAULT)
+        self.assertEqual((run.returncode, run.stdout), (0, "grew 137\nran\n"), run.stderr)  # as its command ended
+        # between the lock's lines, the job's own: sh naming the kill
+        self.assertRegex(run.stderr, rf"\A{WAIT.pattern}(?:Killed\n)?{REACHED.pattern}\Z")
+        task, pid = self.read("mine", "grown").split()
+        self.reached(run.stderr, re.escape(f"{task} (process {pid})"))
+
     def ends_with_its_lock(self, end: list[str]) -> None:
         """Job mine, under a lock run by a user service as herdr.service runs
         it, ends once systemctl end ends that lock, so it never runs on once
@@ -631,6 +648,35 @@ class LimitTest(BoxLockCase):
         # #acceptance-lock-limit-none
         self.env = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
         self.assertRegex(self.stopped(), UNHELD)
+
+    def test_a_stop_while_the_job_waits_fails_the_command_and_the_job_never_runs(self):
+        # #acceptance-lock-stop-waiting: a box of 4 CPUs, all held; the
+        # agent's job of 4 waits first in line
+        self.start("other", "--cores", "4", cpus=4)
+        self.wait_ran("other")
+        self.start("mine", "--cores", "4", cpus=4)
+        self.assert_waits("mine")
+        self.jobs["mine"].send_signal(signal.SIGTERM)
+        self.assertNotEqual(self.jobs["mine"].wait(FAULT), 0, "the command fails")
+        self.end("other")  # the CPUs come free
+        self.jobs["other"].wait(FAULT)
+        time.sleep(SETTLE)
+        self.assertEqual(self.ran("mine"), [])
+
+    def test_a_job_whose_outputs_reader_is_gone_while_it_waits_never_runs_and_its_command_fails(self):
+        # #acceptance-lock-stop-unread: a box of 4 CPUs, all held; the agent's
+        # job of 4 waits, its output piped into a reader of its first line
+        self.start("other", "--cores", "4", cpus=4)
+        self.wait_ran("other")
+        with open(self.tmp / "mine.out", "w") as out:
+            lock = subprocess.Popen(self.boxed("mine", "--cores", "4", cpus=4), stdout=out, stderr=subprocess.PIPE,
+                                    env=self.env, cwd=self.tmp, text=True)
+        self.jobs["mine"] = lock
+        self.assertRegex(lock.stderr.readline(), HOLDER)  # read while it waits
+        lock.stderr.close()
+        self.end("other")  # the CPUs come free
+        self.assertNotEqual(lock.wait(FAULT), 0, "the command fails")
+        self.assertEqual(self.ran("mine"), [])
 
 
 class MergeTest(BoxLockCase):
@@ -1001,6 +1047,20 @@ class AliasTest(BoxLockCase):
         self.end("other")
         self.wait_ran("mine")
         self.assertEqual((self.cpus("mine"), self.read("mine", "told")), (3, "3"))
+
+    def test_box_heavy_runs_an_install_once_the_job_holding_every_cpu_ends_and_ends_as_it_did(self):
+        # #acceptance-lock-alias-install: a box of 4 CPUs, all held; the
+        # install, a stand-in for npm ci's run and output, asks no number
+        self.start("other", "--cores", "4", cpus=4)
+        self.wait_ran("other")
+        install = 'touch "$0.ran"; echo "added 3 packages"'
+        with open(self.tmp / "mine.out", "w") as err, open(self.tmp / "mine.stdout", "w") as out:
+            self.jobs["mine"] = subprocess.Popen(self.boxed("mine", cpus=4, job=install, command=ALIAS),
+                                                 stdout=out, stderr=err, env=self.env, cwd=self.tmp)
+        self.assert_waits("mine")
+        self.end("other")
+        self.assertEqual((self.jobs["mine"].wait(FAULT), self.read("mine", "stdout")), (0, "added 3 packages"))
+        self.assertRegex(self.read("mine", "out") + "\n", rf"\A(?:{STANDING.pattern})*{WAIT.pattern}{MAYBE_UNHELD}\Z")
 
 
 class OldWayTest(BoxLockCase):

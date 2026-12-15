@@ -84,9 +84,10 @@ AWAIT = ROOT / "skills/herdr-comms/assets/herdr-await"
 SESSION = ROOT / "skills/herdr-comms/assets/herdr-claude-session"
 STATE = ROOT / "scripts/octo-lite-state"
 PART = ROOT / "agents/parts/every-role.md"
-# What a spawn exports of the operating model it handed: the file, and the
-# repository it handed it in (herdr-transport.spec.html#roles-operating-model).
-HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
+# What a spawn exports of the operating model it handed: the file, and its
+# hand-over, the repository it handed it in and the file as one value,
+# <repository>:<file> (herdr-transport.spec.html#roles-operating-model).
+HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_HANDED")
 
 
 def scratch_of(env, name, key=None):
@@ -126,10 +127,12 @@ blocked() { [[ -f "${FAKE_BLOCKED:-}" ]] && grep -qxF "$1" "$FAKE_BLOCKED"; }
 # refuses its name to a start, for the number of reads FAKE_HELD holds, then
 # frees it; a start then clears it. FAKE_AGENT_CLAUDE is the pid of the agent's
 # Claude: once that has exited, FAKE_HELD holds FAKE_HOLD reads, else none,
-# as Herdr 0.9.0 still found a Claude a second after its TERM.
+# as Herdr 0.9.0 still found a Claude a second after its TERM. A stopped
+# Claude, whose shell took the terminal back, is ended to Herdr too, which
+# reads the pane's foreground process (ANN-2512).
 ended() {
   [[ -n "${FAKE_AGENT_CLAUDE:-}" && ! -e "$FAKE_HELD" && ! -e "$FAKE_HELD.started" ]] || return 0
-  ps -o stat= -p "$FAKE_AGENT_CLAUDE" | grep -qv '^Z' || echo "${FAKE_HOLD:-0}" >"$FAKE_HELD"
+  ps -o stat= -p "$FAKE_AGENT_CLAUDE" | grep -qv '^[ZT]' || echo "${FAKE_HOLD:-0}" >"$FAKE_HELD"
 }
 held() { ended; [[ -f "${FAKE_HELD:-}" && "$(cat "$FAKE_HELD")" != 0 ]]; }
 freed() {
@@ -499,6 +502,21 @@ wait $!
 echo noticed >>"$2"
 sleep 600 & wait
 """
+# A stand-in for an agent's Claude run as a foreground job of the pane's
+# interactive bash, that heeds no TERM: stopped, its shell takes the terminal
+# back; continued in the background, it sets its terminal's modes again, as
+# Claude does on SIGCONT, which stops it again (SIGTTOU), its memory kept
+# (ANN-2512). Ready once file $1 exists.
+STOPPING_CLAUDE = r"""
+import os, signal, sys, termios
+tty = os.open("/dev/tty", os.O_RDWR)
+modes = termios.tcgetattr(tty)
+signal.signal(signal.SIGCONT, lambda *_: termios.tcsetattr(tty, termios.TCSANOW, modes))
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open(sys.argv[1], "w").close()
+while True:
+    signal.pause()
+"""
 
 
 def by_recipe(name, command, heavy=False):
@@ -854,7 +872,7 @@ class HerdrWrapperTest(unittest.TestCase):
             with self.subTest(spawned=spawned):
                 inherited = {var: self.tab_env(var) for var in ("HOME", *HANDED)}
                 self.assertEqual(inherited, {"HOME": self.env["HOME"], "OCTO_LITE_OPERATING_MODEL": str(model.resolve()),
-                                             "OCTO_LITE_OPERATING_MODEL_REPO": ""})
+                                             "OCTO_LITE_OPERATING_MODEL_HANDED": f":{model.resolve()}"})
                 self.log.unlink()
                 r = self.spawn(**inherited)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -900,7 +918,7 @@ class HerdrWrapperTest(unittest.TestCase):
             r = self.spawn(cwd=owner)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
-            self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), "owner/repo"])
+            self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), f"owner/repo:{model}"])
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
         self.assertNotIn("operating_model", state)
@@ -1005,15 +1023,46 @@ class HerdrWrapperTest(unittest.TestCase):
     def test_an_operators_model_never_reaches_a_lane_in_another_repository(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-operator:
         # the operator's session carries one repository's model, naming no
-        # repository, as an older tab's does, or that one; a box with no
-        # default; a lane started with none in a repository never given one.
+        # repository, as an older tab's does, or that one, or that one by the
+        # name an older spawn handed it under, which hands none and names no
+        # split (#roles-operating-model); a box with no default; a lane
+        # started with none in a repository never given one.
         self.dialog.write_text("none\n")
         self.box_with_onboarding()
         model = self.model_in(self.clone("operators", "git@github.com:o/ops.git"), "# Operator's\n")
         self.cwd = self.clone("lane", "git@github.com:o/lane.git")
-        for stamp in ({}, {"OCTO_LITE_OPERATING_MODEL_REPO": "o/ops"}):
+        for stamp in ({}, {"OCTO_LITE_OPERATING_MODEL_HANDED": f"o/ops:{model}"},
+                      {"OCTO_LITE_OPERATING_MODEL_REPO": "o/lane"}):
             with self.subTest(stamp=stamp):
                 r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model), **stamp)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertRegex(r.stdout, r" operating_model=none\n$")
+
+    def test_a_shell_exported_model_never_replaces_the_one_a_spawn_handed(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-shell:
+        # a lane in one repository started with its own file, then a lane
+        # there with another file of its own, now the repository's, on a box
+        # whose shell startup file exports another repository's into every
+        # pane; the first lane's owner, its hand-over intact under the shell's
+        # model, spawns a worker given none. A hand-over made in another
+        # repository still hands none, under the shell's model or not.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        lane, other = self.clone("lane", "git@github.com:o/lane.git"), self.clone("other", "git@github.com:o/other.git")
+        own, shells = self.model_in(lane, "# Own\n"), self.model_in(other, "# Shell's\n")
+        for model in (own, self.model_in(lane, "# Since\n", "since.md")):
+            self.assertEqual(self.spawn(["--operating-model", str(model)], cwd=lane).returncode, 0)
+        r = self.spawn(cwd=lane, OCTO_LITE_OPERATING_MODEL=str(shells), OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{own}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Own\n")
+        self.assertEqual(r.stderr.count("\n"), 1, r.stderr)
+        for named in (str(shells), str(own), "install-octo-lite --check"):
+            self.assertIn(named, r.stderr)
+        self.cwd = self.clone("third", "git@github.com:o/third.git")
+        for model in (own, shells):
+            with self.subTest(model=model):
+                r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model),
+                               OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{own}")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r" operating_model=none\n$")
 
@@ -1201,7 +1250,7 @@ class HerdrWrapperTest(unittest.TestCase):
                                    env=self.env)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual([self.exported_in("w3:p7", var) for var in HANDED],
-                                 [str(model), "o/lane"] if given else ["", ""])
+                                 [str(model), f"o/lane:{model}"] if given else ["", ""])
 
     def test_a_resume_naming_no_role_starts_claude_with_no_agent(self):
         # transport-resume, acceptance-park-no-role: a parked line naming no
@@ -1483,8 +1532,8 @@ class HerdrWrapperTest(unittest.TestCase):
     # --- park ------------------------------------------------------------
 
     def claude(self, pane, tab, space, sid, replies=(), stale=False, sidechain=None, agent="implementer",
-               name=None, cmd=("sleep", "600"), stdin=None, shell=False, entrypoint=None, kind="interactive",
-               **env):
+               name=None, cmd=("sleep", "600"), stdin=None, shell=False, job=False, entrypoint=None,
+               kind="interactive", **env):
         # A detached stand-in for an agent's Claude process in a pane, with
         # Claude's own session file for its pid unless sid is None, recording
         # the process start time, or another one when stale: an ended Claude's
@@ -1498,21 +1547,36 @@ class HerdrWrapperTest(unittest.TestCase):
         # kind, "bg" for a background session.
         # Given shell, it runs under a stand-in for the pane's shell, which
         # leads its own session as Herdr starts it, reaps what ends under it,
-        # and is what returns, its Claude's pid as .claude.
-        if shell:
+        # and is what returns, its Claude's pid as .claude. Given job, that
+        # shell is the pane's interactive bash in a terminal and cmd its
+        # foreground job.
+        if shell and not job:
             cmd = (sys.executable, "-c", "import os, signal, sys\n"
                    "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
                    "print(os.posix_spawnp(sys.argv[1], sys.argv[1:], os.environ, setsigdef=[signal.SIGCHLD],"
                    " file_actions=[(os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)]), flush=True)\n"
                    "signal.pause()", *cmd)
-        p = subprocess.Popen(list(cmd), start_new_session=True, stdin=stdin, cwd=self.cwd,
-                             stdout=subprocess.PIPE if shell else None, env={
-            **self.env, "HERDR_PANE_ID": pane, "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": space, **env})
+        env = {**self.env, "HERDR_PANE_ID": pane, "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": space, **env}
+        if job:
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            p = subprocess.Popen(["bash", "--norc", "--noprofile", "-i"], start_new_session=True, cwd=self.cwd,
+                                 stdin=slave, stdout=slave, stderr=slave, env=env)
+            os.close(slave)
+            os.write(master, (shlex.join(cmd) + "\n").encode())
+            children = Path(f"/proc/{p.pid}/task/{p.pid}/children")
+            self.assertTrue(self.until(lambda: children.read_text().split()), "the job never started")
+            p.claude = int(children.read_text().split()[0])
+        else:
+            p = subprocess.Popen(list(cmd), start_new_session=True, stdin=stdin, cwd=self.cwd,
+                                 stdout=subprocess.PIPE if shell else None, env=env)
         self.addCleanup(lambda: (p.kill(), p.wait()))
         pid = p.pid
         if shell:
-            p.claude = pid = int(p.stdout.readline())
-            p.stdout.close()
+            if not job:
+                p.claude = int(p.stdout.readline())
+                p.stdout.close()
+            pid = p.claude
             self.addCleanup(lambda: self.running(pid) and os.kill(pid, signal.SIGKILL))
         if sid:
             home = Path(self.env["HOME"])
@@ -1545,9 +1609,10 @@ class HerdrWrapperTest(unittest.TestCase):
         return self.until(lambda: not self.running(pid), 5)
 
     def park(self, status="idle", session=True, name="implementer-ann-1", twin=None, replies=(), beside=(),
-             agent="implementer", space=None, cmd=("sleep", "600"), ready=lambda: True, hold=0, **env):
+             agent="implementer", space=None, cmd=("sleep", "600"), job=False, ready=lambda: True, hold=0, **env):
         # The idle agent name in pane p1 of space, its Claude running cmd under
-        # the pane's shell, is parked once ready() holds. twin names another
+        # the pane's shell, a job of its interactive bash given job, is parked
+        # once ready() holds. twin names another
         # Herdr session holding an agent under the same ids, under a shell of
         # its own, which Herdr in that session reports; beside holds (session
         # id, claude kwargs) of more Claude records in the pane. Herdr finds
@@ -1556,7 +1621,8 @@ class HerdrWrapperTest(unittest.TestCase):
         tab, pane = f"{space}:t1", f"{space}:p1"
         for sid, kw in beside:
             self.claude(pane, tab, space, sid, **kw)
-        p = self.claude(pane, tab, space, "s-1" if session else None, replies, agent=agent, cmd=cmd, shell=True)
+        p = self.claude(pane, tab, space, "s-1" if session else None, replies, agent=agent, cmd=cmd, shell=True,
+                        job=job)
         shell = p
         if twin:
             self.twin = self.claude(pane, tab, space, "s-twin", shell=True, HERDR_SESSION=twin)
@@ -1714,6 +1780,46 @@ class HerdrWrapperTest(unittest.TestCase):
                 "replies": ["2026-10-21T08:30:00.000Z"], "sidechain": "2026-10-21T11:00:00.000Z", "kind": kind})])
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout)["session"], sid, kind)
+
+    def stopping_claude(self):
+        # The command of a Claude as STOPPING_CLAUDE stands in for one, and
+        # the check that it is ready.
+        script, ready = self.file("claude.py"), self.file("claude.ready")
+        script.write_text(STOPPING_CLAUDE)
+        return (sys.executable, str(script), str(ready)), ready.exists
+
+    def test_park_ends_a_claude_whose_shell_took_its_terminal_back(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-park-claude-ended,
+        # transport-park: a Claude run as a foreground job of the pane's
+        # interactive bash, one Herdr restores after a reboot among them.
+        # Stopped, it gives bash the terminal back; continued in the
+        # background, its touch of the terminal stops it again, its TERM
+        # unheeded, so it kept its memory while Herdr listed no agent, and a
+        # resume would start a copy beside it (ANN-2512). The park ends it
+        # all the same, the pane's shell kept.
+        cmd, ready = self.stopping_claude()
+        p, r, pane, *_ = self.park(cmd=cmd, job=True, ready=ready)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertTrue(self.ended(p.claude), "the parked agent's Claude survived, stopped")
+        self.assertIsNone(p.poll(), "the park ended the pane's shell")
+        self.assertEqual(json.loads(r.stdout)["kind"], "parked")
+
+    def test_park_fails_naming_the_pane_when_its_claude_outlives_its_kill(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-park-claude-survives:
+        # the induced failure is a ps on the PATH reporting the agent's Claude
+        # stopped once it has gone, as no process can be made to outlive a
+        # kill. The park fails naming the pane, with no parked line to
+        # append, so no resume starts a copy beside a Claude holding its memory.
+        bindir = self.file("unkillable")
+        bindir.mkdir()
+        (bindir / "ps").write_text('#!/usr/bin/env bash\n'
+                                   '[[ " $* " == *" $FAKE_AGENT_CLAUDE "* && ! -e /proc/$FAKE_AGENT_CLAUDE ]] || '
+                                   f'exec {shutil.which("ps")} "$@"\necho T\n')
+        (bindir / "ps").chmod(0o755)
+        p, r, pane, *_ = self.park(PATH=f"{bindir}:{self.env['PATH']}")
+        self.assertNotEqual(r.returncode, 0, "the park passed with its Claude alive")
+        self.assertIn(pane, r.stderr)
+        self.assertEqual(r.stdout, "", "the park printed a parked line with its Claude alive")
 
     # --- a park's kept tests ----------------------------------------------
 
@@ -2060,7 +2166,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # transport-reload: the fresh Claude carries the model in its env too,
         # inherited from the old one's, handed in no repository as its own.
         model = self.model_in(self.cwd, "# Model\n")
-        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_REPO="")
+        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_HANDED=f":{model}")
         self.assertEqual(self.exported_in(pane), str(model))
 
     def test_reload_refuses_a_pane_with_no_claude_session_ending_nothing(self):
@@ -3400,19 +3506,19 @@ class HerdrWrapperTest(unittest.TestCase):
         record = Path(self.env["HOME"]) / f".claude/sessions/{p.pid}.json"
         record.write_text(json.dumps({**json.loads(record.read_text()), **fields}))
 
-    def live_operator(self):
+    def live_operator(self, **env):
         # The fleet operator's Claude, ops-10, idle in the pane its session's
         # operator.toml names, its stdin the pane's terminal and its record
-        # naming no role, as on the box: its transcript does. Herdr holds its
-        # name two reads once it has ended. Returns it, its pane and space,
-        # and the env the reset runs with.
+        # naming no role, as on the box: its transcript does, and its process
+        # carries env. Herdr holds its name two reads once it has ended.
+        # Returns it, its pane and space, and the env the reset runs with.
         space = f"w-{uuid.uuid4()}"
         pane = f"{space}:p1"
         self.operator(pane)
         master, terminal = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, terminal)
-        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name="ops-10", stdin=terminal)
+        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name="ops-10", stdin=terminal, **env)
         self.transcript("s-op")
         agent = Path(self.tmp.name) / "agent.json"
         agent.write_text(json.dumps({"result": {"agent": {
@@ -3592,6 +3698,46 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn(f"{self.session_dir()}/operator.toml", r.stderr)
         self.assertEqual((r.stdout, calls), ("", []))
         self.assertIsNone(stray.poll(), "a refused reset ended a Claude")
+
+    def handed_to(self, pane, model):
+        # The fresh Claude in pane carries model in its env and system prompt.
+        self.assertEqual(self.exported_in(pane), str(model))
+        self.assertEqual(self.claude_prompt(), self.part("ops-10") + "\n" + model.read_text())
+
+    def test_reset_from_a_shell_with_no_model_keeps_the_old_operators(self):
+        # acceptance-operator-reset-model, transport-reload: the operator, in
+        # a folder of no repository on a box with no default, was started with
+        # a model; the reset's shell carries none, so the fresh operator
+        # inherits the old one's, never the caller's.
+        model = self.model_in(self.cwd, "# Operator model\n")
+        p, pane, space, env = self.live_operator(OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_HANDED=f":{model}")
+        r, calls = self.reset("--now", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.gone(p), "the old operator was not ended")
+        self.handed_to(pane, model)
+
+    def test_reset_given_a_model_hands_it_to_the_live_operator(self):
+        # acceptance-operator-reset-given-model: the operator started without
+        # one; the reset names a file, which the fresh operator runs with.
+        model = self.model_in(self.cwd, "# Given model\n")
+        p, pane, space, env = self.live_operator()
+        r, calls = self.reset("--now", "--operating-model", str(model), **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.gone(p), "the old operator was not ended")
+        self.at(calls, rf"agent prompt {pane} Reload for a reset: .*")
+        self.handed_to(pane, model)
+
+    def test_reset_given_a_model_hands_it_to_an_exited_operators_fresh_start(self):
+        # acceptance-operator-reset-given-model, exited: no Claude in the pane,
+        # the fresh start takes the file all the same.
+        model = self.model_in(self.cwd, "# Given model\n")
+        pane, space, twin = self.exited_operator()
+        self.panes.write_text(f"{pane}\n")
+        r, calls = self.reset("--operating-model", str(model))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"operating_model={model}", r.stdout)
+        self.at(calls, rf"agent prompt {pane} Reloaded for a reset after your last session exited: .*")
+        self.handed_to(pane, model)
 
     # --- restart (herdr-transport.spec.html#transport-restart) -------------
 
