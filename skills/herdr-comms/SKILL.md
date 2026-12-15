@@ -203,7 +203,9 @@ worker's spawn name `<role>-<ticket>` carries, a numbered one's with its number
 dropped (`scientist1-ann-64`: `scientist`). The parker appends the line: the
 operator for an owner, the owner for a worker. An agent Herdr does not report
 idle is refused with exit 75, a Codex or pi agent (no Claude session file) with
-65; nothing is ended.
+65; nothing is ended. A Claude still alive, running or stopped, after the
+park's kill fails the park with exit 71 naming PANE and no parked line
+(`spec/domains/herdr-transport.spec.html#transport-park`).
 
 A park also frees the installed packages of the agent's own lane worktree:
 the `node_modules` folders Git ignores in the worktree it works in, only when
