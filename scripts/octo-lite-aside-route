@@ -103,9 +103,11 @@ def entries():
         lines = open(os.environ["OCTO_LITE_OPERATING_MODEL"]).read().splitlines()
     except (KeyError, OSError):
         lines = []
-    section, level = [], None
+    section, level, fenced = [], None, False
     for line in lines:
-        heading = re.match(r"(#{1,6})\s+(.*?)\s*$", line)
+        if line.startswith("```"):
+            fenced = not fenced  # a `#` line inside a fence is no heading
+        heading = None if fenced else re.match(r"(#{1,6})\s+(.*?)\s*$", line)
         if heading and level and len(heading[1]) <= level:
             break
         if heading and not level and heading[2].lower() == "browser agent":

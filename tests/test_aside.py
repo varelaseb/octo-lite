@@ -179,6 +179,19 @@ echo '{agent}'
         self.assertNotIn("Linear.", task)
         self.assertNotIn("Not Aside's.", task)
 
+    def test_a_fenced_hash_line_in_the_section_is_no_heading(self) -> None:
+        # #aside-rules-entries: a `#` line inside a ``` fence, such as a shell
+        # comment, ends nothing; the section runs to the next heading
+        entries = ("## Browser agent\n\n```sh\n# staging admin\nopen https://staging.example.com/admin\n```\n\n"
+                   "production.example.com is never signed in to.")
+        self.model(f"# Operating model\n\n{entries}\n\n## Runtime\n\nNot Aside's.\n")
+        self.route("Add the fixture staging-db.")
+        [task] = self.tasks()
+        header = task.split("\n\n")[0]
+        self.assertTrue(task.startswith(f"{header}\n\n{RULES}\n\n{entries}\n\n---\nAdd the fixture staging-db.\n\n"),
+                        task)
+        self.assertNotIn("Not Aside's.", task)
+
     def test_no_model_or_no_section_names_no_entries(self) -> None:
         # #aside-rules-entries: no model handed, its file gone, or a model
         # with no Browser agent section
