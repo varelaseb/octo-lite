@@ -93,6 +93,10 @@ usage() { echo "usage: herdr-close TAB|SPACE | --park PANE" >&2; exit 64; }
 scratch="$("$here/../../../scripts/octo-lite-state" --scratch .)"
 roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
 scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:xdigit:]]) ]] || return 0; done; return 1; }
+# Drops the record herdr-spawn keeps of the Claude agent of pane $1, once it
+# closes or parks that agent, so no box restart brings it back
+# (herdr-transport.spec.html#transport-restart).
+unrecord() { rm -f -- "$("$here/../../../scripts/octo-lite-state")/running/$1"; }
 
 # True when a live process that command $2 does not pick by its pid has folder
 # $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
@@ -235,6 +239,7 @@ if [[ "${1:-}" == --park ]]; then
   exited
   kill -TERM "$claude"; kill -CONT "$claude"
   ended+=("$claude")
+  unrecord "$pane"
   exited
   # A Claude whose shell took the terminal back from it as it stopped, as a
   # job of the pane's interactive bash restored after a reboot, is stopped
@@ -280,10 +285,12 @@ while IFS= read -r -d '' dir; do
   ! scratched "$dir" || scratch+=("$dir")
 done < <(grep -lzxF "$tag=$id" /proc/[0-9]*/environ 2>/dev/null |
   xargs -r grep -hzx 'TMPDIR=.*' 2>/dev/null | sed -z 's/^TMPDIR=//' | sort -zu)
+# The panes in it, read before the close.
+panes="$(herdr pane list 2>/dev/null | jq -c --arg f "$field" --arg id "$id" \
+  '[.result.panes[]? | select(.[$f] == $id)]' 2>/dev/null)"
 # Each worktree of its own lane a pane in it works in, by the working folder
-# Herdr gives the pane, read before the close, one per line.
-trees="$(herdr pane list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
-  '.result.panes[]? | select(.[$f] == $id) | .cwd // empty' 2>/dev/null |
+# Herdr gives the pane, one per line.
+trees="$(jq -r '.[]?.cwd // empty' <<<"$panes" 2>/dev/null |
   while IFS= read -r dir; do lane "$dir"; done 2>/dev/null | sort -u)"
 
 # Its own awaits end before the close, so none waits again on a closed agent.
@@ -291,6 +298,7 @@ sweep "$(awaited)" callers -
 rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
 sweep "$tag=$id" tagged
+jq -r '.[]?.pane_id' <<<"$panes" 2>/dev/null | while IFS= read -r p; do unrecord "$p"; done
 exited
 # Each, unless a live process outside what it closed still uses it: one inside
 # it still running at 5s keeps none.
