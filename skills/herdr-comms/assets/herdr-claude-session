@@ -36,8 +36,17 @@ ours() {
 freed() { for _ in {1..60}; do herdr agent get "$1" >/dev/null 2>&1 || return 0; sleep 1; done; }
 # The latest record of type $2 in transcript $1, or nothing. The one such
 # reader: herdr-spawn --reload reads an ended session's role and goal by it,
-# herdr-say a resumed session's goal.
+# last_goal a resumed session's goal.
 latest() { grep -F "\"type\":\"$2\"" "$1" 2>/dev/null | tail -1 || :; }
+# The latest goal pane $1's Claude session ran under, met or not, or nothing
+# when Claude judged it failed or it had none: what an agent resumed from a
+# park or a restart is sent back (herdr-transport.spec.html
+# #transport-wake-parked). herdr-say and octo-lite-start --restore read it so.
+session_lookup="$(readlink -f "${BASH_SOURCE[0]}")"
+last_goal() {
+  latest "$("$session_lookup" "$1" | jq -r '.transcript // empty')" goal_status |
+    jq -r 'select(.attachment.failed | not) | .attachment.condition'
+}
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 (($# == 1)) || { echo "usage: herdr-claude-session PANE" >&2; exit 64; }
 
