@@ -118,13 +118,19 @@ herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
 ```
 
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
-a new tab: no tab, no dialog read off the old conversation
-its screen still shows. The pane, its tab, and its space keep their ids, so
+a new tab: no tab; it clears the pane's screen first and answers a dialog
+there only until the agent reports its status
+(`spec/domains/herdr-transport.spec.html#transport-spawn-fail`). The pane, its tab, and its space keep their ids, so
 the lane record, review rows, and briefs naming it still reach the agent. Only
 one whose pane Herdr no longer has, as when its tab was closed, resumes in a
 new place: an owner through `octo-lite-start --cwd WORKTREE --name LANE
 --resume SESSION`, in a new lane space, a worker through `herdr-spawn
 --resume` in the caller's space. `herdr-say` does all of it for you; see below.
+
+After a box restart, `octo-lite-start --restore`, which octo-lite's Herdr
+plugin runs, resumes in its pane each Claude agent `herdr-spawn` started that
+`herdr-close` neither closed nor parked
+(`spec/domains/herdr-transport.spec.html#transport-restart`).
 
 ## Close an agent or a lane space
 
