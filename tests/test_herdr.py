@@ -229,6 +229,9 @@ case "$sub" in
     echo '{"result":{"tab":{"tab_id":"w1:t1"},"root_pane":{"pane_id":"w1:p1"}}}' ;;
   "pane get")
     # FAKE_PANES lists the panes Herdr still has, an agent in it or not.
+    # While FAKE_UNAVAILABLE exists, Herdr's server is too loaded to answer.
+    [[ ! -e "${FAKE_UNAVAILABLE:-}" ]] ||
+      { echo '{"error":{"code":"server_unavailable","message":"server unavailable"}}' >&2; exit 1; }
     [[ -f "${FAKE_PANES:-}" ]] && grep -qxF "$3" "$FAKE_PANES" ||
       { echo '{"error":{"code":"pane_not_found","message":"not found"}}' >&2; exit 1; }
     echo "{\"result\":{\"pane\":{\"pane_id\":\"$3\"}}}" ;;
@@ -3639,8 +3642,10 @@ class HerdrWrapperTest(unittest.TestCase):
         # free pane is resumed there under its name, role, and session, then
         # told the box restarted, then sent its goal; the operator last, also
         # told which came back and which did not, with the reason: an owner
-        # whose transcript is neither on the box nor in its archive. Run
-        # again, it resumes nothing.
+        # whose transcript is neither on the box nor in its archive. The gone
+        # pane's record is dropped, as that pane never comes back, though
+        # never while Herdr is too loaded to answer. Run again, it resumes
+        # nothing.
         self.archive_box()
         self.operator("w3:p1")
         for pane, name, role, sid, goal in (("w1:p1", "ann45", "orchestrator", "s-a", "ship ANN-45"),
@@ -3653,6 +3658,13 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.transcript(sid, role=role, name=name, goal=goal)
         self.panes.write_text("w1:p1\nw1:p2\nw2:p1\nw3:p1\n")
         self.gone_file.write_text("w1:p1\nw2:p1\nw3:p1\nw9:p1\n")
+        unavailable = Path(self.tmp.name) / "unavailable"
+        unavailable.touch()
+        r, calls = self.restore(FAKE_UNAVAILABLE=str(unavailable))
+        self.assertEqual((r.returncode, r.stdout), (0, "back: none\nfailed: none\n"), r.stderr)
+        self.assertEqual(set(self.records()), {"w1:p1", "w1:p2", "w2:p1", "w3:p1", "w9:p1"},
+                         "a moment Herdr was too loaded to answer dropped a record")
+        unavailable.unlink()
         r, calls = self.restore()
         reason = ("octo-lite-archive: s-c is neither on the box nor in the archive "
                   "herdr-spawn: session s-c: its restore from the archive failed; not resumed")
@@ -3666,6 +3678,7 @@ class HerdrWrapperTest(unittest.TestCase):
             ("w1:p1", told), ("w1:p1", "/goal ship ANN-45"),
             ("w3:p1", f"{told} Came back: ann45 (w1:p1). Resume failed: ann46 (w2:p1): {reason}."),
             ("w3:p1", "/goal keep every lane advancing")])
+        self.assertEqual(set(self.records()), {"w1:p1", "w1:p2", "w2:p1", "w3:p1"}, "a gone pane's record outlived it")
         r, calls = self.restore()
         self.assertEqual((r.returncode, r.stdout), (1, f"back: none\nfailed: ann46 (w2:p1): {reason}\n"), r.stderr)
         self.assertNotRegex(calls, r"agent (start|prompt) ")

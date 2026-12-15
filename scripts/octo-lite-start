@@ -25,7 +25,9 @@ comms="$root/skills/herdr-comms/assets"
 # resumed from a park. The operator's message also names each agent that came
 # back and each whose resume failed, with its reason; so does the line it
 # prints. A pane an agent holds is left as it is, so a run again resumes only
-# what did not come back. Herdr gives its plugin's step its session's
+# what did not come back. A pane Herdr no longer has never comes back, so its
+# record goes, and no record outlives its pane; a moment Herdr is too loaded
+# to answer drops none. Herdr gives its plugin's step its session's
 # HERDR_SESSION, as a pane of that session gets it (Herdr 0.9.0).
 if [[ "${1:-}" == --restore ]]; then
   (($# == 1)) || usage
@@ -40,7 +42,11 @@ if [[ "${1:-}" == --restore ]]; then
     local pane name role cwd session err goal
     { read -r pane; read -r name; read -r role; read -r cwd; read -r session; } < <(
       jq -r '.pane, .name, .role // "", .cwd, .session' "$1")
-    herdr pane get "$pane" >/dev/null 2>&1 && ! herdr agent get "$pane" >/dev/null 2>&1 || return 0
+    if ! err="$(herdr pane get "$pane" 2>&1)"; then
+      [[ "$(jq -r '.error.code // empty' <<<"$err" 2>/dev/null)" != pane_not_found ]] || rm -f -- "$1"
+      return 0
+    fi
+    ! herdr agent get "$pane" >/dev/null 2>&1 || return 0
     if ! err="$("$comms/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} --cwd "$cwd" \
         --resume "$session" -- claude 2>&1 >/dev/null)"; then
       failed+=("$name ($pane): $(paste -sd ' ' <<<"$err")"); return 0
