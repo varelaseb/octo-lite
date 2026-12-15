@@ -3907,7 +3907,7 @@ class HerdrWrapperTest(unittest.TestCase):
         for pane, name, model, repo in (("w1:p1", "ann45", b, "o/lane"), ("w3:p1", "ops-10", c, "")):
             with self.subTest(pane=pane):
                 self.assertEqual(self.claude_prompt(pane), self.part(name) + "\n" + model.read_text())
-                self.assertEqual([self.exported_in(pane, var) for var in HANDED], [str(model), repo])
+                self.assertEqual([self.exported_in(pane, var) for var in HANDED], [str(model), f"{repo}:{model}"])
 
 
     # --- disk (spec/domains/disk.spec.html) -------------------------------
