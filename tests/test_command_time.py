@@ -1038,8 +1038,10 @@ class HooksInformRuleTests(HookCase):
 
     def test_every_registered_hook_only_informs(self) -> None:
         prefix = self.tmp / "prefix"
+        # Herdr, as every tool at its floor, is its stand-in: no test reaches the box's.
         done = subprocess.run([str(INSTALLER), "--prefix", str(prefix)], capture_output=True, text=True,
-                              env={**self.env, "PATH": OFFLINE}, stdin=subprocess.DEVNULL)
+                              env={**self.env, "PATH": f"{ROOT / 'tests/floor-bin'}:{OFFLINE}"},
+                              stdin=subprocess.DEVNULL)
         self.assertEqual([], problems(done), done.stderr)
         registered = []
         for settings in (prefix / ".claude/settings.json", prefix / ".codex/hooks.json"):
