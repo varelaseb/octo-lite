@@ -224,8 +224,13 @@ class OnboardingTest(unittest.TestCase):
         self.install()
         self.run_installer("--undo")
         self.assertEqual(self.herdr_lists(), [])
-        self.assertEqual({**tomllib.loads(self.herdr_config.read_text()), "session": {}},
-                         {**tomllib.loads(self.OWN), "session": {}})
+        self.assertEqual(self.herdr_config.read_text(), self.OWN)
+        # a [session] of the operator's own stays, octo-lite's line alone gone
+        own = self.OWN.replace("[theme]", "[session]\nstartup_per_agent_delay_ms = 250\n\n[theme]")
+        self.own_config(own)
+        self.install()
+        self.run_installer("--undo")
+        self.assertEqual(self.herdr_config.read_text(), own)
         # octo-lite's plugin linked from a clone since removed
         self.herdr("plugin", "link", str(self.prefix.parent / "gone/herdr-plugin"), "--enabled")
         self.run_installer("--undo")
@@ -419,7 +424,7 @@ class OnboardingTest(unittest.TestCase):
         r = self.check()
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(problems(r), [
-            "herdr missing (need >= 0.1.0); fix: get it from https://github.com/herdrdev/herdr",
+            "herdr missing (need >= 0.9.0); fix: get it from https://github.com/herdrdev/herdr",
             "jq too old (1.5 < 1.6); fix: get it from https://jqlang.github.io/jq/download/",
             "agent CLI missing (need claude or codex); fix: get claude >= 1.0.0 from"
             " https://docs.anthropic.com/en/docs/claude-code or codex >= 0.1.0 from"

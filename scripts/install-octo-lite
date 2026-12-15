@@ -186,7 +186,9 @@ for p in json.loads(sys.argv[1])["result"]["plugins"]:
   printf '%s\t%s\n' "$at" "$on"
 }
 # MODE install turns Herdr's own resume off unless it is, check names it on,
-# undo removes octo-lite's line alone; a file not readable as TOML, or not
+# undo removes octo-lite's line, and the [session] header and blank line
+# install wrote before it when its table is left empty, keeping a [session]
+# the operator has a setting in; a file not readable as TOML, or not
 # writable, is left untouched and named, fixed by FIX after repair. What
 # install writes must read as Herdr's config with resume off, else it writes
 # nothing and names the file, so no form of the setting it does not edit
@@ -219,10 +221,16 @@ if mode == "check":
     sys.exit()
 lines = text.splitlines(keepends=True)
 if mode == "undo":
-    kept = [line for line in lines if line.rstrip("\r\n") != OURS]
-    if kept == lines:
+    at = next((i for i, line in enumerate(lines) if line.rstrip("\r\n") == OURS), None)
+    if at is None:
         sys.exit()
-    new, said = "".join(kept), f"Herdr's own resume of agents on restart left to Herdr: {path}"
+    del lines[at]
+    head = next((i for i in range(at - 1, -1, -1) if lines[i].lstrip().startswith("[")), None)
+    end = next((i for i in range(at, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    if head is not None and not "".join(lines[head + 1:end]).strip():
+        blank = 1 if head > 0 and not lines[head - 1].strip() else 0
+        del lines[head - blank:head + 1]
+    new, said = "".join(lines), f"Herdr's own resume of agents on restart left to Herdr: {path}"
 elif not on:
     sys.exit()
 else:
@@ -793,7 +801,7 @@ fi
 # tool missing or too old as a problem, fixed by getting it from its source.
 floor_tools=(
   "git:2.25.0:https://git-scm.com/downloads"
-  "herdr:0.1.0:https://github.com/herdrdev/herdr"
+  "herdr:0.9.0:https://github.com/herdrdev/herdr"
   "jq:1.6:https://jqlang.github.io/jq/download/"
   "gh:2.0.0:https://cli.github.com/"
   "claude:1.0.0:https://docs.anthropic.com/en/docs/claude-code"
