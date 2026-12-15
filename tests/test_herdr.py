@@ -3359,19 +3359,19 @@ class HerdrWrapperTest(unittest.TestCase):
         record = Path(self.env["HOME"]) / f".claude/sessions/{p.pid}.json"
         record.write_text(json.dumps({**json.loads(record.read_text()), **fields}))
 
-    def live_operator(self):
+    def live_operator(self, **env):
         # The fleet operator's Claude, ops-10, idle in the pane its session's
         # operator.toml names, its stdin the pane's terminal and its record
-        # naming no role, as on the box: its transcript does. Herdr holds its
-        # name two reads once it has ended. Returns it, its pane and space,
-        # and the env the reset runs with.
+        # naming no role, as on the box: its transcript does, and its process
+        # carries env. Herdr holds its name two reads once it has ended.
+        # Returns it, its pane and space, and the env the reset runs with.
         space = f"w-{uuid.uuid4()}"
         pane = f"{space}:p1"
         self.operator(pane)
         master, terminal = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, terminal)
-        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name="ops-10", stdin=terminal)
+        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name="ops-10", stdin=terminal, **env)
         self.transcript("s-op")
         agent = Path(self.tmp.name) / "agent.json"
         agent.write_text(json.dumps({"result": {"agent": {
@@ -3545,6 +3545,46 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn(f"{self.session_dir()}/operator.toml", r.stderr)
         self.assertEqual((r.stdout, calls), ("", []))
         self.assertIsNone(stray.poll(), "a refused reset ended a Claude")
+
+    def handed_to(self, pane, model):
+        # The fresh Claude in pane carries model in its env and system prompt.
+        self.assertEqual(self.exported_in(pane), str(model))
+        self.assertEqual(self.claude_prompt(), self.part("ops-10") + "\n" + model.read_text())
+
+    def test_reset_from_a_shell_with_no_model_keeps_the_old_operators(self):
+        # acceptance-operator-reset-model, transport-reload: the operator, in
+        # a folder of no repository on a box with no default, was started with
+        # a model; the reset's shell carries none, so the fresh operator
+        # inherits the old one's, never the caller's.
+        model = self.model_in(self.cwd, "# Operator model\n")
+        p, pane, space, env = self.live_operator(OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_REPO="")
+        r, calls = self.reset("--now", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.gone(p), "the old operator was not ended")
+        self.handed_to(pane, model)
+
+    def test_reset_given_a_model_hands_it_to_the_live_operator(self):
+        # acceptance-operator-reset-given-model: the operator started without
+        # one; the reset names a file, which the fresh operator runs with.
+        model = self.model_in(self.cwd, "# Given model\n")
+        p, pane, space, env = self.live_operator()
+        r, calls = self.reset("--now", "--operating-model", str(model), **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.gone(p), "the old operator was not ended")
+        self.at(calls, rf"agent prompt {pane} Reload for a reset: .*")
+        self.handed_to(pane, model)
+
+    def test_reset_given_a_model_hands_it_to_an_exited_operators_fresh_start(self):
+        # acceptance-operator-reset-given-model, exited: no Claude in the pane,
+        # the fresh start takes the file all the same.
+        model = self.model_in(self.cwd, "# Given model\n")
+        pane, space, twin = self.exited_operator()
+        self.panes.write_text(f"{pane}\n")
+        r, calls = self.reset("--operating-model", str(model))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"operating_model={model}", r.stdout)
+        self.at(calls, rf"agent prompt {pane} Reloaded for a reset after your last session exited: .*")
+        self.handed_to(pane, model)
 
 
     # --- disk (spec/domains/disk.spec.html) -------------------------------
