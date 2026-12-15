@@ -239,7 +239,6 @@ if [[ "${1:-}" == --park ]]; then
   exited
   kill -TERM "$claude"; kill -CONT "$claude"
   ended+=("$claude")
-  unrecord "$pane"
   exited
   # A Claude whose shell took the terminal back from it as it stopped, as a
   # job of the pane's interactive bash restored after a reboot, is stopped
@@ -250,6 +249,7 @@ if [[ "${1:-}" == --park ]]; then
   exited
   ! ps -o stat= -p "$claude" 2>/dev/null | grep -qv '^Z' ||
     { echo "herdr-close: $pane: its Claude $claude is still alive after its kill; not parked" >&2; exit 71; }
+  unrecord "$pane"
   freed "$pane"
   # Its own lane worktree's packages, unless a live process but the pane's
   # shell works in it, as another agent, a server the parked one left
