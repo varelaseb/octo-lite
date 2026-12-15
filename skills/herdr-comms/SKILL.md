@@ -129,8 +129,8 @@ new place: an owner through `octo-lite-start --cwd WORKTREE --name LANE
 
 After a box restart, `octo-lite-start --restore`, which octo-lite's Herdr
 plugin runs, resumes in its pane each Claude agent `herdr-spawn` started that
-`herdr-close` neither closed nor parked
-(`spec/domains/herdr-transport.spec.html#transport-restart`).
+`herdr-close` neither closed nor parked, each with the operating model it ran
+with (`spec/domains/herdr-transport.spec.html#transport-restart`).
 
 ## Close an agent or a lane space
 

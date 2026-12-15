@@ -36,19 +36,20 @@ if [[ "${1:-}" == --restore ]]; then
   operator="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml" 2>/dev/null || :)"
   told="The box restarted, so every background task, wait, and server of yours ended."
   back=() failed=()
-  # Resumes the agent record file $1 names when its pane is free, and sends it
-  # message $2, then its goal.
+  # Resumes the agent record file $1 names when its pane is free, given the
+  # operating model the record names, none as none (#transport-restart), and
+  # sends it message $2, then its goal.
   restore() {
-    local pane name role cwd session err goal
-    { read -r pane; read -r name; read -r role; read -r cwd; read -r session; } < <(
-      jq -r '.pane, .name, .role // "", .cwd, .session' "$1")
+    local pane name role cwd session model err goal
+    { read -r pane; read -r name; read -r role; read -r cwd; read -r session; read -r model; } < <(
+      jq -r '.pane, .name, .role // "", .cwd, .session, .operating_model // ""' "$1")
     if ! err="$(herdr pane get "$pane" 2>&1)"; then
       [[ "$(jq -r '.error.code // empty' <<<"$err" 2>/dev/null)" != pane_not_found ]] || rm -f -- "$1"
       return 0
     fi
     ! herdr agent get "$pane" >/dev/null 2>&1 || return 0
     if ! err="$("$comms/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} --cwd "$cwd" \
-        --resume "$session" -- claude 2>&1 >/dev/null)"; then
+        ${model:+--operating-model "$model"} --resume "$session" -- claude 2>&1 >/dev/null)"; then
       failed+=("$name ($pane): $(paste -sd ' ' <<<"$err")"); return 0
     fi
     if ! err="$("$comms/herdr-say" "$pane" "$2" 2>&1 >/dev/null)"; then
