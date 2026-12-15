@@ -15,6 +15,8 @@
 # parked agent resumes in the pane it was parked from
 # (spec/domains/herdr-transport.spec.html#transport-resume); --reload PANE LAST
 # FIRST spawns so into a running Claude agent's own pane (#transport-reload).
+# Each Claude agent it starts, resumes, or reloads it keeps a record of, which
+# a box restart resumes from (#transport-restart).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 . "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE
@@ -334,9 +336,11 @@ handed_env=("TMPDIR=$scratch")
 # gets the handed env, and HOME, forwarded so the agent and every descendant
 # keep the caller's git identity and sessions.
 # A pane spawned into has HOME already, and its shell, at its prompt, exports
-# the handed env before the agent starts there. A failed export is printed and
-# the spawn goes on: the agent still gets its scratch folder and model in its
-# system prompt, and a reload has ended the old agent already.
+# the handed env before the agent starts there, then clears the screen, so no
+# conversation it showed is read as a dialog (#transport-spawn-fail). A failed
+# export is printed and the spawn goes on: the agent still gets its scratch
+# folder and model in its system prompt, and a reload has ended the old agent
+# already.
 tab=""
 if [[ -z "$pane" ]]; then
   tab_env=(--env "HOME=$HOME")
@@ -346,7 +350,7 @@ if [[ -z "$pane" ]]; then
   pane="$(jq -r '.result.root_pane.pane_id // empty' <<<"$out")"
   [[ -n "$tab" && -n "$pane" ]] || { echo "herdr-spawn: tab create returned no tab or pane" >&2; exit 1; }
 else
-  err="$(herdr pane run "$pane" "export$(printf ' %q' "${handed_env[@]}")" 2>&1 >/dev/null)" ||
+  err="$(herdr pane run "$pane" "export$(printf ' %q' "${handed_env[@]}"); clear" 2>&1 >/dev/null)" ||
     printf '%s\nherdr-spawn: handed env not exported in %s; spawning anyway\n' "$err" "$pane" >&2
 fi
 
@@ -477,22 +481,25 @@ answer_dialog() {
 # auto mode offer may draw a moment after that, and a brief sent then lands in
 # it, so a Claude agent in a new tab is ready only once the pane has shown no
 # dialog at $settle reads in a row with its status reported.
-# A pane spawned into, a resume's or a reload's, is at a folder trusted
-# already, and its screen still shows the old conversation, which no dialog
-# may be read from.
+# A pane spawned into, a resume's or a reload's, may be at a folder Claude
+# keeps no trust for, the box user's home folder after a restart among them,
+# and its screen, cleared, shows the resumed conversation once Claude reports
+# its status, so a dialog there is read only until then (#transport-spawn-fail).
 provider_session_id=""; ready="" calm=0 settle="${HERDR_SPAWN_SETTLE_READS:-5}"
 [[ -n "$tab" && "$kind" == claude ]] || settle=1
 for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-30}"); do
+  reported=""
+  [[ "$kind" != claude ]] || ! session="$("$here/herdr-claude-session" "$pane" 2>/dev/null)" ||
+    ! jq -e .status <<<"$session" >/dev/null || reported=1
   state=1
-  if [[ -n "$tab" ]]; then state=0; answer_dialog || state=$?; fi
+  if [[ -n "$tab" || -z "$reported" ]]; then state=0; answer_dialog || state=$?; fi
   info="$(herdr agent get "$name" 2>/dev/null || true)"
   provider_session_id="$(jq -r '.result.agent.agent_session.value // empty' <<<"$info" 2>/dev/null || true)"
   agent_status="$(jq -r '.result.agent.agent_status // empty' <<<"$info" 2>/dev/null || true)"
   # Readiness is the reported status, not the session id: Herdr resolves a
   # provider session on some hosts and not others, but a status means the agent
   # is attached.
-  if [[ "$state" == 1 && -n "$agent_status" ]] && { [[ "$kind" != claude ]] ||
-    "$here/herdr-claude-session" "$pane" 2>/dev/null | jq -e .status >/dev/null; }; then
+  if [[ "$state" == 1 && -n "$agent_status" ]] && [[ "$kind" != claude || -n "$reported" ]]; then
     ((++calm < settle)) || { ready=1; break; }
   else
     calm=0
@@ -501,7 +508,7 @@ for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-30}"); do
 done
 if [[ -z "$ready" ]]; then
   state=1
-  if [[ -n "$tab" ]]; then state=0; dialog_state || state=$?; fi
+  if [[ -n "$tab" || -z "$reported" ]]; then state=0; dialog_state || state=$?; fi
   case "$state" in
     0) # Print what was actually on screen: an unrecognised dialog shape is a
        # fixable report, where a bare "did not clear" is a guessing game.
@@ -513,6 +520,18 @@ if [[ -z "$ready" ]]; then
   close_orphan_tab; exit 69
 fi
 [[ -n "$provider_session_id" ]] || provider_session_id="herdr:$name"
+
+# What a box restart brings back (herdr-transport.spec.html#transport-restart):
+# the Claude agent now running in the pane, as a parked line would name it, one
+# file per pane in the session's running/ folder, which herdr-close drops when
+# it closes or parks that agent, and octo-lite-start --restore resumes from.
+if [[ "$kind" == claude ]]; then
+  running="$("$octo_state")/running"
+  mkdir -p "$running"
+  jq -c --arg pane "$pane" --arg name "$name" --arg role "$role" \
+    '{pane: $pane, name: $name, role: (if $role == "" then null else $role end), cwd, session: .sessionId}' \
+    <<<"$session" >"$running/$pane"
+fi
 
 # The fresh session opens on FIRST, then takes up the old one's goal.
 if [[ -n "$reload" ]]; then

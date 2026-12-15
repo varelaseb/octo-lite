@@ -140,8 +140,8 @@ freed() {
 }
 # A Claude agent starting in pane $1, as Claude starts: its process in the pane
 # (FAKE_CLAUDES lists its pid, for the test to end), and its session record, of
-# the session it resumes, under the name it starts with, which gets its
-# status once its prompt takes input.
+# the session it resumes, under the name it starts with, at the folder it
+# starts in, the spawn's, which gets its status once its prompt takes input.
 # FAKE_CLAUDE_BOOT holds that off until that many reads of the agent, though
 # Herdr reports it idle; FAKE_CLAUDES.booting holds the reads left. It reads
 # its appended system prompt file once, at its start, into
@@ -161,8 +161,8 @@ claude_in() {
   echo "$pid" >>"$FAKE_CLAUDES"
   mkdir -p "$HOME/.claude/sessions"; rec="$HOME/.claude/sessions/$pid.json"
   jq -nc --argjson pid "$pid" --arg sid "$sid" --arg start "$(cut -d' ' -f22 "/proc/$pid/stat")" \
-    --arg boot "${FAKE_CLAUDE_BOOT:-}" --arg name "$name" \
-    '{pid: $pid, sessionId: $sid, procStart: $start, name: $name} + if $boot == "" then {status: "idle"} else {} end' >"$rec"
+    --arg boot "${FAKE_CLAUDE_BOOT:-}" --arg name "$name" --arg cwd "$PWD" \
+    '{pid: $pid, sessionId: $sid, procStart: $start, name: $name, cwd: $cwd} + if $boot == "" then {status: "idle"} else {} end' >"$rec"
   [[ -z "${FAKE_CLAUDE_BOOT:-}" ]] || echo "$FAKE_CLAUDE_BOOT $rec" >"$FAKE_CLAUDES.booting"
   [[ -z "${FAKE_LATE_DIALOG:-}" ]] || echo "$FAKE_LATE_DIALOG" >"$FAKE_DIALOG.late"
 }
@@ -229,6 +229,9 @@ case "$sub" in
     echo '{"result":{"tab":{"tab_id":"w1:t1"},"root_pane":{"pane_id":"w1:p1"}}}' ;;
   "pane get")
     # FAKE_PANES lists the panes Herdr still has, an agent in it or not.
+    # While FAKE_UNAVAILABLE exists, Herdr's server is too loaded to answer.
+    [[ ! -e "${FAKE_UNAVAILABLE:-}" ]] ||
+      { echo '{"error":{"code":"server_unavailable","message":"server unavailable"}}' >&2; exit 1; }
     [[ -f "${FAKE_PANES:-}" ]] && grep -qxF "$3" "$FAKE_PANES" ||
       { echo '{"error":{"code":"pane_not_found","message":"not found"}}' >&2; exit 1; }
     echo "{\"result\":{\"pane\":{\"pane_id\":\"$3\"}}}" ;;
@@ -1083,7 +1086,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.spawn(extra=["--operating-model", str(model)]).returncode, 0)
         self.assertEqual(self.spawn().returncode, 0)
         self.assertEqual(self.claude_prompt(), self.part())
-        self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite").exists())
+        self.assertFalse((Path(self.env["XDG_STATE_HOME"]) / "octo-lite/onboarding.toml").exists())
 
     def test_pi_appends_the_operating_model_then_its_contract(self):
         # pi has no --agent: both files go in as appended system prompt, model first.
@@ -1124,8 +1127,9 @@ class HerdrWrapperTest(unittest.TestCase):
     def test_a_resume_starts_claude_in_the_pane_it_was_parked_from(self):
         # spec/domains/herdr-transport.spec.html#transport-resume,
         # acceptance-pane-for-life-rule: no tab is created, so the pane keeps
-        # its id; its screen still shows the old conversation, which no
-        # dialog is read from.
+        # its id; once Claude reports its status its screen shows the
+        # resumed conversation, which no dialog is read from
+        # (transport-spawn-fail).
         self.dialog.write_text("no\n")
         r = subprocess.run([str(SPAWN), "--pane", "w3:p7", "--name", "implementer-ann-1", "--role", "implementer",
                             "--resume", "s-1", "--", "claude"], capture_output=True, text=True, env=self.env)
@@ -1147,7 +1151,7 @@ class HerdrWrapperTest(unittest.TestCase):
         calls = self.calls().splitlines()
         start = next(i for i, c in enumerate(calls) if c.startswith("agent start "))
         ran = [m[1] for c in calls[:start] if (m := re.fullmatch(rf"pane run {re.escape(pane)} (.*)", c))]
-        env = {k: v for k, v in os.environ.items() if k not in (*HANDED, "TMPDIR")}
+        env = {k: v for k, v in os.environ.items() if k not in (*HANDED, "TMPDIR", "TERM")}
         return subprocess.run(["bash", "-c", "".join(f"{c}\n" for c in ran) + f'printf %s "${{{var}-}}"'],
                               capture_output=True, text=True, env=env, check=True).stdout
 
@@ -3509,11 +3513,15 @@ class HerdrWrapperTest(unittest.TestCase):
         # pane, its role in its transcript, and a background one, its role
         # in its record, end, each named; the caller, a record left at a
         # reused pid, another role, and another Herdr session's operator stay.
-        # The caller runs under an agent's background-off env.
+        # The caller runs under an agent's background-off env. The one in a
+        # pane loses its record, so no restart brings it back
+        # (transport-restart); another role's record stays.
         p, pane, space, env = self.live_operator()
         claude = lambda n, sid, **kw: self.claude(f"{space}:p{n}", f"{space}:t{n}", space, sid, **kw)
         stray = claude(3, "s-stray", agent=None, name="ops-11")
         self.transcript("s-stray", name="ops-11")
+        self.record(f"{space}:p3", "ops-11", "meta-operator", "s-stray")
+        self.record(f"{space}:p6", "implementer-ann-1", "implementer", "s-impl")
         bg = claude(9, "s-bg", agent="meta-operator", name="ops-12")
         self.recorded(bg, kind="bg", jobId="job-9")
         kept = [claude(5, "s-stale", agent="meta-operator", stale=True), claude(6, "s-impl"),
@@ -3533,6 +3541,8 @@ class HerdrWrapperTest(unittest.TestCase):
             f"ended name=ops-11 pane={space}:p3", "ended name=ops-12 background=job-9",
             f"reload name=ops-10 pane={pane}"])
         self.assertTrue(self.gone(stray) and self.gone(bg), "a second operator still runs")
+        self.assertNotIn(f"{space}:p3", self.records())
+        self.assertIn(f"{space}:p6", self.records())
         self.assertIn("claude stop job-9", self.calls().splitlines())
         for q in [caller, *kept]:
             self.assertIsNone(q.poll(), "it ended a Claude no stray")
@@ -3585,6 +3595,133 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn(f"operating_model={model}", r.stdout)
         self.at(calls, rf"agent prompt {pane} Reloaded for a reset after your last session exited: .*")
         self.handed_to(pane, model)
+
+    # --- restart (herdr-transport.spec.html#transport-restart) -------------
+
+    def records(self):
+        # The records herdr-spawn keeps in the caller's session, by pane.
+        running = self.session_dir() / "running"
+        return {f.name: json.loads(f.read_text()) for f in running.iterdir()} if running.exists() else {}
+
+    def record(self, pane, name, role, session):
+        # A record of the Claude agent name running in pane, as herdr-spawn keeps one.
+        running = self.session_dir() / "running"
+        running.mkdir(parents=True, exist_ok=True)
+        (running / pane).write_text(json.dumps(
+            {"pane": pane, "name": name, "role": role, "cwd": str(self.cwd), "session": session}) + "\n")
+
+    def test_a_spawn_keeps_a_record_of_its_claude_agent_as_a_parked_line_names_it(self):
+        # transport-restart: a start in a new tab and a resume in a pane, its
+        # parked line naming no role, each keep one record of the Claude agent
+        # in the pane, in the caller's session; a Codex agent none.
+        self.dialog.write_text("none\n")
+        r = self.spawn_codex()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.records(), {})
+        for argv in (["--workspace", "w1", "--label", "L", "--name", "implementer-ann-1", "--role", "implementer"],
+                     ["--pane", "w3:p7", "--name", "ann45", "--resume", "s-1"]):
+            r = subprocess.run([str(SPAWN), *argv, "--cwd", str(self.cwd), "--", "claude"], capture_output=True,
+                               text=True, env=self.env, cwd=self.cwd)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        cwd = str(self.cwd.resolve())
+        self.assertEqual(self.records(), {
+            "w1:p1": {"pane": "w1:p1", "name": "implementer-ann-1", "role": "implementer", "cwd": cwd, "session": "s-new"},
+            "w3:p7": {"pane": "w3:p7", "name": "ann45", "role": None, "cwd": cwd, "session": "s-1"}})
+
+    def test_a_close_or_a_park_drops_the_record_of_each_agent_it_ends(self):
+        # transport-restart: a tab's close drops its panes' records, a space's
+        # close its panes', and a park its pane's, and none other.
+        self.record("w1:p1", "implementer-ann-1", "implementer", "s-1")
+        self.record("w1:p2", "implementer-ann-2", "implementer", "s-2")
+        self.record("w2:p1", "ann46", "orchestrator", "s-3")
+        panes = {"result": {"panes": [{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"},
+                                      {"pane_id": "w1:p2", "tab_id": "w1:t2", "workspace_id": "w1"}]}}
+        for closed, left in (("w1:t1", {"w1:p2", "w2:p1"}), ("w1", {"w2:p1"})):
+            r = subprocess.run([str(CLOSE), closed], capture_output=True, text=True,
+                               env={**self.env, "FAKE_PANE_LIST": json.dumps(panes)})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(set(self.records()), left)
+        space = f"w-{uuid.uuid4()}"
+        self.record(f"{space}:p1", "implementer-ann-1", "implementer", "s-1")
+        p, r, pane, *_ = self.park(space=space)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(set(self.records()), {"w2:p1"})
+
+    def test_a_spawn_into_a_pane_clears_it_and_answers_trust_until_claude_reports_its_status(self):
+        # transport-spawn-fail, acceptance-resume-trust, acceptance-restart-trust:
+        # a resume in a pane at a folder Claude keeps no trust for, its refusal
+        # highlighted as for a folder once declined, is trusted, never refused;
+        # the pane's screen is cleared before the agent starts.
+        self.dialog.write_text("no\n")
+        r = subprocess.run([str(SPAWN), "--pane", "w3:p7", "--name", "ann45", "--role", "orchestrator",
+                            "--resume", "s-1", "--", "claude"], capture_output=True, text=True,
+                           env={**self.env, "FAKE_CLAUDE_BOOT": "3"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.wrong.exists(), "confirmed while 'No, exit' was highlighted")
+        self.assertEqual(self.dialog.read_text().strip(), "none")
+        calls = self.calls().splitlines()
+        self.assertLess(self.at(calls, r"pane run w3:p7 export .*; clear"), self.at(calls, r"agent start ann45 .*"))
+        self.assertIn("pane send-keys w3:p7 Enter", calls)
+
+    def restore(self, **env):
+        # octo-lite-start --restore, run in a shell of the box, every sleep
+        # instant; its result and Herdr's calls of that run.
+        bindir = Path(self.tmp.name) / "quietbin"
+        bindir.mkdir(exist_ok=True)
+        (bindir / "sleep").write_text("#!/bin/sh\n")
+        (bindir / "sleep").chmod(0o755)
+        self.log.unlink(missing_ok=True)
+        r = subprocess.run([str(self.root / "scripts/octo-lite-start"), "--restore"], capture_output=True, text=True,
+                           env={**self.env, "PATH": f"{bindir}:{self.env['PATH']}", **env})
+        return r, self.calls()
+
+    def test_restore_resumes_each_recorded_agent_in_its_free_pane_the_operator_last_naming_them(self):
+        # acceptance-restart-listed, -told, -operator, transport-restart: after
+        # a restart, Herdr has every pane but one, each a shell, but one a
+        # worker Herdr's live handoff kept running. Each recorded agent in a
+        # free pane is resumed there under its name, role, and session, then
+        # told the box restarted, then sent its goal; the operator last, also
+        # told which came back and which did not, with the reason: an owner
+        # whose transcript is neither on the box nor in its archive. The gone
+        # pane's record is dropped, as that pane never comes back, though
+        # never while Herdr is too loaded to answer. Run again, it resumes
+        # nothing.
+        self.archive_box()
+        self.operator("w3:p1")
+        for pane, name, role, sid, goal in (("w1:p1", "ann45", "orchestrator", "s-a", "ship ANN-45"),
+                                            ("w1:p2", "implementer-ann-1", "implementer", "s-b", None),
+                                            ("w2:p1", "ann46", "orchestrator", "s-c", None),
+                                            ("w3:p1", "ops-10", "meta-operator", "s-op", "keep every lane advancing"),
+                                            ("w9:p1", "ann47", "orchestrator", "s-d", None)):
+            self.record(pane, name, role, sid)
+            if goal:
+                self.transcript(sid, role=role, name=name, goal=goal)
+        self.panes.write_text("w1:p1\nw1:p2\nw2:p1\nw3:p1\n")
+        self.gone_file.write_text("w1:p1\nw2:p1\nw3:p1\nw9:p1\n")
+        unavailable = Path(self.tmp.name) / "unavailable"
+        unavailable.touch()
+        r, calls = self.restore(FAKE_UNAVAILABLE=str(unavailable))
+        self.assertEqual((r.returncode, r.stdout), (0, "back: none\nfailed: none\n"), r.stderr)
+        self.assertEqual(set(self.records()), {"w1:p1", "w1:p2", "w2:p1", "w3:p1", "w9:p1"},
+                         "a moment Herdr was too loaded to answer dropped a record")
+        unavailable.unlink()
+        r, calls = self.restore()
+        reason = ("octo-lite-archive: s-c is neither on the box nor in the archive "
+                  "herdr-spawn: session s-c: its restore from the archive failed; not resumed")
+        self.assertEqual((r.returncode, r.stdout), (1, f"back: ann45 (w1:p1); ops-10 (w3:p1)\n"
+                                                       f"failed: ann46 (w2:p1): {reason}\n"), r.stderr)
+        self.assertEqual(re.findall(r"^agent start (\S+) --kind claude --pane (\S+) -- .* --agent (\S+) --resume (\S+) ",
+                                    calls, re.M),
+                         [("ann45", "w1:p1", "orchestrator", "s-a"), ("ops-10", "w3:p1", "meta-operator", "s-op")])
+        told = "The box restarted, so every background task, wait, and server of yours ended."
+        self.assertEqual(re.findall(r"^agent prompt (\S+) (.*) --wait ", calls, re.M), [
+            ("w1:p1", told), ("w1:p1", "/goal ship ANN-45"),
+            ("w3:p1", f"{told} Came back: ann45 (w1:p1). Resume failed: ann46 (w2:p1): {reason}."),
+            ("w3:p1", "/goal keep every lane advancing")])
+        self.assertEqual(set(self.records()), {"w1:p1", "w1:p2", "w2:p1", "w3:p1"}, "a gone pane's record outlived it")
+        r, calls = self.restore()
+        self.assertEqual((r.returncode, r.stdout), (1, f"back: none\nfailed: ann46 (w2:p1): {reason}\n"), r.stderr)
+        self.assertNotRegex(calls, r"agent (start|prompt) ")
 
 
     # --- disk (spec/domains/disk.spec.html) -------------------------------
