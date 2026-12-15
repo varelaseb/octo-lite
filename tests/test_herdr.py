@@ -78,6 +78,7 @@ from tests.test_run_recipe import session, spans
 ROOT = Path(__file__).resolve().parents[1]
 SPAWN = ROOT / "skills/herdr-comms/assets/herdr-spawn"
 SAY = ROOT / "skills/herdr-comms/assets/herdr-say"
+ASK = ROOT / "skills/herdr-comms/assets/herdr-ask"
 WAKE = ROOT / "skills/herdr-comms/assets/herdr-wake"
 CLOSE = ROOT / "skills/herdr-comms/assets/herdr-close"
 AWAIT = ROOT / "skills/herdr-comms/assets/herdr-await"
@@ -2687,6 +2688,89 @@ class HerdrWrapperTest(unittest.TestCase):
         self.parked_line("ann46", pane="w8:p1", session="s2")
         self.assertEqual(self.say("--parked", "w8:p1").returncode, 1)
         self.assertEqual(self.say("--parked", "w8:p1", HERDR_SESSION="s2").returncode, 0)
+
+    # --- ask -------------------------------------------------------------
+    # spec/domains/herdr-transport.spec.html#transport-ask, octo-lite
+    # #handoff-kind-gate, #acceptance-gate-asked-sent-only: herdr-ask sends a
+    # lane's ask to the operator pane and appends its asked gate line from the
+    # same call, so the line records only a send that went out.
+
+    FIELDS = {"gate": "spec review", "link": "https://review.example.net/ann1/", "verb": "Review",
+              "why": "The spec is shaped.", "evidence": "Checks passed: https://ci.example.net/1",
+              "answers": [{"answer": "Accept spec", "line": "Accepts the spec and starts the build."}]}
+    MESSAGE = "Spec review: https://review.example.net/ann1/ (Review)"
+
+    def ask(self, *args, **env):
+        return subprocess.run(
+            [str(self.root / ASK.relative_to(ROOT)), *args], capture_output=True, text=True, env={**self.env, **env}
+        )
+
+    def asked(self, lane="ann1"):
+        # The lane's hand-off log of the caller's session, where herdr-ask appends.
+        self.operator("w5:p2")
+        log = self.session_dir() / "lanes" / f"{lane}.handoffs.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        return log
+
+    def test_ask_whose_send_fails_appends_no_line_and_names_the_ask_not_sent(self):
+        # varelaseb/octo-lite#463: an ask held or refused before it went out
+        # left an asked line the board showed as needing the human. The send
+        # that fails leaves the log as it was, a missing log uncreated, and
+        # exits as herdr-say does, naming the ask as not sent.
+        log = self.asked()
+        fields = json.dumps(self.FIELDS)
+        r = self.ask("ann1", fields, self.MESSAGE, FAKE_PROMPT_BLOCKED="1")
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("not sent", r.stderr)
+        self.assertFalse(log.exists())
+        r = self.ask("ann1", fields, self.MESSAGE, FAKE_PROMPT_NOT_FOUND="1")
+        self.assertEqual(r.returncode, self.say("w5:p2", self.MESSAGE, FAKE_PROMPT_NOT_FOUND="1").returncode)
+        self.assertNotIn(r.returncode, (0, 75))
+        self.assertIn("not sent", r.stderr)
+        self.assertFalse(log.exists())
+        before = '{"at": "2026-12-10T18:00:00Z", "kind": "integration", "commit": "abc"}\n'
+        log.write_text(before)
+        r = self.ask("ann1", fields, self.MESSAGE, FAKE_PROMPT_BLOCKED="1")
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertEqual(log.read_text(), before)
+
+    def test_ask_sent_by_herdr_say_appends_one_line_naming_the_send(self):
+        log = self.asked()
+        r = self.ask("ann1", json.dumps(self.FIELDS), self.MESSAGE)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"agent prompt w5:p2 {self.MESSAGE} ", self.log.read_text())
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        line = json.loads(lines[0])
+        self.assertRegex(line.pop("at"), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        self.assertEqual(line.pop("sent"), "herdr-say w5:p2")
+        self.assertEqual(line, {**self.FIELDS, "kind": "gate", "event": "asked"})
+
+    def test_ask_sent_natively_appends_the_line_and_prompts_nothing(self):
+        log = self.asked()
+        log.write_text('{"at": "2026-12-10T18:00:00Z", "kind": "integration", "commit": "abc"}\n')
+        r = self.ask("--sent", "ann1", json.dumps(self.FIELDS))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.log.exists(), "nothing may be prompted")
+        lines = [json.loads(l) for l in log.read_text().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[1]["sent"], "native w5:p2")
+        self.assertEqual((lines[1]["kind"], lines[1]["event"], lines[1]["gate"]), ("gate", "asked", "spec review"))
+
+    def test_ask_refuses_fields_without_gate_link_or_verb_or_a_message_without_the_link(self):
+        log = self.asked()
+        refused = [json.dumps({k: v for k, v in self.FIELDS.items() if k != field}) for field in ("gate", "link", "verb")]
+        refused += ["[1]", "not json", json.dumps(self.FIELDS) + " " + json.dumps(self.FIELDS)]
+        for fields in refused:
+            for args in (("ann1", fields, self.MESSAGE), ("--sent", "ann1", fields)):
+                r = self.ask(*args)
+                self.assertEqual(r.returncode, 64, (args, r.stderr))
+        r = self.ask("ann1", json.dumps(self.FIELDS), "Spec review is ready (Review)")
+        self.assertEqual(r.returncode, 64, r.stderr)
+        self.assertIn(self.FIELDS["link"], r.stderr)
+        self.assertEqual(self.ask("ann1", json.dumps(self.FIELDS)).returncode, 64)
+        self.assertFalse(self.log.exists(), "nothing may be prompted")
+        self.assertFalse(log.exists())
 
     # --- await -----------------------------------------------------------
 
