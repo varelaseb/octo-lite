@@ -240,11 +240,9 @@ if [[ "${1:-}" == --park ]]; then
   kill -TERM "$claude"; kill -CONT "$claude"
   ended+=("$claude")
   exited
-  # A Claude whose shell took the terminal back from it as it stopped, as a
-  # job of the pane's interactive bash restored after a reboot, is stopped
-  # again by its own touch of the terminal once continued, its TERM unheeded
-  # (herdr-transport.spec.html#transport-park): what is left of it is killed,
-  # and one still alive fails the park, with no parked line.
+  # A Claude run as a foreground job of the pane's interactive bash heeds no
+  # TERM, since SIGTTOU stops it again once continued
+  # (herdr-transport.spec.html#transport-park).
   kill -KILL "$claude" 2>/dev/null
   exited
   ! ps -o stat= -p "$claude" 2>/dev/null | grep -qv '^Z' ||

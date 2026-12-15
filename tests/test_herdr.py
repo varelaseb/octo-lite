@@ -500,11 +500,11 @@ wait $!
 echo noticed >>"$2"
 sleep 600 & wait
 """
-# A stand-in for an agent's Claude as Herdr restores one after a reboot, a
-# job of the pane's interactive bash, that heeds no TERM: stopped, its shell
-# takes the terminal back; continued in the background, it sets its
-# terminal's modes again, as Claude does on SIGCONT, which stops it again
-# (SIGTTOU), its memory kept (ANN-2512). Ready once file $1 exists.
+# A stand-in for an agent's Claude run as a foreground job of the pane's
+# interactive bash, that heeds no TERM: stopped, its shell takes the terminal
+# back; continued in the background, it sets its terminal's modes again, as
+# Claude does on SIGCONT, which stops it again (SIGTTOU), its memory kept
+# (ANN-2512). Ready once file $1 exists.
 STOPPING_CLAUDE = r"""
 import os, signal, sys, termios
 tty = os.open("/dev/tty", os.O_RDWR)
@@ -1488,7 +1488,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # leads its own session as Herdr starts it, reaps what ends under it,
         # and is what returns, its Claude's pid as .claude. Given job, that
         # shell is the pane's interactive bash in a terminal and cmd its
-        # foreground job, as Herdr restores an agent after a reboot.
+        # foreground job.
         if shell and not job:
             cmd = (sys.executable, "-c", "import os, signal, sys\n"
                    "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
@@ -1721,12 +1721,13 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_park_ends_a_claude_whose_shell_took_its_terminal_back(self):
         # spec/domains/herdr-transport.spec.html#acceptance-park-claude-ended,
-        # transport-park: after a reboot Herdr restores an agent as a job of
-        # the pane's interactive bash. Stopped, it gives bash the terminal
-        # back; continued in the background, its touch of the terminal stops
-        # it again, its TERM unheeded, so it kept its memory while Herdr
-        # listed no agent, and a resume would start a copy beside it
-        # (ANN-2512). The park ends it all the same, the pane's shell kept.
+        # transport-park: a Claude run as a foreground job of the pane's
+        # interactive bash, one Herdr restores after a reboot among them.
+        # Stopped, it gives bash the terminal back; continued in the
+        # background, its touch of the terminal stops it again, its TERM
+        # unheeded, so it kept its memory while Herdr listed no agent, and a
+        # resume would start a copy beside it (ANN-2512). The park ends it
+        # all the same, the pane's shell kept.
         cmd, ready = self.stopping_claude()
         p, r, pane, *_ = self.park(cmd=cmd, job=True, ready=ready)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
