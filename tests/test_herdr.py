@@ -84,9 +84,10 @@ AWAIT = ROOT / "skills/herdr-comms/assets/herdr-await"
 SESSION = ROOT / "skills/herdr-comms/assets/herdr-claude-session"
 STATE = ROOT / "scripts/octo-lite-state"
 PART = ROOT / "agents/parts/every-role.md"
-# What a spawn exports of the operating model it handed: the file, and the
-# repository it handed it in (herdr-transport.spec.html#roles-operating-model).
-HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
+# What a spawn exports of the operating model it handed: the file, and its
+# hand-over, the repository it handed it in and the file as one value,
+# <repository>:<file> (herdr-transport.spec.html#roles-operating-model).
+HANDED = ("OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_HANDED")
 
 
 def scratch_of(env, name, key=None):
@@ -869,7 +870,7 @@ class HerdrWrapperTest(unittest.TestCase):
             with self.subTest(spawned=spawned):
                 inherited = {var: self.tab_env(var) for var in ("HOME", *HANDED)}
                 self.assertEqual(inherited, {"HOME": self.env["HOME"], "OCTO_LITE_OPERATING_MODEL": str(model.resolve()),
-                                             "OCTO_LITE_OPERATING_MODEL_REPO": ""})
+                                             "OCTO_LITE_OPERATING_MODEL_HANDED": f":{model.resolve()}"})
                 self.log.unlink()
                 r = self.spawn(**inherited)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -915,7 +916,7 @@ class HerdrWrapperTest(unittest.TestCase):
             r = self.spawn(cwd=owner)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
-            self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), "owner/repo"])
+            self.assertEqual([self.tab_env(var) for var in HANDED], [str(model), f"owner/repo:{model}"])
         state = tomllib.loads(onboarding.read_text())
         self.assertEqual(state["operating_models"], {"owner/repo": str(model)})
         self.assertNotIn("operating_model", state)
@@ -1020,15 +1021,46 @@ class HerdrWrapperTest(unittest.TestCase):
     def test_an_operators_model_never_reaches_a_lane_in_another_repository(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model-operator:
         # the operator's session carries one repository's model, naming no
-        # repository, as an older tab's does, or that one; a box with no
-        # default; a lane started with none in a repository never given one.
+        # repository, as an older tab's does, or that one, or that one by the
+        # name an older spawn handed it under, which hands none and names no
+        # split (#roles-operating-model); a box with no default; a lane
+        # started with none in a repository never given one.
         self.dialog.write_text("none\n")
         self.box_with_onboarding()
         model = self.model_in(self.clone("operators", "git@github.com:o/ops.git"), "# Operator's\n")
         self.cwd = self.clone("lane", "git@github.com:o/lane.git")
-        for stamp in ({}, {"OCTO_LITE_OPERATING_MODEL_REPO": "o/ops"}):
+        for stamp in ({}, {"OCTO_LITE_OPERATING_MODEL_HANDED": f"o/ops:{model}"},
+                      {"OCTO_LITE_OPERATING_MODEL_REPO": "o/lane"}):
             with self.subTest(stamp=stamp):
                 r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model), **stamp)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertRegex(r.stdout, r" operating_model=none\n$")
+
+    def test_a_shell_exported_model_never_replaces_the_one_a_spawn_handed(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-shell:
+        # a lane in one repository started with its own file, then a lane
+        # there with another file of its own, now the repository's, on a box
+        # whose shell startup file exports another repository's into every
+        # pane; the first lane's owner, its hand-over intact under the shell's
+        # model, spawns a worker given none. A hand-over made in another
+        # repository still hands none, under the shell's model or not.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        lane, other = self.clone("lane", "git@github.com:o/lane.git"), self.clone("other", "git@github.com:o/other.git")
+        own, shells = self.model_in(lane, "# Own\n"), self.model_in(other, "# Shell's\n")
+        for model in (own, self.model_in(lane, "# Since\n", "since.md")):
+            self.assertEqual(self.spawn(["--operating-model", str(model)], cwd=lane).returncode, 0)
+        r = self.spawn(cwd=lane, OCTO_LITE_OPERATING_MODEL=str(shells), OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{own}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Own\n")
+        self.assertEqual(r.stderr.count("\n"), 1, r.stderr)
+        for named in (str(shells), str(own), "install-octo-lite --check"):
+            self.assertIn(named, r.stderr)
+        self.cwd = self.clone("third", "git@github.com:o/third.git")
+        for model in (own, shells):
+            with self.subTest(model=model):
+                r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model),
+                               OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{own}")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r" operating_model=none\n$")
 
@@ -1189,7 +1221,7 @@ class HerdrWrapperTest(unittest.TestCase):
                                    env=self.env)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual([self.exported_in("w3:p7", var) for var in HANDED],
-                                 [str(model), "o/lane"] if given else ["", ""])
+                                 [str(model), f"o/lane:{model}"] if given else ["", ""])
 
     def test_a_resume_naming_no_role_starts_claude_with_no_agent(self):
         # transport-resume, acceptance-park-no-role: a parked line naming no
@@ -2097,7 +2129,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # transport-reload: the fresh Claude carries the model in its env too,
         # inherited from the old one's, handed in no repository as its own.
         model = self.model_in(self.cwd, "# Model\n")
-        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_REPO="")
+        _, pane, _, _ = self.reloaded({}, OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_HANDED=f":{model}")
         self.assertEqual(self.exported_in(pane), str(model))
 
     def test_reload_refuses_a_pane_with_no_claude_session_ending_nothing(self):
@@ -3641,7 +3673,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # a model; the reset's shell carries none, so the fresh operator
         # inherits the old one's, never the caller's.
         model = self.model_in(self.cwd, "# Operator model\n")
-        p, pane, space, env = self.live_operator(OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_REPO="")
+        p, pane, space, env = self.live_operator(OCTO_LITE_OPERATING_MODEL=str(model), OCTO_LITE_OPERATING_MODEL_HANDED=f":{model}")
         r, calls = self.reset("--now", **env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(self.gone(p), "the old operator was not ended")
