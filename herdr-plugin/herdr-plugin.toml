@@ -1,0 +1,14 @@
+# octo-lite's Herdr plugin. Its one step, run once Herdr has restored its
+# session after its server starts, brings back each Claude agent octo-lite was
+# running (spec/domains/herdr-transport.spec.html#transport-restart). The
+# installer links this folder (spec/domains/install.spec.html
+# #install-herdr-restore). Herdr runs a step from this folder, by no shell.
+id = "octo-lite"
+name = "octo-lite"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Brings back octo-lite's Claude agents after a box restart"
+platforms = ["linux"]
+
+[[startup]]
+command = ["../scripts/octo-lite-start", "--restore"]

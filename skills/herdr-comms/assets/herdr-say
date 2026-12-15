@@ -61,7 +61,7 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # latest TRANSCRIPT TYPE
+. "$here/herdr-claude-session" # last_goal PANE
 
 # The latest parked line naming TARGET by pane or name. A line without name is
 # the lane owner: the lane's name, its log's stem. Each log is read on its own
@@ -201,8 +201,6 @@ done
 # The message delivered, an agent resumed gets its goal back
 # (#transport-wake-parked). Its resume keeps its session, so its pane's
 # transcript holds that goal.
-[[ -z "$resumed" ]] ||
-  goal="$(latest "$("$here/herdr-claude-session" "$name" | jq -r '.transcript // empty')" goal_status |
-    jq -r 'select(.attachment.failed | not) | .attachment.condition')"
+[[ -z "$resumed" ]] || goal="$(last_goal "$name")"
 [[ -z "$goal" ]] || "$0" "$name" "/goal $goal" ||
   echo "herdr-say: $target: message delivered; its goal send to $name failed" >&2
