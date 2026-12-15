@@ -29,7 +29,7 @@ usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
     [--operating-model FILE] [--resume SESSION] -- claude|codex|pi
   herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
-  herdr-spawn --reload [--now] PANE LAST FIRST
+  herdr-spawn [--cwd DIR] [--operating-model FILE] --reload [--now] PANE LAST FIRST
 
 Spawn bare, then send the brief, then any /goal, in the order herdr-comms
 SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
@@ -39,8 +39,9 @@ session (Claude only), with no role when its parked line names none.
 --reload, run by a Claude agent on its own pane as a turn's last step, returns
 at once; once the agent has gone quiet it sends LAST, then replaces the agent
 in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
---now, for a reload a human asks for from any shell, waits only until the
-agent is idle with nothing typed.
+Its operating model is the one --operating-model names, else the old Claude's,
+never its caller's. --now, for a reload a human asks for from any shell, waits
+only until the agent is idle with nothing typed.
 
 Prints: name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
 EOF
@@ -145,6 +146,14 @@ if [[ -n "$reload" ]]; then
   # conversation kept, it resumes in the pane once the pane's Claude has ended.
   # Claude refuses stop under the background-off env an agent caller passes on.
   session="$("$here/herdr-claude-session" "$pane")"
+  # The fresh session inherits its operating model from the old Claude, never
+  # from this reload's caller (#transport-reload): the old one's env stands in
+  # for the caller's from here, read before anything ends it, so the
+  # bring-home resume and the spawn below inherit it, or none.
+  unset OCTO_LITE_OPERATING_MODEL OCTO_LITE_OPERATING_MODEL_REPO
+  while IFS= read -r -d '' v; do
+    [[ "$v" != OCTO_LITE_OPERATING_MODEL?(_REPO)=* ]] || export "$v"
+  done <"/proc/$(jq -r .pid <<<"$session")/environ"
   job="$(jq -r '.parkedJobId // empty' <<<"$session")"
   bg="$([[ -z "$job" ]] || jq -c --arg j "$job" 'select(.kind == "bg" and .jobId == $j)' \
     "$HOME"/.claude/sessions/[0-9]*.json 2>/dev/null | head -1 || :)"

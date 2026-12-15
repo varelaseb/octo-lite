@@ -225,7 +225,7 @@ installs its own, as the every-role part's packages rule says
 ## Reload an agent
 
 ```
-herdr-spawn --reload [--now] PANE LAST FIRST
+herdr-spawn [--cwd DIR] [--operating-model FILE] --reload [--now] PANE LAST FIRST
 ```
 
 Replaces a running Claude agent with a fresh session in its own pane
@@ -262,8 +262,14 @@ session, its conversation kept, ends the pane's Claude, and resumes that
 conversation in the pane, so the hand-over comes from the conversation that
 ran.
 
+The fresh session's operating model is the file `--operating-model` names,
+else the old Claude's, read from its process before it ends, never the
+caller's (`spec/domains/herdr-transport.spec.html#transport-reload`,
+`#roles-operating-model`), so a reload run from a shell carrying none keeps
+the agent's.
+
 ```
-octo-lite-start --reload-operator [--now] [CHANGE]
+octo-lite-start --reload-operator [--now] [--operating-model FILE] [CHANGE]
 ```
 
 The operator reset (`spec/domains/herdr-transport.spec.html#transport-operator-reset`).
