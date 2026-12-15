@@ -2,6 +2,7 @@
 nothing asked, onboarding.toml published in octo-lite's own state, and the
 start command installed on PATH."""
 
+import json
 import os
 import re
 import shlex
@@ -159,6 +160,99 @@ class OnboardingTest(unittest.TestCase):
         self.env["PATH"] = f"{ROOT / 'tests/offline-bin'}:/usr/bin:/bin"
         self.install()
         self.assertFalse(self.wake.exists())
+        # nor any restart in Herdr (install.spec.html#install-herdr-restore)
+        self.assertFalse((self.prefix / ".config/herdr").exists())
+
+    # --- octo-lite's restart in Herdr (install.spec.html#install-herdr-restore)
+
+    herdr_config = property(lambda self: self.prefix / ".config/herdr/config.toml")
+    # The operator's own settings, with Herdr's resume left to Herdr, or set on.
+    OWN = 'onboarding = false\n[ui]\nagent_panel_sort = "priority"\n\n[theme]\nname = "gruvbox"\n'
+    OWN_ON = 'onboarding = false\n\n[session]\nresume_agents_on_restore = true\n\n[theme]\nname = "gruvbox"\n'
+
+    def herdr(self, *args):
+        """Herdr, tests/floor-bin/herdr, asked about the prefix's config folder."""
+        return subprocess.run([str(FLOORS / "herdr"), *args], capture_output=True, text=True, check=True,
+                              env={**self.env, "XDG_CONFIG_HOME": str(self.prefix / ".config")}).stdout
+
+    def herdr_plugins(self):
+        return json.loads(self.herdr("plugin", "list", "--json"))["result"]["plugins"]
+
+    def herdr_lists(self):
+        """Each plugin Herdr lists: its folder and whether enabled."""
+        return [(p["plugin_root"], p["enabled"]) for p in self.herdr_plugins()]
+
+    def own_config(self, text):
+        self.herdr_config.parent.mkdir(parents=True, exist_ok=True)
+        self.herdr_config.write_text(text)
+
+    def test_install_links_the_plugin_and_turns_herdrs_resume_off_keeping_the_operators_settings(self):
+        # spec/domains/install.spec.html#acceptance-herdr-restore-install; a
+        # second run changes nothing (#acceptance-install-again)
+        for own in (self.OWN, self.OWN_ON):
+            with self.subTest(own=own):
+                self.own_config(own)
+                self.install()
+                written = self.herdr_config.read_text()
+                self.install()
+                self.assertEqual(self.herdr_config.read_text(), written)
+                self.assertEqual(self.herdr_lists(), [(str(ROOT / "herdr-plugin"), True)])
+                config, before = tomllib.loads(written), tomllib.loads(own)
+                self.assertIs(config.pop("session")["resume_agents_on_restore"], False)
+                before.pop("session", None)
+                self.assertEqual(config, before)
+
+    def test_check_names_the_plugin_not_linked_and_resume_on_each_fixed_by_the_installer(self):
+        # spec/domains/install.spec.html#acceptance-herdr-restore-check,
+        # #acceptance-check-lines
+        self.install()
+        for plugin in self.herdr_plugins():
+            self.herdr("plugin", "unlink", plugin["plugin_id"])
+        self.own_config(self.OWN_ON)
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        fix = install_command(INSTALLER, self.prefix)
+        self.assertEqual(problems(r), [
+            f"octo-lite's Herdr plugin not linked and enabled: {ROOT / 'herdr-plugin'}; fix: {fix}",
+            f"Herdr's own resume of agents on restart on: {os.path.realpath(self.herdr_config)}; fix: {fix}"])
+        subprocess.run(shlex.split(fix[1:-1]), capture_output=True, env=self.env)
+        self.assertEqual(problems(self.check()), [])
+
+    def test_undo_unlinks_the_plugin_and_removes_only_the_setting_octo_lite_wrote(self):
+        # spec/domains/install.spec.html#acceptance-herdr-restore-undo
+        self.own_config(self.OWN)
+        self.install()
+        self.run_installer("--undo")
+        self.assertEqual(self.herdr_lists(), [])
+        self.assertEqual({**tomllib.loads(self.herdr_config.read_text()), "session": {}},
+                         {**tomllib.loads(self.OWN), "session": {}})
+        # octo-lite's plugin linked from a clone since removed
+        self.herdr("plugin", "link", str(self.prefix.parent / "gone/herdr-plugin"), "--enabled")
+        self.run_installer("--undo")
+        self.assertEqual(self.herdr_lists(), [])
+        # the operator's own resume off is no setting octo-lite wrote
+        own = self.OWN.replace("[theme]", "[session]\nresume_agents_on_restore = false\n\n[theme]")
+        self.own_config(own)
+        self.install()
+        self.run_installer("--undo")
+        self.assertEqual(self.herdr_config.read_text(), own)
+
+    def test_undo_with_herdr_not_running_names_the_plugin_it_leaves_linked(self):
+        # Herdr 0.9.0 unlinks only through its running server
+        # (spec/domains/install.spec.html#install-check: one problem, its fix)
+        self.install()
+        self.env["HERDR_STUB_NO_SERVER"] = "1"
+        r = subprocess.run([str(INSTALLER), "--prefix", str(self.prefix), "--undo"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.splitlines(), [
+            f"octo-lite's Herdr plugin left linked: {ROOT / 'herdr-plugin'}, Herdr: "
+            + json.dumps({"id": "cli:plugin", "error": {
+                "code": "server_not_running", "message": f"no herdr server is running at"
+                f" {os.path.realpath(self.prefix)}/.config/herdr/herdr.sock; run `herdr` to start or attach it"}})
+            + "; fix: resolve Herdr's error, such as starting Herdr, then run "
+            + install_command(INSTALLER, self.prefix, "--undo")])
+        self.assertEqual(self.herdr_lists(), [(str(ROOT / "herdr-plugin"), True)])
 
     # --- Dangling link safety (F-D2) -----------------------------------------
 
@@ -340,23 +434,26 @@ class OnboardingTest(unittest.TestCase):
         box read, names each on standard output as not answering and none as a
         problem, and leaves none running. A change that makes the check call
         another service adds its hanging stand-in to services; each tool with a
-        version floor hangs as the installer lists it."""
+        version floor hangs as the installer lists it. Herdr is both: its server
+        answers its plugin list."""
         services = {"aside": "Aside sign-in not proved, Aside did not answer",
-                    "curl": f"X token not proved, X did not answer: {self.prefix / '.config/workbench/x.env'}"}
+                    "curl": f"X token not proved, X did not answer: {self.prefix / '.config/workbench/x.env'}",
+                    "herdr": "octo-lite's Herdr plugin not checked, Herdr did not answer"}
         floors = re.findall(r'^  "([^":]+):([0-9.]+):', INSTALLER.read_text(), re.M)
         self.assertIn(("python3", "3.12.0"), floors)
         self.run_installer()
         hang, hung = self.prefix.parent / "hang", self.prefix.parent / "hung"
         hang.mkdir()
         hung.mkdir()
-        for name in [*services, *(tool for tool, _ in floors)]:
+        for name in {*services, *(tool for tool, _ in floors)}:
             # a tool runs as the box's own, or as its floor stub, for all but
-            # its version, since the check runs git and python3 itself
+            # its version, since the check runs git and python3 itself; each
+            # call adds its pid to its stand-in's record
             own = shutil.which(name, path=OFFLINE) if name not in services else None
             (hang / name).write_text(
                 "#!/bin/sh\n"
                 + (f'[ "$*" = --version ] || exec {shlex.quote(own)} "$@"\n' if own else "")
-                + f'echo $$ >{shlex.quote(str(hung / name))}\nexec sleep 60\n')
+                + f'echo $$ >>{shlex.quote(str(hung / name))}\nexec sleep 60\n')
             (hang / name).chmod(0o755)
         self.env["PATH"] = f"{hang}:{OFFLINE}"
         started = time.monotonic()
@@ -372,15 +469,17 @@ class OnboardingTest(unittest.TestCase):
         for tool, floor in floors:
             self.assertIn(f"  {tool}: installed (did not answer, version unknown, need >= {floor})",
                           r.stdout.splitlines())
-        self.assertCountEqual([p.name for p in hung.iterdir()], [*services, *(tool for tool, _ in floors)])
+        self.assertCountEqual([p.name for p in hung.iterdir()], {*services, *(tool for tool, _ in floors)})
 
         def running(record):
-            """Whether the stand-in that wrote RECORD runs still: its process
-            is there and has not ended."""
-            try:
-                return Path(f"/proc/{record.read_text().strip()}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-            except FileNotFoundError:
-                return False
+            """Whether a stand-in call that wrote to RECORD runs still: its
+            process is there and has not ended."""
+            def runs(pid):
+                try:
+                    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+                except FileNotFoundError:
+                    return False
+            return any(runs(pid) for pid in record.read_text().split())
         stopped = time.monotonic() + 5  # a stopped process may take a moment to end on a busy box
         while (left := [record.name for record in hung.iterdir() if running(record)]) and time.monotonic() < stopped:
             time.sleep(0.1)
@@ -418,9 +517,12 @@ class OnboardingTest(unittest.TestCase):
             (clone / "skills/ui-rules").mkdir(parents=True)
             (clone / "skills/ui-rules/SKILL.md").write_text("---\nname: ui-rules\n---\n")
             (clone / "AGENTS.md").write_text("- Repo skills: skills/ui-rules\n")
-        self.with_floors(missing=("herdr",))
+        self.with_floors(missing=("gh",))
         self.run_installer("--project", str(checkout))
         p = self.prefix
+        for plugin in self.herdr_plugins():
+            self.herdr("plugin", "unlink", plugin["plugin_id"])
+        self.own_config(self.OWN_ON)
         (p / ".claude/skills/commit").unlink()
         (p / ".codex/agents/implementer.md").unlink()
         (p / ".codex/agents/implementer.md").write_text("mine\n")
@@ -448,10 +550,11 @@ class OnboardingTest(unittest.TestCase):
                  for line in r.stderr.splitlines()]
         one_command = ["missing link", "bad link", "leftover legacy link", "dangling legacy link",
                        "stale link", "pinned skill linked from two clones", "missing command-time hook",
-                       "prototype-video not installed", "Stageshow not installed"]
+                       "prototype-video not installed", "Stageshow not installed",
+                       "octo-lite's Herdr plugin not linked and enabled", "Herdr's own resume of agents on restart on"]
         self.assertCountEqual([problem for problem, _ in named], [
             *one_command, "missing source", "hook settings not readable as settings, left untouched",
-            "herdr missing", "missing X token", "lanes left to another repository's default operating model"],
+            "gh missing", "missing X token", "lanes left to another repository's default operating model"],
             r.stderr)
         for problem, step in named:
             if problem not in one_command:
@@ -507,7 +610,9 @@ class AfterPullTest(unittest.TestCase):
         skillfile = "#!/bin/sh\nmkdir -p agents/skills/stageshow .skillfile/cache/skills/stageshow\n"
         npm = ('#!/bin/sh\n[ "$1" != ci ] || { mkdir -p node_modules && echo {} >node_modules/.package-lock.json; }\n'
                f"echo '  Install location:    {browser}'\n")
-        for name, body in (("skillfile", skillfile), ("npm", npm), ("herdr", FAKE_HERDR)):
+        # Herdr's plugin commands are its floor stand-in's.
+        herdr = FAKE_HERDR.replace("set -eu\n", f'set -eu\n[[ "$1" != plugin ]] || exec {FLOORS / "herdr"} "$@"\n', 1)
+        for name, body in (("skillfile", skillfile), ("npm", npm), ("herdr", herdr)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         (self.bin / "jq").symlink_to(shutil.which("jq"))
@@ -921,6 +1026,19 @@ class AfterPullTest(unittest.TestCase):
             f"bad link: {self.linked} (occupied by symlink -> {self.prefix / 'elsewhere'}); fix: {fix}"])
         self.run_ok(shlex.split(fix[1:-1]))
         self.assertEqual(self.after_pull().returncode, 0)
+
+    def test_a_box_set_up_before_the_restart_in_herdr_gets_it_at_the_next_spawn(self):
+        # spec/domains/install.spec.html#acceptance-herdr-restore-after-pull,
+        # #acceptance-update-keeps-box: set up before, Herdr held neither
+        shutil.rmtree(self.prefix / ".config/herdr")
+        self.started(self.spawn("w1"))
+        env = {**self.env, "XDG_CONFIG_HOME": str(self.prefix / ".config")}
+        plugins = json.loads(subprocess.run([str(self.bin / "herdr"), "plugin", "list", "--json"], env=env,
+                                            capture_output=True, text=True, check=True).stdout)["result"]["plugins"]
+        self.assertEqual([(p["plugin_root"], p["enabled"]) for p in plugins],
+                         [(os.path.realpath(self.clone / "herdr-plugin"), True)])
+        config = tomllib.loads((self.prefix / ".config/herdr/config.toml").read_text())
+        self.assertIs(config["session"]["resume_agents_on_restore"], False)
 
     def test_spawn_runs_the_after_pull_step_and_starts(self):
         # spec/domains/install.spec.html#acceptance-after-pull-spawn
