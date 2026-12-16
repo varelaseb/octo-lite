@@ -7,6 +7,9 @@
 // key, not a part (mockups #step-action-key).
 // An action the recorder does not know, or a key Spec Chat's key action does not list, fails here, naming its step and
 // the action or key, before any recording starts (octo-lite #delivery-round-video), so no video skips one.
+// A screen with one state holds no walkthrough (mockups #walkthrough), so a file with no step reads as one step the
+// route reaches as it loads, named and captioned by the screen's name, its <title> before Spec Chat's " - mockup"
+// (octo-lite #delivery-round-video): the recorder holds it as a last step's result, one still screen.
 
 // The keys Spec Chat's key action lists (mockups #step-action-key), each with the cap Stageshow's act.key shows for it.
 export const KEYS = { Escape: 'esc' }
@@ -19,9 +22,9 @@ export async function walkthrough(browser, html) {
   } finally {
     await page.close()
   }
-  const { route, steps } = read
+  const { route, name } = read
   if (!route) throw new Error('the mockup file names no route in <meta name="mockup-prototype">')
-  if (!steps.length) throw new Error('the mockup file holds no walkthrough steps in [data-mockup-steps]')
+  const steps = read.steps.length ? read.steps : [{ name, caption: name, actions: [] }]
   for (const step of steps) {
     const unknown = step.actions.find(action => action.unknown)
     if (unknown) throw new Error(`step "${step.name}" is reached by the action "${unknown.unknown}", which the recorder does not know`)
@@ -56,6 +59,7 @@ function readSteps(html) {
   const list = doc.querySelector('[data-mockup-steps]')
   return {
     route: doc.querySelector('meta[name="mockup-prototype"]')?.content.trim(),
+    name: doc.title.replace(/ - mockup$/, ''),
     steps: list ? [...list.querySelectorAll('[data-step]')].map(item => ({
       name: item.getAttribute('data-step').trim(),
       caption: text(item, 'script,style,ul,ol'),
