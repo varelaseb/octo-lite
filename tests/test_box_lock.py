@@ -522,6 +522,24 @@ class LimitTest(BoxLockCase):
         self.reached(out, self.grown("mine"))
         self.assertIsNone(self.jobs["first"].poll(), "the first agent's job runs on")
 
+    def test_a_short_job_naming_its_cpus_is_held_to_their_parts_of_memory(self):
+        # #acceptance-lock-short-limit: a box of 8 CPUs and 0.8 GB; a short
+        # job of 2's share two parts, 0.2 GB, never one CPU's 0.1 GB
+        self.set_free(0.7, total=0.8)
+        self.start("mine", "--short", "--cores", "2", cpus=8, job=f'{GROW}; echo "grew $?"; {RECORD}')
+        out = self.held("mine")
+        self.assertEqual(self.jobs["mine"].returncode, 0, out)  # as its command ended
+        self.reached(out, self.grown("mine"))
+
+    def test_a_short_job_naming_no_cpus_is_held_to_one_cpus_part_of_memory(self):
+        # #acceptance-lock-short-limit-one: a box of 4 CPUs and 0.8 GB; a
+        # short job naming no number runs on 4, its share one part, 0.2 GB
+        self.set_free(0.7, total=0.8)
+        self.start("mine", "--short", cpus=4, job=f'{GROW}; echo "grew $?"; {RECORD}')
+        out = self.held("mine")
+        self.assertEqual(self.jobs["mine"].returncode, 0, out)  # as its command ended
+        self.reached(out, self.grown("mine"))
+
     def test_a_job_alone_grows_past_the_memory_free_as_it_started_within_its_share(self):
         # #acceptance-lock-limit-free: 16 CPUs and 64 GB, 0.2 GB free, no
         # other job; a job of 4's share 16 GB, the job itself growing to 0.3 GB
