@@ -95,15 +95,16 @@ Do not create extra workflow labels unless the operator explicitly asks.
   one chain with the receipt (spec `#gates-merge-check`): the lane owner's on
   an Accept and merge hand-off, the fleet operator's on a go in chat or by a
   standing acceptance; every other merge on a go is the lane owner's. No agent
-  decides acceptance, and no agent merges unaccepted work. Which PRs wait on
-  the human is octo-lite spec `#gates-list` alone: a fix PR, or one whose QA
-  the target's QA rules skip, merges once its review is clear and its required
-  checks pass on its head, with no receipt, by a merge its code reviewer or the
-  lane owner starts (below), and the owner reports the merge after (spec
-  `#gates-fix`); every other PR merges only on its delivered-work receipt on
-  the PR, never on a message's words (spec `#acceptance-receipt`). Required
-  failed checks remain blockers until fixed or durably waived through a
-  repository-approved path.
+  decides acceptance of delivered work, of a spec only the fleet operator where
+  spec `#gates-judgement` lets it, and no agent merges unaccepted work. Which
+  PRs wait on the human is octo-lite spec `#gates-list` alone: a fix PR, or one
+  whose QA the target's QA rules skip, merges once its review is clear and its
+  required checks pass on its head, with no receipt, by a merge its code
+  reviewer or the lane owner starts (below), and the owner reports the merge
+  after (spec `#gates-fix`); every other PR merges only on its delivered-work
+  receipt on the PR, never on a message's words (spec `#acceptance-receipt`).
+  Required failed checks remain blockers until fixed or durably waived through
+  a repository-approved path.
 - The receipt: for an Accept and merge hand-off on its QA evidence the lane
   owner records it; a go given the fleet operator in chat or by a standing
   acceptance the fleet operator records, then merges on in the same chain, its

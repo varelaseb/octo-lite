@@ -337,8 +337,9 @@ class SlowLoopTests(HookCase):
         line = self.told(self.claude(f"  {self.SUITE}\n", 75000))
         self.assertEqual(
             "octo-lite: this command took 1m 15s. Slow iteration loop: you have run this command"
-            " 2 times this session, 2m 25s in all. Run only the tests for what you touched,"
-            " and the full suite once, on the final head.", line)
+            " 2 times this session, 2m 25s in all. Run only the tests your change affects, those of"
+            " the code you touched and of its direct callers, and the full suite once, on the final"
+            " head.", line)
         self.edit("new_test.py")
         self.assertIn("3 times this session, 3m 35s in all", self.told(self.claude(self.SUITE, 70000)))
 

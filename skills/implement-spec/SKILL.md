@@ -215,17 +215,17 @@ captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
 Where the target `AGENTS.md` names, beside the job's command, a resource, its
 number, and the CPUs the job asks for, run
 `octo-lite-lock --cores C --cap RESOURCE=N CMD`.
-A head before the lane's candidate ([Review and finish](#review-and-finish))
-gets only the tests for what it touched; those are no heavy job and never take
-the lock. Its implementer, a ticket's or a fix batch's, reports its commit only
-once those tests pass on it, run on the remote test runner the target
-`AGENTS.md` names, off the box and under no box lock, else on the box outside
-the lock, and its report names the run, where it ran, and its result (spec
-`#roles-affected-run`, `#delivery-path`). The lane runs the full suite only on
-a candidate head, beside its review, and the PR body's validation names the run
-on the merge ask's head.
-That run is the target's CI on the PR wherever it runs, so the box runs no
-copy. Only where it does not run (none, or every job refused before it
+A ticket's head, and a fix batch's, gets only the tests its change affects
+(spec `#roles-load`); those are no heavy job and never take the lock. Its
+implementer, a ticket's or a fix batch's, reports its commit only once those
+tests pass on it, run on the remote test runner the target `AGENTS.md` names,
+off the box and under no box lock, else on the box outside the lock, and its
+report names the run, where it ran, and its result (spec `#roles-affected-run`,
+`#delivery-path`). The lane runs the full suite once, on its final candidate
+([Review and finish](#review-and-finish) step 3), and the PR body's validation
+names the run on the merge ask's head.
+That run is what the target's CI runs on the PR wherever it runs, so the box
+runs no copy. Only where it does not run (none, or every job refused before it
 starts), the full-suite command the target `AGENTS.md` names runs on the box
 as a heavy job (spec `#roles-load`), its output to a file in your scratch
 folder.
@@ -237,7 +237,8 @@ lined up: run it in the lane's worktree as `octo-lite-lock --merge SUITE`, and
 the lock names the head it starts on. A fix batch that moves the head while it
 waits leaves it in line, to run on the new head, so never stop it to line up
 again; a fix batch landing after it started on the head before, as the lock
-named, stops it, and it lines up again, since that head will not merge.
+named, stops it, since that head will not merge, and the new head runs what
+[Review and finish](#review-and-finish) says (spec `#roles-load-merge`).
 Every test, server, and watcher, yours or a worker's, runs as the every-role
 part (`agents/parts/every-role.md`, spec `#roles-test-run`) runs one, which
 says too what a box with no `octo-lite-lock` does.
@@ -245,11 +246,12 @@ A server or watcher (prototype server, review service, dev server) runs outside
 the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
 Every worker brief carries that recipe line, naming the jobs that take the lock,
-that the ticket's own tests run outside it, and that the full suite is CI's on
-the PR, never the worker's (spec `#roles-load`), links the every-role part
-for how each run goes (spec `#roles-test-run`), and names the remote test
-runner the target `AGENTS.md` names, or that it names none, for the tests the
-change affects (spec `#roles-affected-run`).
+that the ticket's own tests, the tests its change affects, run outside it, and
+that the full suite runs once, on the final candidate, never the worker's
+(spec `#roles-load`), links the every-role part for how each run goes (spec
+`#roles-test-run`), and names the remote test runner the target `AGENTS.md`
+names, or that it names none, for the tests the change affects (spec
+`#roles-affected-run`).
 On topology failures, stop the owned invalid run and diagnose before retrying.
 Reuse passing evidence only for unchanged code and compatible environment
 when target rules permit; final-head required checks and integration-sensitive
@@ -272,13 +274,12 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    ([Human acceptance callback](#human-acceptance-callback)). As the first
    candidate starts, mark the PR ready, `gh pr ready <pr>`, so the target's CI
    runs on each candidate what it runs on a PR about to merge (spec
-   `#delivery-path`). On the candidate start at once: the full suite, CI's on
-   the PR or, where CI does not run, the box's, and the target's other required
-   validation ([Validation](#validation)), any capture the target requires
-   before a merge ask, and a fresh reviewer through `herdr-comms` with
-   `--role code-reviewer`, the lane's one full review, briefed with the PR, or
-   where CI does not run the box suite run's output file, so it reads the
-   head's checks, the integration branch, its base, the spec and scope, and
+   `#delivery-path`). On the candidate start at once: the target's CI on the
+   PR, the target's other required validation ([Validation](#validation)),
+   any capture the target requires before a merge ask, and a fresh reviewer
+   through `herdr-comms` with `--role code-reviewer`, the lane's one full
+   review, briefed with the PR, so it reads the head's checks where CI runs,
+   the integration branch, its base, the spec and scope, and
    each changed screen's accepted mockup and prototype components as the
    implementer briefs name them, to send its verdict to the owner pane as a
    [report](../herdr-comms/SKILL.md#send-a-report). The brief names no review
@@ -291,9 +292,10 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    As each candidate head is pushed, start one wait on its checks as a
    background task of your own, `gh pr checks <pr> --watch --fail-fast`, once
    the head's checks are listed; where CI does not run, the box's full suite
-   run is that wait (spec `#delivery-green`).
+   run on the final candidate (step 3) is that wait (spec `#delivery-green`).
    A one-shot run (the box's full suite, QA capture, recording,
-   production-size proof) never runs on a head before a candidate.
+   production-size proof) never runs on a head before a candidate (spec
+   `#delivery-path`).
 2. Every finding on one head, the verdict's blockers and its notes marked
    `Fix in this PR`, the suite's failures, the capture's code faults, and your
    own, goes into one fix batch: one fix branch and worktree, one implementer
@@ -316,7 +318,7 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    resolution (base = the last reviewed head) plus the surface it touches,
    starting as the batch's implementer sends it the pushed commit, with no
    owner between them (spec `#delivery-review`), or as you send it a main
-   merge's head, while the full suite runs again and the capture as the
+   merge's head, while the target's CI runs on it and the capture as the
    target's QA rules decide; never re-review
    unchanged code. A verdict that sends the PR back is no last result: keep
    your wait on that reviewer, `herdr-await --since <seq> <name>` ([wait
@@ -335,7 +337,15 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    check. If the same attempt makes no progress, diagnose or route the
    concrete unresolved blocker through the repo-approved path while
    independent tasks continue.
-3. Act on a head's checks the moment they end, and only on that head (spec
+3. The full suite checks the head the lane would merge: the box runs it once,
+   on the final candidate, the candidate whose review leaves nothing to fix,
+   starting as that verdict arrives, never once per fix round (spec
+   `#delivery-path`). Where CI runs, that run is CI's on the PR, running
+   since the push (step 1); where it does not, start
+   `octo-lite-lock --merge SUITE` in the lane worktree ([Validation](#validation))
+   as a background task of your own, its output to a file in your scratch
+   folder, the head's wait (spec `#delivery-green`).
+   Act on a head's checks the moment they end, and only on that head (spec
    `#delivery-green`). A fix PR, or one whose QA the target's QA rules skip:
    as soon as its review is clear and every other step is done, start its
    [merge set to run once checks pass](../octo-lite-github/SKILL.md#merge-and-linear-sync),
