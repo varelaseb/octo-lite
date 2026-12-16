@@ -67,27 +67,16 @@ UNNAMED = re.compile(r"its largest process, unnamed as this user cannot read the
 # first records its command and pid, as the kernel names them, in "$0.grown".
 GROW = ("python3 -c 'import os, sys; open(sys.argv[1] + \".grown\", \"w\").write("
         "open(\"/proc/self/comm\").read().strip() + \" \" + str(os.getpid())); b\"x\" * 3 * 10**8' \"$0\"")
-# The queue read run argv[2] seconds later than now, as its clock reads it.
-LATER = """
-import sys, time
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
-spec = spec_from_loader("lock", SourceFileLoader("lock", sys.argv[1]))
-lock = module_from_spec(spec)
-spec.loader.exec_module(lock)
-now = time.time
-time.time = lambda: now() + float(sys.argv[2])
-sys.exit(lock.main(sys.argv[3:]))
-"""
 BEFORE = "93d480f"  # the lock as octo-lite ran it before merge-path jobs lined up first
 MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside the rest
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
 REAL = os.cpu_count()
 # The lock run on a box of argv[2] CPUs with the free memory in meminfo file
 # argv[3], each fake CPU pinned as a real one, CPU i as i modulo the machine's,
-# and its kernel's log at TEST_KMSG where that is set.
+# its kernel's log at TEST_KMSG where that is set, and its clock read ahead by
+# the seconds the file TEST_CLOCK holds where that is.
 BOX = """
-import os, sys
+import os, sys, time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -98,6 +87,9 @@ lock.cpus = lambda: int(sys.argv[2])
 lock.MEMINFO = Path(sys.argv[3])
 if "TEST_KMSG" in os.environ:
     lock.KMSG = Path(os.environ["TEST_KMSG"])
+if "TEST_CLOCK" in os.environ:
+    now, ahead = time.time, Path(os.environ["TEST_CLOCK"])
+    time.time = lambda: now() + float(ahead.read_text())
 real, pin = os.cpu_count(), os.sched_setaffinity
 os.sched_setaffinity = lambda pid, ids: pin(pid, {i % real for i in ids})
 sys.exit(lock.main(sys.argv[4:]))
@@ -153,6 +145,12 @@ def alive(pid: int) -> bool:
         return False
 
 
+def seconds(ago: str) -> int:
+    """How long the lock says a job held or waited, "3m 07s" or "7s", in seconds (AGO)."""
+    minutes, _, rest = ago.rpartition(" ")
+    return int(minutes[:-1] or 0) * 60 + int(rest[:-1])
+
+
 class BoxLockCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -176,16 +174,27 @@ class BoxLockCase(unittest.TestCase):
                        f"MemAvailable: {int(gb * 10**9) // 1024} kB\n")
         new.replace(self.meminfo)
 
+    def clock(self, ahead: float) -> None:
+        """The clock each job started from now on reads runs ahead of the
+        box's by ahead seconds, from now on (BOX's TEST_CLOCK)."""
+        self.env["TEST_CLOCK"] = str(self.tmp / "clock")
+        new = self.tmp / "clock.new"
+        new.write_text(str(ahead))
+        new.replace(self.tmp / "clock")
+
     def spawn(self, name: str, argv: list[str], **popen) -> subprocess.Popen:
         """Start argv, its stdout and stderr both to name's .out."""
         with open(self.tmp / f"{name}.out", "w") as out:
             self.jobs[name] = subprocess.Popen(argv, stdout=out, stderr=out, env=self.env, **popen)
         return self.jobs[name]
 
+    def lock(self, *argv: str, cpus=16, command=LOCK) -> list[str]:
+        """The command line running the lock with argv on a box of cpus CPUs (BOX)."""
+        return [sys.executable, "-B", "-c", BOX, str(command), str(cpus), str(self.meminfo), *argv]
+
     def boxed(self, name: str, *ask: str, cpus=16, job=JOB, command=LOCK) -> list[str]:
         """The command line running heavy job name under the box lock of a box of cpus CPUs."""
-        return [sys.executable, "-B", "-c", BOX, str(command), str(cpus), str(self.meminfo),
-                *ask, "sh", "-c", job, str(self.tmp / name)]
+        return self.lock(*ask, "sh", "-c", job, str(self.tmp / name), cpus=cpus, command=command)
 
     def start(self, name: str, *ask: str, cwd: Path | None = None, **box) -> subprocess.Popen:
         """Start heavy job name, in cwd, else in no Git repository."""
@@ -495,6 +504,11 @@ class LimitTest(BoxLockCase):
         self.assertEqual(limit, "0.2 GB")
         self.assertRegex(it_ended, rf"\A{ended}\Z")
 
+    def limited(self) -> None:
+        """The faked box holds 0.8 GB, 0.7 GB free: a job of 4 on its 16 CPUs
+        has a 0.2 GB share, the limit it is held to (#lock-limit)."""
+        self.set_free(0.7, total=0.8)
+
     def test_a_process_past_the_jobs_share_is_ended_the_job_told_and_others_run_on(self):
         # #acceptance-lock-limit: a box of 64 CPUs and 3.2 GB, a job of 4
         # running; the agent's job of 4's share 0.2 GB, 3 GB free
@@ -508,31 +522,31 @@ class LimitTest(BoxLockCase):
         self.reached(out, self.grown("mine"))
         self.assertIsNone(self.jobs["first"].poll(), "the first agent's job runs on")
 
-    def test_a_job_alone_is_held_to_the_memory_free_as_it_starts(self):
+    def test_a_job_alone_grows_past_the_memory_free_as_it_started_within_its_share(self):
         # #acceptance-lock-limit-free: 16 CPUs and 64 GB, 0.2 GB free, no
-        # other job; a job of 4's share 16 GB, the job itself growing
+        # other job; a job of 4's share 16 GB, the job itself growing to 0.3 GB
         self.set_free(0.2)
-        self.start("mine", job=f"exec {GROW}")
+        self.start("mine", job=f'{GROW}; echo "grew $?"; {RECORD}')
         out = self.held("mine")
-        self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
-        self.reached(out, self.grown("mine"))
+        self.assertEqual(self.jobs["mine"].returncode, 0, out)  # as its command ended
+        self.assertRegex(out, rf"\A{WAIT.pattern}grew 0\nran\n\Z")  # no process ended, no limit reached
 
     def test_a_box_keeping_the_kernels_log_from_its_user_names_no_process_and_says_why(self):
         # #acceptance-lock-limit-unnamed: the lock's kernel's log a path no
-        # user reads; 0.2 GB free, the job itself growing past it
+        # user reads; the job itself growing past its 0.2 GB share
         self.env["TEST_KMSG"] = str(self.tmp / "kmsg")
-        self.set_free(0.2)
+        self.limited()
         self.start("mine", job=f"exec {GROW}")
         out = self.held("mine")
         self.assertEqual(self.jobs["mine"].returncode, -signal.SIGKILL, out)  # killed, as its command
         self.reached(out, UNNAMED.pattern)
 
     def test_a_job_ending_every_child_it_holds_still_ends_as_its_command_did(self):
-        # #lock-limit, #lock-recipe: 0.2 GB free, the job growing past it,
+        # #lock-limit, #lock-recipe: the job growing past its 0.2 GB share,
         # then ending as a test runner does; its lock, slower than the
         # service manager, reads the job's end only once that manager had
         # time to remove a scope left empty
-        self.set_free(0.2)
+        self.limited()
         lock = self.start("mine", job=f'{GROW}; echo "grew $?"; exec python3 -c {shlex.quote(ENDS_ITS_OWN)} "$0"')
         self.addCleanup(lock.send_signal, signal.SIGCONT)
         self.wait_ran("mine")
@@ -557,12 +571,12 @@ class LimitTest(BoxLockCase):
 
     def test_a_job_root_runs_is_held_by_the_system_service_manager(self):
         # #acceptance-lock-limit-root: the lock run as root with no user
-        # service manager to reach, as #acceptance-lock-limit-none; 0.2 GB
-        # free, the job growing past it; root reads the kernel's log
+        # service manager to reach, as #acceptance-lock-limit-none; the job
+        # growing past its 0.2 GB share; root reads the kernel's log
         if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode:
             self.skipTest("sudo -n fails: the lock cannot run as root")
         self.box.mkdir(parents=True)  # the test's own, so it removes the files root leaves there
-        self.set_free(0.2)
+        self.limited()
         run = subprocess.run(["sudo", "-n", "env", "-i", "PATH=/usr/bin:/bin", f"XDG_STATE_HOME={self.tmp / 'state'}",
                               *self.boxed("mine", job=f'{GROW}; echo "grew $?"; {RECORD}')],
                              cwd=self.tmp, capture_output=True, text=True, timeout=FAULT)
@@ -766,6 +780,22 @@ class HolderTest(BoxLockCase):
         self.end("first")
         self.wait_ran("third")
         self.assertEqual(self.told("mine", 2)[1][0], f"{self.named('third')} in {third}")
+        self.assertEqual(self.ran("mine"), [])
+
+    def test_a_waiting_job_is_told_again_every_5_minutes_while_nothing_changes(self):
+        # #acceptance-lock-holder-again: a box of 4 CPUs, all held by a job in
+        # another folder; the agent's job of 4 waits while 5 minutes pass on
+        # its clock, run ahead, so nothing else changes
+        folder = self.lane("lane-a")
+        self.clock(0)
+        self.start("other", "--cores", "4", cpus=4, cwd=folder)
+        self.wait_ran("other")
+        self.start("mine", "--cores", "4", cpus=4)
+        [(named, held)] = self.told("mine")
+        self.clock(300)
+        [_, (again, held_again)] = self.told("mine", 2)
+        self.assertEqual((named, again), (f"{self.named('other')} in {folder}",) * 2)
+        self.assertGreaterEqual(seconds(held_again) - seconds(held), 300)
         self.assertEqual(self.ran("mine"), [])
 
 
@@ -1103,12 +1133,11 @@ class QueueTest(BoxLockCase):
 
     NONE = "ok box lock queue: no job in line (budget 10 min)"
 
-    def queue(self, later: float = 0) -> list[str]:
-        """The lines the queue read writes, each a doctor line, read later
-        seconds from now; it exits 0 saying nothing else."""
+    def queue(self) -> list[str]:
+        """The lines the queue read writes, each a doctor line, read as the
+        clock stands (clock); it exits 0 saying nothing else."""
         env = {k: v for k, v in self.env.items() if k != "XDG_STATE_HOME"}
-        lock = [sys.executable, "-B", "-c", LATER, str(LOCK), str(later)] if later else [str(LOCK)]
-        done = subprocess.run([*lock, "--queue", str(self.tmp / "state")], env=env,
+        done = subprocess.run(self.lock("--queue", str(self.tmp / "state")), env=env,
                               capture_output=True, text=True, timeout=30)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         lines = done.stdout.splitlines()
@@ -1168,7 +1197,8 @@ class QueueTest(BoxLockCase):
         self.wait_ran("full")
         self.start("next", "--cores", "4", cpus=4)
         self.wait_on("next", "heavy-line.lock")
-        self.assert_lines(self.queue(later=660), [
+        self.clock(660)
+        self.assert_lines(self.queue(), [
             r"slow box lock queue: 1 job in line, 0 merge-path, the longest waiting 11m \d\ds \(budget 10 min\); "
             r"fix: stop a job no lane still needs: kill the process its line names, the lock command running it",
             rf"ok box lock job running: {self.job('full')}, on 4 CPUs for 11m \d\ds, process {self.jobs['full'].pid}",

@@ -23,31 +23,30 @@ CPUs are of the box's, a short job's one CPU's part, unless no other job holds
 a CPU, short jobs aside, for the first in line, or no other heavy job runs, for
 a short job; the box's load is never read (#lock-memory). CMD runs in a scope
 of the service manager this user reaches, root the system's, any other user its
-own, held to that share, or to the memory free as it starts when less: past it
-the scope's largest process is ended and its others run on, and this command
-says so as CMD ends, read from the scope's memory events, naming the limit and
-each process it ended, by command and pid as the kernel's log names them, or
-why it names none where this user cannot read that log; where no such scope
-starts, CMD runs with no limit, this command saying why as it starts
-(#lock-limit). A job run under the lock by a
-job already under it, told by BOX_HEAVY_CORES, runs at once on the outer job's
-CPUs, in its scope (#lock-nested), as does one run by a job of the old way,
-holding heavy.lock whole (#lock-old).
+own, held to that share, whatever the box has free as it starts: past it the
+scope's largest process is ended and its others run on, and this command says
+so as CMD ends, read from the scope's memory events, naming the limit and each
+process it ended, by command and pid as the kernel's log names them, or why it
+names none where this user cannot read that log; where no such scope starts,
+CMD runs with no limit, this command saying why as it starts (#lock-limit). A
+job run under the lock by a job already under it, told by BOX_HEAVY_CORES, runs
+at once on the outer job's CPUs, in its scope (#lock-nested), as does one run
+by a job of the old way, holding heavy.lock whole (#lock-old).
 
-While it waits it names, each time they change, on a line of its own, its place
-in line and each job ahead of it, by command and folder, merge-path ones
-marked, and what it waits on: the other jobs holding CPUs, by command, folder,
-and how long they have held them, the memory it needs and the box has free, or
-its named resource (#lock-holder). It prints its wait as flock --verbose does,
-on stderr so CMD's output stays its own, then the commit its folder is at, and
-the one it was at as the job lined up when they differ, read by git alone
-(#lock-head), then ends as CMD ended, with its exit code or killed by its signal
-(#lock-recipe). CMD starts with the signal dispositions this command was given,
-save SIGPIPE and SIGXFSZ, which Python's subprocess resets to their defaults;
-only once it runs does this command ignore SIGINT, so a Ctrl-C is CMD's to end
-on and this command still holds its CPUs until CMD ends, and pass a stop,
-SIGTERM, on to CMD, ending as CMD then ends (#lock-stop); stopped before, it
-ends at once, CMD never started.
+While it waits it names, each time they change, and again every 5 minutes
+while they do not, on a line of its own, its place in line and each job ahead
+of it, by command and folder, merge-path ones marked, and what it waits on: the
+other jobs holding CPUs, by command, folder, and how long they have held them,
+the memory it needs and the box has free, or its named resource (#lock-holder).
+It prints its wait as flock --verbose does, on stderr so CMD's output stays its
+own, then the commit its folder is at, and the one it was at as the job lined
+up when they differ, read by git alone (#lock-head), then ends as CMD ended,
+with its exit code or killed by its signal (#lock-recipe). CMD starts with the
+signal dispositions this command was given, save SIGPIPE and SIGXFSZ, which
+Python's subprocess resets to their defaults; only once it runs does this
+command ignore SIGINT, so a Ctrl-C is CMD's to end on and this command still
+holds its CPUs until CMD ends, and pass a stop, SIGTERM, on to CMD, ending as
+CMD then ends (#lock-stop); stopped before, it ends at once, CMD never started.
 
 Each CPU, each place for short jobs, each job in line, the line, and each of a
 named resource's N jobs (#lock-cap) is a lock file beside heavy.lock in
@@ -90,6 +89,7 @@ CORES = 4  # CPUs a job naming no number gets, what a full suite needs (#lock-co
 MEMINFO = Path("/proc/meminfo")
 KMSG = Path("/dev/kmsg")  # the kernel's log, a record each read
 POLL = 1  # seconds between tries while what a job waits for is held
+AGAIN = 300  # seconds between a waiting job's lines while nothing changes (#lock-holder)
 TOLD = "BOX_HEAVY_CORES"
 USAGE = ("usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
          "       octo-lite-lock --queue [STATE_HOME]")
@@ -231,9 +231,10 @@ def hold(box: Path, want: int, merge: bool, job: dict, state: dict) -> tuple[lis
     into each one's file, until want of them, at most every one, are held and
     the box has the job's share of memory free or no other job holds a CPU;
     then hold heavy.lock shared, leave the line, and return the CPUs held and
-    that share. Not merge, while a merge-path job waits it gives back the line
-    and its CPUs, keeping its place on heavy-wait.lock. While in line its
-    record is in a file of IN_LINE, which state names."""
+    that share, the job's memory limit (#lock-limit). Not merge, while a
+    merge-path job waits it gives back the line and its CPUs, keeping its
+    place on heavy-wait.lock. While in line its record is in a file of
+    IN_LINE, which state names."""
     count = cpus()
     want = min(want, count)
     share = memory()[0] * want // count
@@ -284,8 +285,8 @@ def beside(box: Path, want: int, job: dict, state: dict) -> tuple[list[int], int
     CPUs, at most every one, the fewest other jobs run on, and write them with
     job into the place; then wait until the box has the job's share of memory
     free or runs no other heavy job, and hold heavy.lock shared; return the CPUs
-    and that share. It takes no file of the line nor any CPU's, so it holds no
-    job in line from its turn."""
+    and that share, the job's memory limit (#lock-limit). It takes no file of
+    the line nor any CPU's, so it holds no job in line from its turn."""
     count = cpus()
     share = memory()[0] // count
     heavy = os.open(box / "heavy.lock", os.O_RDONLY | os.O_CREAT, 0o666)
@@ -339,13 +340,14 @@ def standing(box: Path, state: dict) -> tuple[tuple, list[str]]:
 
 def tell(box: Path, state: dict, done: threading.Event) -> None:
     """Until done, each second, say where the job stands, on a line of its own,
-    when that changed (#lock-holder); never the wait line, so its whitespace, a
-    command's newlines too, is folded to single spaces."""
-    told = None
+    when that changed, and again every AGAIN seconds while it has not, with the
+    hold times as they are then (#lock-holder); never the wait line, so its
+    whitespace, a command's newlines too, is folded to single spaces."""
+    told, at = None, 0
     while not done.wait(POLL):
         key, said = standing(box, state)
-        if key != told:
-            told = key
+        if key != told or time.time() - at >= AGAIN:
+            told, at = key, time.time()
             if said:
                 print(" ".join(f"octo-lite-lock: {'; '.join(said)}".split()), file=sys.stderr, flush=True)
 
@@ -483,7 +485,7 @@ def main(argv: list[str]) -> int:
     lined = head()
     box = box_of()
     if TOLD in os.environ or old(box):  # under a heavy job already: on its CPUs, at once, under its limit
-        held, share = sorted(os.sched_getaffinity(0))[:int(want[0])], None
+        held, limit = sorted(os.sched_getaffinity(0))[:int(want[0])], None
     else:
         box.mkdir(parents=True, exist_ok=True)
         state: dict = {"line": None, "wait": None}
@@ -498,9 +500,9 @@ def main(argv: list[str]) -> int:
         # the folder as /proc names it, "<path> (deleted)" once it is gone
         job = {"pid": os.getpid(), "command": argv, "folder": os.readlink("/proc/self/cwd")}
         if "--short" in asks or want[0] == "1":
-            held, share = beside(box, int(want[0]), job, state)
+            held, limit = beside(box, int(want[0]), job, state)
         else:
-            held, share = hold(box, int(want[0]), "--merge" in asks, job, state)
+            held, limit = hold(box, int(want[0]), "--merge" in asks, job, state)
         done.set()
         teller.join()
     os.sched_setaffinity(0, held)
@@ -511,7 +513,6 @@ def main(argv: list[str]) -> int:
         print(f"octo-lite-lock: runs on commit {started}"
               + (f", lined up on commit {lined}" if lined not in (None, started) else ""),
               file=sys.stderr, flush=True)
-    limit = None if share is None else min(share, memory()[1])  # or the memory free as it starts
     if limit is not None and (why := unheld(limit)) is not None:
         print(f"octo-lite-lock: the job runs with no memory limit, as the box cannot hold it to one: {why}",
               file=sys.stderr, flush=True)
