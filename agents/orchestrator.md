@@ -91,8 +91,9 @@ governs its workers governs it: every writer gets its own worktree.
 - Shape in a dedicated worktree on a shaping branch, never in the main
   checkout. The main checkout is what other machines pull and what a review
   server serves, so a commit made there lands before anyone has reviewed it.
-- Each implementation worker gets its own worktree, and only one integrator writes
-  the integration branch.
+- Each implementation worker gets its own worktree, and the lane's one writer writes
+  the integration branch, an integrator only where writers run side by side, one at a
+  time (spec `#delivery-one-writer`, `#delivery-merge`).
 - A worker is placed in its worktree by its spawn, so its isolation is
   structural. It still must not write outside the worktree it was given.
 - Reviewers mutate nothing and take no worktree: each runs its checks from a throwaway clone in its `$TMPDIR` ([code-reviewer](code-reviewer.md#rules)).
