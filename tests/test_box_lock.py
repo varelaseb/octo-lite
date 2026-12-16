@@ -822,7 +822,7 @@ class LimitTest(BoxLockCase):
         self.spawn("mine", [*scope, *self.boxed("mine", "--cores", "4", cpus=4)], cwd=self.tmp)
         self.wait_on("mine", "heavy-line.lock")
         self.end("other")  # the CPUs come free
-        self.jobs["mine"].wait(FAULT)
+        self.assertEqual(self.jobs["mine"].wait(FAULT), -signal.SIGTERM, "as its job, ended by the stop")
         self.assertFalse(alive(int(self.read("mine", "job"))), "no process of the job runs")
 
     def test_a_stop_as_the_job_starts_leaves_no_process_of_it_held_to_a_limit(self):
