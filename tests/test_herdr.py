@@ -1489,15 +1489,15 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def progressing(self, of, check, state, stall=20.0, ceiling=600.0):
         # check's first true value while a process of `of`, a tab's tagged
-        # ones or one Popen, makes progress, in processor time, however loaded
-        # the box; fails naming state, the one not reached, once none has for
-        # `stall` seconds, none left included, or at `ceiling`
-        # (spec/domains/octo-lite.spec.html#acceptance-test-wait-rule).
+        # ones, one Popen, or a list of pids, makes progress, in processor
+        # time, however loaded the box; fails naming state, the one not
+        # reached, once none has for `stall` seconds, none left included, or
+        # at `ceiling` (spec/domains/octo-lite.spec.html#acceptance-test-wait-rule).
         start = moved = time.monotonic()
         ran = {}
         while not (v := check()):
             now = time.monotonic()
-            pids = self.tagged_pids(of) if isinstance(of, str) else [of.pid]
+            pids = self.tagged_pids(of) if isinstance(of, str) else of if isinstance(of, list) else [of.pid]
             cpu = {pid: ns for pid in pids if (ns := self.ran(pid)) is not None}
             if any(ns > ran.get(pid, -1) for pid, ns in cpu.items()):
                 moved = now
@@ -3413,11 +3413,7 @@ class HerdrWrapperTest(unittest.TestCase):
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
         gate.touch()
-        for _ in range(300):
-            if not any(Path(f"/proc/{pid}/stat").exists() and Path(f"/proc/{pid}/stat").read_text()
-                       .split(")")[-1].split()[0] != "Z" for pid in send):
-                break
-            time.sleep(0.1)
+        self.progressing(send, lambda: not any(self.running(pid) for pid in send), "the killed send's resume never ended")
         self.assertEqual(list(tmpdir.iterdir()), [], "a file left by the killed send or its resume")
         self.assertIn("agent prompt w1:p1 hand-off ready", self.calls())
         self.assertEqual(self.sends_to("w1:p1"), 9)
