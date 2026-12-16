@@ -205,7 +205,7 @@ It removes with Git's worktree remove, never forced, which keeps a worktree hold
 It keeps a worktree on no branch, as one with a detached head, since the commits made there are held by that worktree alone.
 The worktree's branch stays, so a commit not yet integrated is still there for its integrator, and a repair pass adds a worktree on that branch again.</p>
 <p data-anchor="close-worktree-line" id="close-worktree-line">The close's <a href="./octo-lite.spec.html#handoff-kind-closed">closed line</a> names each worktree it removed and each it kept, so the owner reads a kept one from its hand-off log, and the operator names one in its report of the lane's close.</p>
-<p data-anchor="close-worktree-consume" id="close-worktree-consume">An owner closes each worker in the turn it takes in the worker's result (<a href="./herdr-transport.spec.html#roles-park">park</a>), so a worker's worktree leaves the disk then, not at lane close: an implementer's once the integrator reports its commit integrated, and a prototype worker's once its last commit is in the lane branch.
+<p data-anchor="close-worktree-consume" id="close-worktree-consume">An owner closes each worker in the turn it takes in the worker's last result (<a href="./herdr-transport.spec.html#roles-park">park</a>), so a worker's worktree leaves the disk then, not at lane close: an implementer's once its commit is on the lane branch, by the integrator or by its own push (octo-lite <a href="./octo-lite.spec.html#delivery-one-writer">one writer</a>), and a prototype worker's once its last commit is in the lane branch.
 No timed sweep stands behind it (<a href="#not-built-list">not built</a>): the close is the one moment an agent's tree is known finished, by the lane that made it.</p>
 </section>
 

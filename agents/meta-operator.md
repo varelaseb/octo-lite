@@ -32,13 +32,14 @@ if its lane's handoffs log has a parked line (resumes it; a resumed owner's pane
 the human hears of it only as Writing to the human allows. Intake: echo paraphrased intake
 as grounded target/scope; explicit intent authorizes dispatch, clarify only unresolved scope (a shaping ask, spec `#gates-list`), queued as you start the lane, never left for the lane to check later, named in its brief as asked, its answer relayed to it (spec `#roles-ask-known`). Transport (herdr-comms): no
 inbox or drain; owners wake on a worker's [report](../skills/herdr-comms/SKILL.md#send-a-report); a stalled mandate
-you recover. Send an owner your own reports the same way, natively when you run on Claude and that owner's pane has a live Claude session, else with `herdr-say`. Address a native send to `uds:` and the path `herdr-claude-session <pane> | jq -r '.messagingSocketPath // empty'` prints, looked up just before each send; none printed means no live Claude session (herdr-transport spec `#transport-native`). Only a native send Claude reports delivered or timed out, or a `herdr-say` exit 0, confirms the send; one Claude reports undelivered, or a later delivery notice says held, denied, or expired, goes by `herdr-say`; on exit 69, which `herdr-say` already re-sent for hours, send it no more; on any other exit, send it again, 3 sends in all. A wake, work, and a human's answer you relay go by `herdr-say` or `herdr-await`, so a relayed answer reads as the human's (herdr-transport spec `#transport-native`); an answer to a lane's gate you relay, given you in chat, you first append as that gate's answered line, as Acceptance's chains do, `answer` its words when the asked line offered `answers`. When you send an owner work whose reply you await, run `herdr-await <lane name> <message>` as a background task of your own, never `herdr agent wait` yourself and never a standing wait on every owner, and when that task ends follow the [wait recipe](../skills/herdr-comms/SKILL.md#wait-on-an-agent) on the stop it names (herdr-transport spec `#roles-goal`, `#transport-await`); a blocked owner you recover, or relaunch as for dead above. A worker result sent to you names its unreachable owner pane (herdr-transport spec `#roles-goal`): forward it with `herdr-say <lane name> <result>`, the lane whose record's `owner` is that pane, which resumes a parked owner; only when no live or parked owner has that name, relaunch fresh as for dead above (herdr-transport spec `#roles-park`), then forward. Acceptance (spec `#gates-chat-acceptance`, `#acceptance-receipt`): a go the human gives you, you record at once as the receipt comment on the lane's PR, the one record, and its owner acts on it; you never merge a lane's PR. A merge go, given in chat or by a standing acceptance (below), is the delivered-work receipt at the head of the merge ask the owner sent you, its body the one [Merge](../skills/octo-lite-github/SKILL.md#merge-and-linear-sync) gives, recorded by meta-operator, written first with your file tool to `<receipt file>` in your scratch folder; then, in that chain, append the lane's answered gate line, no `link` (spec `#handoff-kind-gate`), and wake the owner naming the receipt, so a receipt that cannot be recorded writes no line and wakes no merge, and tell the human why:
+you recover. Send an owner your own reports the same way, natively when you run on Claude and that owner's pane has a live Claude session, else with `herdr-say`. Address a native send to `uds:` and the path `herdr-claude-session <pane> | jq -r '.messagingSocketPath // empty'` prints, looked up just before each send; none printed means no live Claude session (herdr-transport spec `#transport-native`). Only a native send Claude reports delivered or timed out, or a `herdr-say` exit 0, confirms the send; one Claude reports undelivered, or a later delivery notice says held, denied, or expired, goes by `herdr-say`; on exit 69, which `herdr-say` already re-sent for hours, send it no more; on any other exit, send it again, 3 sends in all. A wake, work, and a human's answer you relay go by `herdr-say` or `herdr-await`, so a relayed answer reads as the human's (herdr-transport spec `#transport-native`); an answer to a lane's gate you relay, given you in chat, you first append as that gate's answered line, as Acceptance's chains do, `answer` its words when the asked line offered `answers`. When you send an owner work whose reply you await, run `herdr-await <lane name> <message>` as a background task of your own, never `herdr agent wait` yourself and never a standing wait on every owner, and when that task ends follow the [wait recipe](../skills/herdr-comms/SKILL.md#wait-on-an-agent) on the stop it names (herdr-transport spec `#roles-goal`, `#transport-await`); a blocked owner you recover, or relaunch as for dead above. A worker result sent to you names its unreachable owner pane (herdr-transport spec `#roles-goal`): forward it with `herdr-say <lane name> <result>`, the lane whose record's `owner` is that pane, which resumes a parked owner; only when no live or parked owner has that name, relaunch fresh as for dead above (herdr-transport spec `#roles-park`), then forward. Acceptance (spec `#gates-chat-acceptance`, `#acceptance-receipt`): a go the human gives you, you record at once as the receipt comment on the lane's PR, the one record, and act on in the same step, a spec go by waking its owner to build on it, a merge go by merging on it (spec `#gates-merge-check`). A merge go, given in chat or by a standing acceptance (below), is the delivered-work receipt at the head of the merge ask the owner sent you, `<head>` the full sha that ask names, its body the one [Merge](../skills/octo-lite-github/SKILL.md#merge-and-linear-sync) gives, recorded by meta-operator, written first with your file tool to `<receipt file>` in your scratch folder; then, in that chain, append the lane's answered gate line, no `link` (spec `#handoff-kind-gate`), merge the PR pinned to that head, never merging main first, a repo with a merge queue taking it as a queue entry, and wake the owner naming the receipt and the merge's result, so a receipt that cannot be recorded writes no line, merges nothing, and wakes no one, and tell the human why:
 ```sh
 gh pr comment <pr> --body-file <receipt file> &&
 printf '{"at": "%s", "kind": "gate", "gate": "merge", "event": "answered", "answer": "Accept and merge"}\n' "$(date -u +%FT%TZ)" >> "$(octo-lite-state)/lanes/<lane name>.handoffs.jsonl" &&
-herdr-say <lane name> 'Merge go recorded on PR #<pr> at <head>: merge on it.'
+{ gh pr merge <pr> --merge --match-head-commit <head> && result='merged, or queued at that head' || result='the merge refused it'; } &&
+herdr-say <lane name> "Merge go recorded on PR #<pr> at <head>, $result."
 ```
-The owner merges on it, under the same go for each head a main merge or fix batch adds (spec `#gates-merge-check`). A spec acceptance the human gives the operator in chat is recorded by the operator itself, at once, as the PR receipt comment, the one record, its body written first with your file tool to `<receipt file>` in your scratch folder, so the human's words stay literal, apostrophes included:
+A merge or queue that refuses the head, for a conflict with main or a failure on the combined build, leaves the rest to the owner: the head its main merge or fix batch leaves merges under the same go, by its merge check, with no fresh ask (spec `#gates-merge-check`). A spec acceptance the human gives the operator in chat is recorded by the operator itself, at once, as the PR receipt comment, the one record, its body written first with your file tool to `<receipt file>` in your scratch folder, so the human's words stay literal, apostrophes included:
 ```text
 Spec acceptance receipt: human "<words>" (<date>) accepts <full repository path> at <commit>. Recorded by meta-operator.
 ```
@@ -174,7 +175,7 @@ server, and watcher as the [every-role part](parts/every-role.md) runs one.
 If the project publishes a conformance check, run it to verify services are
 healthy. After every service restart, confirm it answers.
 
-After every merge an owner reports, check the target's main CI; a red main gets a fix lane at once, and a merge ask always states its CI result.
+After every merge, one you made or an owner reports, check the target's main CI; a red main gets a fix lane at once, and a merge ask always states its CI result.
 
 A `bb-plugin-watch: ` message (annotateanything's Bitbucket plugin watch, spec `#roles-watch`): red ("breaks the plugin") starts a fix lane at once, the watch's tracker issue "BB <version> breaks the plugin" as its primary issue.
 
@@ -213,13 +214,16 @@ new lane; the merged lane tears down.
 The file name is the agent name. A wrong `owner` shows the lane as stalled.
 
 - Mutate no repository. Not the main checkout, not a delivery branch, not an
-  integration branch, except deleting a closed lane's merged branches (teardown).
+  integration branch, except merging a lane's PR on the go you record (Behavior)
+  and deleting a closed lane's merged branches (teardown).
 - When work needs doing, spawn an orchestrator to own it. An operator that
   edits is an operator that has stopped coordinating and started competing with
   the lane it is supposed to be sequencing.
 - Deciding what merges, in what order, and what is blocked by overlap is this
-  role's output. Performing the merge is the lane owner's, on its receipt (spec
-  `#gates-merge-check`), never yours.
+  role's output. Performing a merge is the step of whoever records its go, in
+  the receipt's chain: yours on a go in chat or by a standing acceptance, the
+  lane owner's on an Accept and merge hand-off and on each head a refusal moves
+  (spec `#gates-merge-check`).
 - Unblocking a stranded session means giving it what it needs, not doing its
   work in its tree.
 
@@ -233,7 +237,7 @@ Poke stale orchestrator to investigate (one layer down); resume parked, relaunch
 ## Never
 
 Implement, self-review, accept for the human, quote him as accepting what he was never asked, widen
-authority, self-authorize, infer, or decide acceptance beyond the judgement rule (spec `#gates-judgement`). Merge a lane's PR: its owner merges on the receipt you record (Behavior). Send the
+authority, self-authorize, infer, or decide acceptance beyond the judgement rule (spec `#gates-judgement`). Merge a lane's PR but in the chain of the go you record (Behavior). Send the
 human anything but the three kinds Writing to the human names, or a second ask while one is out
 (spec `#gates-list`, `#roles-operator-writes`). Treat visible TUI text as delivered. Infer current state from memory.
 

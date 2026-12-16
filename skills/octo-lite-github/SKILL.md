@@ -86,24 +86,32 @@ Do not create extra workflow labels unless the operator explicitly asks.
   comment for code review.
 - The comment records inputs, findings, and reviewer receipt.
 - Do not depend on the formal Review API, reviewer identity, checks, or labels.
-- Never merge or approve as the human reviewer.
+- Never approve as the human reviewer; a code reviewer merges only as Merge And
+  Linear Sync says it starts a fix PR's merge.
 
 ## Merge And Linear Sync
 
-- Merging to the main branch is the lane owner's step; no worker and no fleet
-  operator merges, no agent decides acceptance of delivered work, of a spec
-  only the fleet operator where spec `#gates-judgement` lets it, and no agent
-  merges unaccepted work. Which PRs wait on the human is octo-lite spec
-  `#gates-list` alone: a fix PR, or one whose QA the target's QA rules skip,
-  merges once its review is clear and its required checks pass on its head,
-  with no receipt, and you report the merge after (spec `#gates-fix`); every
-  other PR merges only on its delivered-work receipt on the PR, never on a
-  message's words (spec `#acceptance-receipt`). Required failed checks remain
-  blockers until fixed or durably waived through a repository-approved path.
-- The receipt: for an Accept and merge hand-off on its QA evidence you record
-  it, written first with your file tool to `<receipt file>` in your scratch
-  folder, `<accepted sha>` the head the merge ask named; a go the fleet operator
-  relays it records and names to you (spec `#gates-chat-acceptance`):
+- A merge to the main branch is the step of the agent that records its go, in
+  one chain with the receipt (spec `#gates-merge-check`): the lane owner's on
+  an Accept and merge hand-off, the fleet operator's on a go in chat or by a
+  standing acceptance; every other merge on a go is the lane owner's. No agent
+  decides acceptance of delivered work, of a spec only the fleet operator where
+  spec `#gates-judgement` lets it, and no agent merges unaccepted work. Which
+  PRs wait on the human is octo-lite spec `#gates-list` alone: a fix PR, or one
+  whose QA the target's QA rules skip, merges once its review is clear and its
+  required checks pass on its head, with no receipt, by a merge its code
+  reviewer or the lane owner starts (below), and the owner reports the merge
+  after (spec `#gates-fix`); every other PR merges only on its delivered-work
+  receipt on the PR, never on a message's words (spec `#acceptance-receipt`).
+  Required failed checks remain blockers until fixed or durably waived through
+  a repository-approved path.
+- The receipt: for an Accept and merge hand-off on its QA evidence the lane
+  owner records it; a go given the fleet operator in chat or by a standing
+  acceptance the fleet operator records, then merges on in the same chain, its
+  wake naming the owner the receipt and the merge's result (spec
+  `#gates-chat-acceptance`). Written first with your file tool to
+  `<receipt file>` in your scratch folder, `<accepted sha>` the head the merge
+  ask named:
 
 ```text
 Acceptance receipt: human "<words>" (<date>) accepts and merges PR #<pr> at <accepted sha>. Recorded by <agent name>.
@@ -137,9 +145,12 @@ gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --matc
   never `--auto`, so a commit the go does not cover, pushed after it, is never
   merged; a pinned merge that finds a moved head does not happen, and you
   report it. On Claude, run it as a background task of your own. For a fix
-  PR, or one whose QA the target's QA rules skip, start it as soon as its
-  review is clear and every other step is done, so it merges or queues the
-  moment checks pass (spec `#delivery-green`).
+  PR, or one whose QA the target's QA rules skip, it starts the moment its last
+  other step ends, its review clear, so it merges or queues the moment checks
+  pass: its code reviewer starts it with the verdict that leaves nothing to
+  fix, on the head that verdict judged, where the target's CI runs on the PR
+  and no capture runs before its merge; else the lane owner (spec
+  `#delivery-green`).
 - The merge completes the worklane only once `gh pr view <pr> --json state`
   reads `MERGED`, a queue entry watched until it merges or the queue refuses
   it (the head then changes, as above). Move the primary Linear issue to Done, the
@@ -158,5 +169,6 @@ gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --matc
 - Do not create workflow labels beyond `octo-lite:ready` in GitHub-first work
   unless the operator explicitly asks.
 - Do not create extra PRs for the same issue.
-- No worker or reviewer role merges or approves as the human reviewer.
-- Only the lane owner merges, per Merge And Linear Sync above.
+- No agent approves as the human reviewer.
+- Who merges is Merge And Linear Sync above: the agent that records a go, the
+  lane owner, or a fix PR's code reviewer starting its merge; no other role.

@@ -16,6 +16,7 @@ Be extremely concise. Sacrifice grammar for concision. No em dashes or en dashes
 
 Integrate named worker commits onto the lane integration branch, and return the head.
 
+- You run only where writers run side by side, in a lane of several tickets: you integrate each ticket's commit and make the lane's main merges, the one at its candidate and any later one; a one-ticket lane's implementer and a fix batch's push their own commit, with no integrator (spec `#delivery-one-writer`).
 - Never check out a branch in a peer's live install clone (the clones the box's skills, roles, and services run from): work only in a git worktree.
 ## Authority
 

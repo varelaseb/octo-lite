@@ -176,6 +176,7 @@ class LaneRecordTests(unittest.TestCase):
         fetch, prove = "`git fetch origin <branch>`", "`git merge-base --is-ancestor <commit> origin/<branch>`"
         for rel, steps in {
             "agents/orchestrator.md": (fetch, prove),
+            "agents/implementer.md": (fetch, prove),
             "agents/integrator.md": (fetch, prove.replace("<commit>", "<head>")),
             "agents/meta-operator.md": ("git fetch origin <branch> && " + prove.strip("`") + " &&\ngh pr comment",),
             "skills/push/SKILL.md": (fetch, prove),
@@ -202,7 +203,7 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIsNotNone(body, "addendum receipt body is missing")
         html = SPEC.read_text(encoding="utf-8")
         # The example quotes text the anchor it names really states.
-        quoted = "the lane owner reads the delivered-work receipt on its PR"
+        quoted = "it reads the delivered-work receipt on its PR"
         self.assertIn(quoted, re.search(r'<p data-anchor="gates-merge-check".*?</p>', html, flags=re.DOTALL).group(0))
         fill = {
             "<full repository path>": "spec/domains/octo-lite.spec.html",
@@ -253,16 +254,17 @@ class LaneRecordTests(unittest.TestCase):
         for text in (github, skill):
             self.assertNotIn("fresh go", text)
 
-    def run_chain(self, command: str, fill: dict[str, str], comment_rc: int, state: str = "") -> list[str]:
+    def run_chain(self, command: str, fill: dict[str, str], comment_rc: int, state: str = "",
+                  merge_rc: int = 0) -> list[str]:
         # Runs a receipt chain as written, with gh's PR comment exiting
-        # comment_rc and octo-lite-state printing state; returns each gh, git,
-        # and herdr-say call it made.
+        # comment_rc, gh's PR merge exiting merge_rc, and octo-lite-state
+        # printing state; returns each gh, git, and herdr-say call it made.
         for slot, value in fill.items():
             command = command.replace(slot, value)
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "log"
-            for name, rc in (("gh", '[ "$2" = comment ] && exit "$COMMENT_RC"; exit 0'), ("git", "exit 0"),
-                             ("herdr-say", "exit 0")):
+            for name, rc in (("gh", '[ "$2" = comment ] && exit "$COMMENT_RC"; [ "$2" = merge ] && exit "$MERGE_RC"; exit 0'),
+                             ("git", "exit 0"), ("herdr-say", "exit 0")):
                 tool = Path(tmp) / name
                 tool.write_text(f'#!/bin/sh\necho "{name} $*" >> "$LOG"\n{rc}\n', encoding="utf-8")
                 tool.chmod(0o755)
@@ -270,7 +272,7 @@ class LaneRecordTests(unittest.TestCase):
             tool.write_text('#!/bin/sh\necho "$STATE"\n', encoding="utf-8")
             tool.chmod(0o755)
             env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": str(log), "COMMENT_RC": str(comment_rc),
-                   "STATE": state}
+                   "MERGE_RC": str(merge_rc), "STATE": state}
             run = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True)
             self.assertEqual(run.returncode != 0, comment_rc != 0, run.stderr)
             return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
@@ -313,22 +315,123 @@ class LaneRecordTests(unittest.TestCase):
         self.assertEqual({key: value for key, value in lines[1].items() if key != "at"},
                          {"kind": "gate", "gate": gate, "event": "answered", "answer": answer})
 
-    def test_operator_records_a_merge_go_and_wakes_the_owner_never_merging(self) -> None:
-        # spec #gates-chat-acceptance, #acceptance-receipt, #acceptance-merge-go-relayed,
-        # #acceptance-merge-receipt-fails: the fleet operator records a merge go
-        # as the PR's receipt, appends the lane's answered line, then wakes the
-        # owner naming it; a receipt that cannot be recorded writes no line and
-        # wakes no merge; it never merges a lane's PR.
-        text = OPERATOR.read_text(encoding="utf-8")
-        self.assertNotIn("gh pr merge", text)
+    def test_operator_records_a_merge_go_merges_on_it_and_wakes_the_owner(self) -> None:
+        # spec #gates-chat-acceptance, #gates-merge-check, #acceptance-receipt,
+        # #acceptance-merge-go-relayed, #acceptance-fix-go-merges,
+        # #acceptance-merge-receipt-fails, #acceptance-merge-go-main: the fleet
+        # operator records a merge go as the PR's receipt, appends the lane's
+        # answered line, merges pinned to the merge ask's head in that chain,
+        # then wakes the owner naming the receipt and the merge's result; a
+        # receipt that cannot be recorded writes no line, merges nothing, and
+        # wakes no one; a refused merge still wakes the owner, whose main merge
+        # or fix batch leaves the head that merges under the same go.
+        text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
         calls, lines = self.gate_answered_by(self.MERGE_GO, "merge")
-        self.assertEqual(calls[0], "gh pr comment 74 --body-file /dev/null")
-        self.assertRegex(calls[1], r"^herdr-say ann74-notes .*PR #74 at 9be60f6")
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[:2], ["gh pr comment 74 --body-file /dev/null",
+                                     "gh pr merge 74 --merge --match-head-commit 9be60f6"])
+        self.assertRegex(calls[2], r"^herdr-say ann74-notes .*PR #74 at 9be60f6.*merged")
+        self.assertEqual(len(calls), 3)
         self.assertEqual(len(lines), 2)
-        # Its receipt body is the one the owner's merge reads, recorded by meta-operator.
+        first, fill = self.MERGE_GO
+        with tempfile.TemporaryDirectory() as state:
+            (Path(state) / "lanes").mkdir()
+            calls = self.run_chain(self.operator_chain(first), fill, 0, state, merge_rc=1)
+        self.assertEqual(calls[:2], ["gh pr comment 74 --body-file /dev/null",
+                                     "gh pr merge 74 --merge --match-head-commit 9be60f6"])
+        self.assertRegex(calls[2], r"^herdr-say ann74-notes .*PR #74 at 9be60f6.*refused")
+        self.assertEqual(len(calls), 3)
+        # Its receipt body is the one the merge check reads, recorded by meta-operator.
         self.assertIn("its body the one [Merge](../skills/octo-lite-github/SKILL.md#merge-and-linear-sync) gives, "
-                      "recorded by meta-operator", " ".join(text.split()))
+                      "recorded by meta-operator", text)
+        self.assertIn("the head its main merge or fix batch leaves merges under the same go, by its merge check, "
+                      "with no fresh ask (spec `#gates-merge-check`)", text)
+
+    def test_the_recorder_of_a_go_merges_and_a_reviewer_may_start_a_fix_merge(self) -> None:
+        # spec #gates-merge-check, #gates-fix, #delivery-green,
+        # #acceptance-fix-reviewer-merges, #acceptance-standing-merge: whoever
+        # records a go merges on it in the same step, the owner on an Accept and
+        # merge hand-off, the fleet operator on a go in chat or by a standing
+        # acceptance, and every other merge on a go is the owner's; a fix PR's
+        # merge set to run once checks pass is started by its code reviewer with
+        # the clear verdict where the target's CI runs on the PR and no capture
+        # runs before the merge, else by the owner. Both contracts and the
+        # GitHub skill say so where they merge.
+        github = " ".join((ROOT / "skills/octo-lite-github/SKILL.md").read_text(encoding="utf-8").split())
+        owner = " ".join((ROOT / "agents/orchestrator.md").read_text(encoding="utf-8").split())
+        operator = " ".join(OPERATOR.read_text(encoding="utf-8").split())
+        for phrase in ("A merge to the main branch is the step of the agent that records its go, in one chain with "
+                       "the receipt (spec `#gates-merge-check`): the lane owner's on an Accept and merge hand-off, "
+                       "the fleet operator's on a go in chat or by a standing acceptance; every other merge on a go "
+                       "is the lane owner's",
+                       "by a merge its code reviewer or the lane owner starts (below)",
+                       "its code reviewer starts it with the verdict that leaves nothing to fix, on the head that "
+                       "verdict judged, where the target's CI runs on the PR and no capture runs before its merge; "
+                       "else the lane owner (spec `#delivery-green`)"):
+            self.assertIn(phrase, github)
+        self.assertIn("Merge (spec `#gates-merge-check`): whoever records a go merges on it in the same step, pinned "
+                      "to the merge ask's head", owner)
+        self.assertIn("by its code reviewer with the verdict that leaves nothing to fix, on the head that verdict "
+                      "judged, where the target's CI runs on the PR and no capture runs before its merge, else by "
+                      "you; report the merge after (spec `#gates-fix`, `#delivery-green`)", owner)
+        self.assertIn("naming its PR by number and its head by full sha on the Checks line", owner)
+        self.assertIn("a merge go by merging on it (spec `#gates-merge-check`)", operator)
+        self.assertIn("Merge a lane's PR but in the chain of the go you record (Behavior).", operator)
+        for text in (github, owner, operator):
+            self.assertNotIn("no fleet operator merges", text)
+            self.assertNotIn("never merge a lane's PR", text)
+            self.assertNotIn("Only the lane owner merges", text)
+
+    def test_owner_tells_each_conflicting_lane_at_close_and_merges_main_on_a_notice(self) -> None:
+        # spec #delivery-main-moved, #roles-teardown, #acceptance-main-moved-notice:
+        # once its PR reads merged, before teardown, the owner checks each other
+        # open PR out of draft for a conflict with the new main, the check run as
+        # written exiting 1 and listing the conflicting files, and wakes that
+        # lane's owner naming the merged PR and the files; a draft gets no
+        # notice; the notified owner has main merged in at once under the go
+        # already given.
+        owner = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        rule = re.search(r"^- Main moved \(spec `#delivery-main-moved`\): (.*)$", owner, flags=re.MULTILINE)
+        self.assertIsNotNone(rule, "the main moved rule is missing")
+        rule = rule.group(1)
+        for phrase in ("once your PR reads merged, before teardown",
+                       "that has left draft",
+                       "`herdr-say <lane name> 'PR #<merged pr> merged into main, which now conflicts with <branch> "
+                       "in <files>: merge main in.'`, which resumes a parked owner",
+                       "A PR still in draft gets no notice",
+                       "have main merged into the lane branch at once",
+                       "its resolution reviewed as a fix delta; a go already given covers the head it leaves (Merge)"):
+            self.assertIn(phrase, rule)
+        check = re.search(r"`git fetch origin main <branch> && (git merge-tree [^`]*)`", rule)
+        self.assertIsNotNone(check, "the conflict check is missing")
+        check = check.group(1).replace("origin/main", "main").replace("origin/<branch>", "<branch>")
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                               check=True, capture_output=True)
+
+            git("init", "-q", "-b", "main")
+            Path(tmp, "f").write_text("a\n", encoding="utf-8")
+            git("add", "f")
+            git("commit", "-qm", "f")
+            git("branch", "lane")
+            git("branch", "clean")
+            Path(tmp, "f").write_text("main\n", encoding="utf-8")
+            git("commit", "-qam", "main")
+            git("checkout", "-q", "lane")
+            Path(tmp, "f").write_text("lane\n", encoding="utf-8")
+            git("commit", "-qam", "lane")
+            git("checkout", "-q", "clean")
+            Path(tmp, "g").write_text("g\n", encoding="utf-8")
+            git("add", "g")
+            git("commit", "-qm", "clean")
+            for branch, code, files in (("lane", 1, ["f"]), ("clean", 0, [])):
+                run = subprocess.run(["sh", "-c", check.replace("<branch>", branch)], cwd=tmp,
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode, code, run.stderr)
+                self.assertEqual(run.stdout.splitlines()[1:], files)
+        self.assertIn("An accepted PR merged into target main closes the lane: send each conflict notice its merge "
+                      "calls for (Main moved), reconcile the PR and worklane state together, reconcile the primary "
+                      "Linear issue to Done, file the PR's review notes", owner)
 
     def test_operator_go_in_chat_answers_the_merge_ask_line(self) -> None:
         # spec #acceptance-gate-answered-go, #handoff-kind-gate: the go's chain
@@ -384,7 +487,8 @@ class LaneRecordTests(unittest.TestCase):
         step2 = re.search(r" 2\. (.*?) 3\. ", skill[skill.index("## Review and finish"):]).group(1)
         for phrase in ("Every finding on one head, the verdict's blockers and its notes marked `Fix in this PR`, "
                        "the suite's failures, the capture's code faults, and your own, goes into one fix batch",
-                       "the findings, not the history, and its round, one Herdr integrator, one push",
+                       "the findings, not the history, its round, and the lane's reviewer's pane, the lane's one "
+                       "writer, and one push, its own",
                        "Blockers send the PR back for fix rounds until review finds none, with no cap, counted over "
                        "the whole PR, so neither a main merge nor the merge ask restarts the count",
                        "the second a fresh step-back pass",
@@ -393,10 +497,13 @@ class LaneRecordTests(unittest.TestCase):
                        "the rounds: it goes back to shaping, the spec's review link naming that change",
                        "no other blocker goes to the human",
                        "With no blocker, the notes marked `Fix in this PR` still go in one last batch, which is no fix round",
-                       "A batch's head, or a later main merge's, is a candidate too: a fresh reviewer reviews "
-                       "only its fix delta or conflict resolution",
-                       "starting on the batch commit as its implementer reports it, beside its integration, "
+                       "A batch's head, or a later main merge's, is a candidate too: the lane's reviewer, or a "
+                       "fresh one once it is closed (step 4), reviews only its fix delta or conflict resolution",
+                       "starting as the batch's implementer sends it the pushed commit, with no owner between them "
+                       "(spec `#delivery-review`), or as you send it a main merge's head, "
                        "while the target's CI runs on it",
+                       "A verdict that sends the PR back is no last result: keep your wait on that reviewer, "
+                       "`herdr-await --since <seq> <name>`",
                        "A commit that only renames or renumbers",
                        "gets the required checks and no review"):
             self.assertIn(phrase, step2)
@@ -811,6 +918,77 @@ class LaneRecordTests(unittest.TestCase):
                       read("skills/implement-spec/SKILL.md"))
         self.assertNotIn("See it", read("agents/code-reviewer.md"))
 
+    def test_fix_cycle_one_writer_staying_reviewer_reviewer_starts_merge(self) -> None:
+        # spec #delivery-one-writer, #delivery-path, #delivery-review, #delivery-green,
+        # #delivery-main-moved, #delivery-single-ticket, #health-notes, #gates-fix,
+        # #acceptance-fix-one-writer, #acceptance-fix-batch-pushed, #acceptance-fix-reviewer-stays,
+        # #acceptance-fix-delta-direct, #acceptance-fix-reviewer-merges, #acceptance-main-moved-notice; herdr-transport
+        # #roles-park; disk #close-worktree-consume: the lane's one writer pushes its own
+        # commit, the candidate's reviewer stays through the rounds and starts the merge it
+        # clears, the owner closes a worker on its last result, and a merge tells the lanes
+        # it puts in conflict.
+        def read(path: str) -> str:
+            return " ".join((ROOT / path).read_text(encoding="utf-8").split())
+
+        worker = read("agents/implementer.md")
+        self.assertIn("Briefed as the lane's one writer, the implementer of a one-ticket lane or of a fix batch (spec "
+                      "`#delivery-one-writer`): once your tests pass on your commit, push it onto the lane branch "
+                      "yourself as a fast-forward, `git push origin HEAD:<lane branch>`", worker)
+        self.assertIn("In a one-ticket lane, first merge main into your branch, the lane's one main merge, so your "
+                      "push is the lane's candidate, and mark the PR ready as you push, `gh pr ready <pr>`", worker)
+        self.assertIn("A fix batch's implementer sends the pushed commit to the lane's reviewer too", worker)
+        self.assertIn("except as the lane's one writer (Rules)", worker.split("## Never", 1)[1])
+        self.assertIn("a one-ticket lane's implementer and a fix batch's push their own commit, with no integrator "
+                      "(spec `#delivery-one-writer`)", read("agents/integrator.md"))
+        reviewer = read("agents/code-reviewer.md")
+        for phrase in ("You are the lane's reviewer through its PR's rounds (spec `#delivery-review`)",
+                       "its implementer sends you the batch's pushed commit, with no owner between, and you review "
+                       "that delta yourself",
+                       "A verdict that sends the PR back is no last report (herdr-transport spec `#roles-park`)",
+                       "Never write a fix, since you judge no work you produced.",
+                       "With the verdict that leaves nothing to fix, when your brief says the PR merges with no merge "
+                       "ask and the target's CI runs on it and no capture runs before its merge, start its merge "
+                       "yourself, pinned to the head you judged, [set to run once its checks pass]"
+                       "(../skills/octo-lite-github/SKILL.md#merge-and-linear-sync)",
+                       "otherwise the owner starts it",
+                       "- Edit, commit, or push; merge, but by the pinned merge you start (Rules)."):
+            self.assertIn(phrase, reviewer)
+        skill = read("skills/implement-spec/SKILL.md")
+        self.assertIn("one implementer in its own worktree, the lane's one writer, which pushes its own commit", skill)
+        integrate = skill[skill.index("## Integrate and advance"):skill.index("## Validation")]
+        for phrase in ("An integrator runs only where writers run side by side (spec `#delivery-one-writer`)",
+                       "pushes its own commit onto the lane branch as a fast-forward once its tests pass, with no "
+                       "integrator and no owner between",
+                       "marks the PR ready as it pushes, so its push is the lane's candidate (spec `#delivery-path`)",
+                       "Where the lane may not push, fast-forward the lane branch to its commit yourself, "
+                       "`git merge --ff-only <commit>` in the lane worktree",
+                       "In a lane of several tickets, when an implementer completes:",
+                       "4. In the turn the ticket's commit is on the lane branch, by the integrator's report or the "
+                       "one writer's own push, close the ticket's implementer"):
+            self.assertIn(phrase, integrate)
+        finish = skill[skill.index("## Review and finish"):]
+        for phrase in ("which a one-ticket lane's implementer makes before its push",
+                       "since that reviewer starts the merge where it may (step 3), and its goal covers the PR's "
+                       "rounds: it stays the lane's reviewer through them (step 2)",
+                       "that start is the lane's reviewer's, with the verdict that leaves nothing to fix, pinned to "
+                       "the head it judged and named in that verdict (`agents/code-reviewer.md`, spec "
+                       "`#delivery-green`): start none yourself",
+                       "4. Close each worker in the turn you take its last result in "
+                       "(`spec/domains/disk.spec.html#close-worktree-consume`)",
+                       "the lane's reviewer's is the verdict that leaves nothing to fix, once that head's checks have "
+                       "passed and the merge it started on it, if any, has ended",
+                       "a delta after its close, such as a conflict's resolution, gets a fresh reviewer",
+                       "A conflict notice from another lane's owner (spec `#delivery-main-moved`) is such a conflict",
+                       "send each conflict notice your merge calls for, to the owner of each other open PR of the "
+                       "repository, out of draft, that now conflicts with main, naming your merged PR and the "
+                       "conflicting files"):
+            self.assertIn(phrase, finish)
+        for gone in ("one Herdr integrator", "one integrator", "consumed worker"):
+            self.assertNotIn(gone, skill)
+        self.assertIn("a code reviewer's verdict that sends its PR back is no last result, since it stays for the "
+                      "fix's delta (`spec/domains/herdr-transport.spec.html#roles-park`)",
+                      read("skills/herdr-comms/SKILL.md"))
+
     def test_merge_ask_template_follows_the_spec_example_linking_no_pr(self) -> None:
         # spec #delivery-merge-ask, #delivery-merge-ask-example,
         # #acceptance-merge-ask-summary: the template's lines are the example's,
@@ -823,8 +1001,8 @@ class LaneRecordTests(unittest.TestCase):
         label = lambda text: [line.strip().split(":")[0] for line in text.splitlines()]
         self.assertEqual(label(template), label(example))
         self.assertNotRegex(template, r"https?://|pull/")
-        self.assertIn("It links no PR, diff, or commit, naming its PR by number on the Checks line.",
-                      " ".join(orchestrator.split()))
+        self.assertIn("It links no PR, diff, or commit, naming its PR by number and its head by full sha on the Checks "
+                      "line, the head the operator's merge pins to (Merge).", " ".join(orchestrator.split()))
 
     def test_question_gate_line_carries_why_evidence_and_each_answer(self) -> None:
         # spec #acceptance-lane-gate-answers, #handoff-gate-context: a question

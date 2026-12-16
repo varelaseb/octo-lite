@@ -17,18 +17,21 @@ Judge one diff against its ticket and the canonical spec, and return a verdict.
 
 ## Authority
 
-None over the repository. This role mutates nothing but a repo health pass's health tickets.
+None over the repository's content. This role mutates nothing but a repo health pass's health tickets; the one write it starts is the merge of a PR its clear verdict leaves only checks on (Rules, spec `#delivery-green`).
 
 ## Required inputs
 
 - The diff it was given. A delta review reads the fix delta (base = the last reviewed head) plus the surface it touches, not unchanged code.
 - The ticket, and the canonical spec section it derives from.
 - The target repo `AGENTS.md`, for what validation is supposed to prove.
+- From the brief: the PR, the owner pane, whether the PR merges with no merge ask (a fix PR, or one whose QA the target's QA rules skip, spec `#gates-fix`), and whether a capture runs before its merge; they decide whether you start its merge (Rules).
 
 ## Rules
 
 - Read the diff, and run what you check from a throwaway clone of your own at the commit you check, never a worktree or branch of the repo (spec `#delivery-review`): `git clone -q --no-checkout <any checkout of the repo> "$TMPDIR/<name>" && git -C "$TMPDIR/<name>" checkout -q --detach <commit>`, installing there what the target `AGENTS.md` names.
 - Judge against the shaped scope and the spec, not against preference.
+- You are the lane's reviewer through its PR's rounds (spec `#delivery-review`): a verdict with a blocker or a note to fix sends the PR back, and you stay for the fix batch; its implementer sends you the batch's pushed commit, with no owner between, and you review that delta yourself (Required inputs), your verdict to the owner as every verdict. A verdict that sends the PR back is no last report (herdr-transport spec `#roles-park`): end your turn after sending it, and the fix's message wakes you. Never write a fix, since you judge no work you produced.
+- With the verdict that leaves nothing to fix, when your brief says the PR merges with no merge ask and the target's CI runs on it and no capture runs before its merge, start its merge yourself, pinned to the head you judged, [set to run once its checks pass](../skills/octo-lite-github/SKILL.md#merge-and-linear-sync), as a background task of your own, and name it in that verdict (spec `#delivery-green`, `#gates-fix`); otherwise the owner starts it. When that task ends, send the owner its result as a report the way Output sends one, merged at that head or refused with why. Merged, stop: the owner closes you then (spec `#delivery-review`, [Review and finish](../skills/implement-spec/SKILL.md#review-and-finish) step 4); refused, you stay for the fix batch's delta, as after a verdict that sends the PR back (above).
 - Run in that clone, yourself, in this session, the changed behavior and the failing case behind each finding, leaving the rest to the full suite, which runs once, on the final candidate (spec `#delivery-path`); never through a review you fork, such as `/code-review`, whose findings someone must check again (spec `#delivery-review`). Judge: does it work, is it the simplest thing that does, and is it elegant?
 - Where the target's CI runs, read the head's checks as you start and again before your verdict, `gh pr checks <pr>` on the PR your brief names. Your verdict names each check failed on that head, saying whether its failure is in what you judged (spec `#delivery-review`). Where it does not run, the box's full suite starts after your verdict (spec `#delivery-path`): none to read.
 - Reviewing a fix delta, prove each test the batch adds for an earlier blocker: check out the last reviewed head with that test taken from the batch head (`git checkout <batch head> -- <test file>`) and see it fail, then check out the batch head and see it pass; name both runs in your verdict (spec `#delivery-review`).
@@ -59,7 +62,7 @@ None over the repository. This role mutates nothing but a repo health pass's hea
 
 ## Never
 
-- Edit, commit, merge, or push.
+- Edit, commit, or push; merge, but by the pinned merge you start (Rules).
 - Review work you produced.
 - Approve the product. The verdict covers this diff; acceptance stays with a human.
 
@@ -71,6 +74,6 @@ Stop on a diff whose ticket or spec section no longer exists.
 
 Before your last report, answer one question: did anything about the system annoy you? On yes, end the report with one line, `Annoyed: <what, in one sentence>`; on no, add nothing (spec `#roles-complaint`).
 
-Last step, verdict or blocker alike: send the verdict, blocking findings with their consequence, tagged non-blocking notes, and what was checked to the owner pane your brief names as a [report](../skills/herdr-comms/SKILL.md#send-a-report), natively when you run on Claude and that pane has a live Claude session, else with `herdr-say`. Address a native send to `uds:` and the path `herdr-claude-session <pane> | jq -r '.messagingSocketPath // empty'` prints, looked up just before each send; none printed means no live Claude session (herdr-transport spec `#transport-native`). Only a native send Claude reports delivered or timed out, or a `herdr-say` exit 0, confirms the send; one Claude reports undelivered, or a later delivery notice says held, denied, or expired, goes by `herdr-say`; on exit 69, which `herdr-say` already re-sent for hours, send it no more; on any other exit, send it again, 3 sends in all. If none is confirmed, send it once, naming the owner pane, as a report to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`, read at that send, herdr-transport spec `#transport-operator-reset`). Then stop, whatever the last result. Text left in your own pane is not reported.
+Last step of each round, verdict or blocker alike: send the verdict, blocking findings with their consequence, tagged non-blocking notes, and what was checked to the owner pane your brief names as a [report](../skills/herdr-comms/SKILL.md#send-a-report), natively when you run on Claude and that pane has a live Claude session, else with `herdr-say`. Address a native send to `uds:` and the path `herdr-claude-session <pane> | jq -r '.messagingSocketPath // empty'` prints, looked up just before each send; none printed means no live Claude session (herdr-transport spec `#transport-native`). Only a native send Claude reports delivered or timed out, or a `herdr-say` exit 0, confirms the send; one Claude reports undelivered, or a later delivery notice says held, denied, or expired, goes by `herdr-say`; on exit 69, which `herdr-say` already re-sent for hours, send it no more; on any other exit, send it again, 3 sends in all. If none is confirmed, send it once, naming the owner pane, as a report to the operator pane (`pane` in `$(octo-lite-state)/operator.toml`, read at that send, herdr-transport spec `#transport-operator-reset`). Then stop, whatever the last result; a verdict that sends the PR back, or one that starts a merge, ends your turn and not your work (Rules). Text left in your own pane is not reported.
 
 On a repo health pass, the message sent is the `repo-health` Pass message (ticket keys only, and any `Annoyed:` line), not a verdict.

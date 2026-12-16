@@ -169,8 +169,11 @@ own space, or only its owner tab when the lane started in a shared space.
 Prints one closed hand-off line (`at kind tab|space close_rc killed removed
 kept`, the last two the worktrees it removed and kept;
 `spec/domains/herdr-transport.spec.html#transport-close-line`) and exits with
-the close status. An owner closing a consumed worker appends that line to the
-lane's hand-off log and reads it itself,
+the close status. An owner closes a worker in the turn it takes in the
+worker's last result, never parking it; a code reviewer's verdict that sends
+its PR back is no last result, since it stays for the fix's delta
+(`spec/domains/herdr-transport.spec.html#roles-park`). Closing it, the owner
+appends that line to the lane's hand-off log and reads it itself,
 `herdr-close TAB | tee -a "$(octo-lite-state)/lanes/<lane>.handoffs.jsonl"`, so
 a worktree its own close removed never reads as vanished
 (`spec/domains/disk.spec.html#close-worktree-line`).

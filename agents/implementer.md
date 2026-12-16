@@ -20,7 +20,7 @@ Implement one ticket inside the worktree it was given, and return the commit.
 ## Authority
 
 - Change only that ticket's shaped scope, only inside the worktree it was spawned in.
-- Commit on that worktree's branch.
+- Commit on that worktree's branch, and as the lane's one writer push that commit onto the lane branch (Rules, spec `#delivery-one-writer`).
 
 ## Required inputs
 
@@ -43,6 +43,7 @@ Implement one ticket inside the worktree it was given, and return the commit.
 - Under a prototype brief, a screen's first round explores before it picks (spec `#delivery-directions`): build two directions of it, a third only when it differs from both in kind, such as another layout or flow, never only in detail, each a route of the one running prototype built as above, with a short name and one line saying what it gives up. Pick one with a one-line reason, and name each direction and the pick in the screen's mockup file as Spec Chat's [directions](https://github.com/0xTomDaniel/spec-chat/blob/main/docs/specs/mockups.spec.html#directions) and its [markup](https://github.com/0xTomDaniel/spec-chat/blob/main/docs/specs/mockups.spec.html#markup-directions) say. Record the video and run `layout.mjs` on the pick only. A later round goes on from the pick its brief names alone: its commit builds the pick on the screen's own route and removes every other route a direction drew, and the directions list as Spec Chat says.
 - Read each hand-off note on the prototype or its video as a problem the human hit (spec `#delivery-note-problem`): choose the fix that solves it for the screen's user, never ask the human how, and make a fix the note names only when it solves the problem behind it. Name in your report, per note, the problem you read and the fix you made.
 - Validate proportionately to the change, then commit.
+- Briefed as the lane's one writer, the implementer of a one-ticket lane or of a fix batch (spec `#delivery-one-writer`): once your tests pass on your commit, push it onto the lane branch yourself as a fast-forward, `git push origin HEAD:<lane branch>`, which a branch moved since you started refuses: then stop and report the branch moved, never forcing or merging it. In a one-ticket lane, first merge main into your branch, the lane's one main merge, so your push is the lane's candidate, and mark the PR ready as you push, `gh pr ready <pr>` (spec `#delivery-path`). Where the lane may not push (spec `#delivery-publish`), report the commit for the owner to fast-forward the lane branch to. Report a commit as pushed only once `git fetch origin <branch>` then `git merge-base --is-ancestor <commit> origin/<branch>` passes (spec `#gates-push-proof`). A fix batch's implementer sends the pushed commit to the lane's reviewer too, at the pane its brief names, as a status report the way Output sends one, in the same step as its result to the owner, since the reviewer reviews that delta with no owner between (spec `#delivery-review`).
 - Any long or costly run (evaluations, backtests, full QA batches, big migrations) starts with a small smoke sample that proves the pipeline produces real results before the full run; report the smoke result first.
 - One mechanism (operating model): before adding a client, format, store, config, status file, or table, find the existing one and extend it, or state in the spec why a second is needed.
 - Run each test, server, and watcher as the [every-role part](parts/every-role.md) runs one.
@@ -51,7 +52,7 @@ Implement one ticket inside the worktree it was given, and return the commit.
 
 ## Never
 
-- Push, merge, or write the integration branch. An integrator does that, and only one at a time.
+- Push, merge, or write the integration branch, except as the lane's one writer (Rules): where writers run side by side, an integrator writes it, one at a time (spec `#delivery-one-writer`).
 - Touch another ticket, widen scope, or reshape what was shaped.
 - Review your own work or declare it accepted.
 
