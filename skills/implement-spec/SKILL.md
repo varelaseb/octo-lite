@@ -30,7 +30,9 @@ commit, in place of a new receipt, and the ticket is the spec issue (a spec
 change goes back to shaping; spec `#delivery-single-ticket`).
 The primary issue is the one-node graph: Start step 1 files nothing, and only
 filing is skipped. Every worker step still runs: one implementer in its own
-worktree, one integrator, one reviewer. The primary issue stays open until merge.
+worktree, the lane's one writer, which pushes its own commit ([Integrate and
+advance](#integrate-and-advance)), and one reviewer. The primary issue stays
+open until merge.
 
 In a repo whose specs are Spec Chat's, a ticket that changes a screen its
 spec's mockup set does not draw goes back to shaping, which draws it and
@@ -99,7 +101,9 @@ before reusing its name. Herdr owns session selection. Spawn Claude workers
 (`-- claude`, CLI default model; brief, then `/goal` ending with the wait
 clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
 explicitly selects it. Keep the worker-specific nuance: every writer still
-gets its own worktree, and only one integrator writes the integration branch.
+gets its own worktree, and one writer at a time writes the integration branch:
+the integrator where writers run side by side, else the lane's one writer
+itself (spec `#delivery-one-writer`).
 
 For each ready ticket:
 
@@ -121,8 +125,9 @@ For each ready ticket:
    as developer instructions from `herdr-spawn --role implementer`.
 
 The worker owns only that ticket, validates it, commits it, and returns the
-commit plus terse evidence. It does not merge, push, or update unrelated
-tickets.
+commit plus terse evidence. It does not update unrelated tickets, and merges
+main or pushes only as the lane's one writer ([Integrate and
+advance](#integrate-and-advance)).
 
 Use `herdr-say` for commands. It returns only once Herdr has observed the
 target change state, so delivery needs no separate acknowledgement. Send each
@@ -136,7 +141,22 @@ Keep messages sparse. A status pointer or commit is better than a recap.
 
 ## Integrate and advance
 
-When an implementer completes:
+An integrator runs only where writers run side by side (spec
+`#delivery-one-writer`). The lane's one writer, the implementer of a one-ticket
+lane or of a fix batch ([Review and finish](#review-and-finish) step 2), pushes
+its own commit onto the lane branch as a fast-forward once its tests pass, with
+no integrator and no owner between: its brief says it is the one writer and
+names the lane branch, the PR, whether the lane may push (spec
+`#delivery-publish`), and, in a one-ticket lane, that it first merges main into
+its branch, the lane's one main merge, and marks the PR ready as it pushes, so
+its push is the lane's candidate (spec `#delivery-path`). Where the lane may
+not push, fast-forward the lane branch to its commit yourself,
+`git merge --ff-only <commit>` in the lane worktree. Its result names the
+commit pushed, with its proof (spec `#gates-push-proof`): close it in that turn
+(step 4), and go on as [Review and finish](#review-and-finish) says on the
+candidate it pushed.
+
+In a lane of several tickets, when an implementer completes:
 
 1. Spawn an integrator through `herdr-comms` with `--role integrator` in the
    lane worktree when it holds the integration branch, else in a clean
@@ -146,8 +166,9 @@ When an implementer completes:
    conflicts, run proportionate validation, push the integration branch as
    the target's instructions allow, and send the
    resulting commit to the owner pane as a [report](../herdr-comms/SKILL.md#send-a-report).
-4. In the turn the integrator reports the ticket's commit integrated, close the
-   ticket's implementer, and the integrator once its report is taken in, each with
+4. In the turn the ticket's commit is on the lane branch, by the integrator's
+   report or the one writer's own push, close the ticket's implementer, and the
+   integrator once its report is taken in, each with
    `herdr-close TAB | tee -a $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
    whose close removes its worktree (`spec/domains/disk.spec.html#close-worktree-consume`):
    read the worktrees removed and kept from the closed line it shows you
@@ -157,7 +178,8 @@ When an implementer completes:
    truth in Linear and return the ticket to active work.
 6. Recompute the frontier and immediately fill newly available capacity.
 
-One integrator writes the integration branch at a time. Implementers may continue
+One writer writes the integration branch at a time: the integrator, in a lane
+of several tickets, else the lane's one writer. Implementers may continue
 in parallel on independent frontier tickets.
 Each writer has a distinct worktree, the integrator the lane worktree when it
 holds the integration branch (step 1); a separate tab in the same checkout is
@@ -165,8 +187,8 @@ not isolation. Read-only explorers may share source only
 when they do not install dependencies, change branches or generate files there.
 
 Consume completed results at the next owner wake, before optional status work,
-and continue integration or the next ready task in that turn. Keep one integrator
-owner for the lane's integration branch. Every worker brief names the owner by pane and name,
+and continue integration or the next ready task in that turn. Keep one writer
+on the lane's integration branch at a time. Every worker brief names the owner by pane and name,
 never by a messaging address ([Send a report](../herdr-comms/SKILL.md#send-a-report)).
 The owner waits for the worker's result message, or for its one wait on that
 worker to end (`agents/orchestrator.md`).
@@ -232,8 +254,9 @@ As soon as a capture or recapture of the PR publishes its bundle, run `qa down <
 The merge ask lists, in its PR body, each failed criterion with the bundle row's `evidence_state`, its `decision_source` and judged head, its triage, by annotateanything's [owner triage rule](https://github.com/varelaseb/annotateanything/blob/main/docs/specs/jev-capture.spec.html#qa-rules-owner-triage), its cause or reason, and its outcome, the end the finish rule gives it (spec `#delivery-qa-triage`); one the rule files is also listed under `## Review notes`, tagged with its category and its consequence as a review note is, so the lane closer files it with its Health label.
 
 1. Once every ticket is integrated, have the integrator merge main into the
-   lane branch, the lane's one main merge: the head that leaves is the
-   candidate. Main goes in earlier only when a conflict with it or a change on
+   lane branch, the lane's one main merge, which a one-ticket lane's
+   implementer makes before its push ([Integrate and advance](#integrate-and-advance)):
+   the head that leaves is the candidate. Main goes in earlier only when a conflict with it or a change on
    it blocks a ticket, later only on a conflict with the lane branch
    ([Human acceptance callback](#human-acceptance-callback)). As the first
    candidate starts, mark the PR ready, `gh pr ready <pr>`, so the target's CI
@@ -249,7 +272,11 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    implementer briefs name them, to send its verdict to the owner pane as a
    [report](../herdr-comms/SKILL.md#send-a-report). The brief names no review
    command or skill: the verdict policy, and how it runs what it judges, is the
-   `agents/code-reviewer.md` contract alone.
+   `agents/code-reviewer.md` contract alone. The brief says too whether the PR
+   merges with no merge ask (a fix PR, or one whose QA the target's QA rules
+   skip, spec `#gates-fix`) and whether a capture runs before its merge, since
+   that reviewer starts the merge where it may (step 3), and its goal covers
+   the PR's rounds: it stays the lane's reviewer through them (step 2).
    As each candidate head is pushed, start one wait on its checks as a
    background task of your own, `gh pr checks <pr> --watch --fail-fast`, once
    the head's checks are listed; where CI does not run, the box's full suite
@@ -260,7 +287,8 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    `Fix in this PR`, the suite's failures, the capture's code faults, and your
    own, goes into one fix batch: one fix branch and worktree, one implementer
    through `herdr-comms` briefed with the accepted spec, the current diff, the
-   findings, not the history, and its round, one Herdr integrator, one push.
+   findings, not the history, its round, and the lane's reviewer's pane, the
+   lane's one writer, and one push, its own ([Integrate and advance](#integrate-and-advance)).
    Blockers send the PR back for fix rounds until review finds none, with no
    cap, counted over the whole PR, so neither a main merge nor the merge ask
    restarts the count (spec `#delivery-review`): the first a fix batch, the
@@ -269,12 +297,17 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    brief naming its round. With no blocker,
    the notes marked `Fix in this PR` still go in one last batch, which is no
    fix round (spec `#health-notes`). A batch's head, or a later main merge's,
-   is a candidate too: a fresh reviewer reviews only its fix delta or conflict
+   is a candidate too: the lane's reviewer, or a fresh one once it is closed
+   (step 4), reviews only its fix delta or conflict
    resolution (base = the last reviewed head) plus the surface it touches,
-   starting on the batch commit as its implementer reports it, beside its
-   integration, while the full suite runs again and the capture as the
+   starting as the batch's implementer sends it the pushed commit, with no
+   owner between them (spec `#delivery-review`), or as you send it a main
+   merge's head, while the full suite runs again and the capture as the
    target's QA rules decide; never re-review
-   unchanged code. A commit that only renames or renumbers, such as a
+   unchanged code. A verdict that sends the PR back is no last result: keep
+   your wait on that reviewer, `herdr-await --since <seq> <name>` ([wait
+   recipe](../herdr-comms/SKILL.md#wait-on-an-agent)), and close it only as
+   step 4 says. A commit that only renames or renumbers, such as a
    migration renumbered after main moved, gets the required checks and no
    review. Only a blocker whose only fix changes the behavior or scope the
    accepted spec states stops the rounds: it goes back to shaping, the spec's
@@ -295,12 +328,24 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    pinned to its head, as a background task of your own, so it merges or
    queues the moment they pass, with no receipt, then report the merge (spec
    `#gates-fix`); where CI does not run, merge pinned the moment the box's
-   run on that head passes. Every other PR: its merge ask goes only once
+   run on that head passes. Where the target's CI runs on the PR and no
+   capture runs before its merge, that start is the lane's reviewer's, with
+   the verdict that leaves nothing to fix, pinned to the head it judged and
+   named in that verdict (`agents/code-reviewer.md`, spec `#delivery-green`):
+   start none yourself, and once the PR reads merged, report the merge. Every other PR: its merge ask goes only once
    checks passed on the head it names, its PR body naming that run, never
    while they run. A batch pushed later gets its own wait (step 1), and the
    old chain's pinned merge refuses the moved head. Keep the spec
    issue open until human review or repository automation closes it.
-4. Close each consumed worker with
+4. Close each worker in the turn you take its last result in
+   (`spec/domains/disk.spec.html#close-worktree-consume`): an implementer's is
+   its commit on the lane branch; the lane's reviewer's is the verdict that
+   leaves nothing to fix, once that head's checks have passed and the merge it
+   started on it, if any, has ended; a verdict that sends the PR back is no
+   last result, since it stays for the fix delta
+   (`spec/domains/herdr-transport.spec.html#roles-park`, spec
+   `#delivery-review`), and a delta after its close, such as a conflict's
+   resolution, gets a fresh reviewer. Close with
    `herdr-close TAB | tee -a $(octo-lite-state)/lanes/<lane record name>.handoffs.jsonl`,
    which also ends its detached processes, removes its worktree, and appends its
    closed line and shows it to you, naming the worktrees it removed and kept
@@ -326,15 +371,23 @@ main first, and verify post-merge Linear sync; a repo with a merge queue takes
 the merge as a queue entry. When the merge or queue refuses the head, for a
 conflict (main goes in) or a failure on the combined build (a fix batch), the
 head that leaves merges under the same go, with no fresh ask (spec
-`#gates-merge-check`).
+`#gates-merge-check`). A conflict notice from another lane's owner (spec
+`#delivery-main-moved`) is such a conflict: have an integrator merge main at
+once, its resolution reviewed as a fix delta is ([Review and
+finish](#review-and-finish) step 2), under the same go.
 Failed required checks still block merge until fixed or durably waived through
 a repository-approved path.
 
 The merge completes the worklane only once the PR reads merged, a queue entry
 watched until it merges or the queue refuses it (the head then changes, as
 above): reconcile the PR and worklane state together,
-reconcile the primary Linear issue to Done, file the PR's review notes by the
+reconcile the primary Linear issue to Done, send each conflict notice your
+merge calls for, to the owner of each other open PR of the repository, out of
+draft, that now conflicts with main, naming your merged PR and the conflicting
+files, as `agents/orchestrator.md` says where the lane closes (spec
+`#delivery-main-moved`), file the PR's review notes by the
 [filing rule](../repo-health/SKILL.md#filing-rule), add to the PR body a permalink
 to each report the lane kept outside main, tear down in the close order of
-`agents/orchestrator.md` (report permalinks before review rows, review rows before
-any worker close, lane record archived last; spec `#roles-teardown`), and stop.
+`agents/orchestrator.md` (conflict notices first, report permalinks before review
+rows, review rows before any worker close, lane record archived last; spec
+`#roles-teardown`), and stop.
