@@ -46,7 +46,8 @@
 # in any lane hand-off log of the caller's Herdr session (octo-lite-state),
 # decides; another session's lanes repeat its ids. A live agent under the
 # line's name gets the message; otherwise the agent is resumed first, under the
-# line's name and role, none when it names none, and its pane= is printed: in
+# line's name, role, and operating model, each none when it names none
+# (#transport-resume), and its pane= is printed: in
 # the line's pane, while Herdr still has it, so its id never moves; else, as
 # when its tab was closed, an owner (the lane's name) in a new lane space, a
 # worker in the caller's space (spec/domains/herdr-transport.spec.html
@@ -169,7 +170,11 @@ send() {
   if [[ "$rc" != 0 && "$(code)" == agent_not_found ]] && line="$(parked "$name")"; then
     name="$(jq -r .name <<<"$line")"
     if ! herdr agent get "$name" >/dev/null 2>&1; then
-      resume=(--cwd "$(jq -r .cwd <<<"$line")" --name "$name" --resume "$(jq -r .session <<<"$line")")
+      # As it was launched: with the operating model the line names, none
+      # as none, on each path below (#transport-resume).
+      model="$(jq -r '.operating_model // empty' <<<"$line")"
+      resume=(--cwd "$(jq -r .cwd <<<"$line")" --name "$name" --resume "$(jq -r .session <<<"$line")"
+              ${model:+--operating-model "$model"})
       role=($(jq -r '.role // empty | "--role", .' <<<"$line")) parked_pane="$(jq -r .pane <<<"$line")"
       if herdr pane get "$parked_pane" >/dev/null 2>&1; then
         started="$("$here/herdr-spawn" --pane "$parked_pane" "${role[@]}" "${resume[@]}" -- claude)"

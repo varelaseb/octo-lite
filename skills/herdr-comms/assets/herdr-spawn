@@ -530,14 +530,16 @@ fi
 [[ -n "$provider_session_id" ]] || provider_session_id="herdr:$name"
 
 # What a box restart brings back (herdr-transport.spec.html#transport-restart):
-# the Claude agent now running in the pane, as a parked line would name it, one
-# file per pane in the session's running/ folder, which herdr-close drops when
-# it closes or parks that agent, and octo-lite-start --restore resumes from.
+# the Claude agent now running in the pane, as a parked line would name it, the
+# operating model handed included, one file per pane in the session's running/
+# folder, which herdr-close drops when it closes or parks that agent, and
+# octo-lite-start --restore resumes from.
 if [[ "$kind" == claude ]]; then
   running="$("$octo_state")/running"
   mkdir -p "$running"
-  jq -c --arg pane "$pane" --arg name "$name" --arg role "$role" \
-    '{pane: $pane, name: $name, role: (if $role == "" then null else $role end), cwd, session: .sessionId}' \
+  jq -c --arg pane "$pane" --arg name "$name" --arg role "$role" --arg model "$model" \
+    '{pane: $pane, name: $name, role: (if $role == "" then null else $role end), cwd, session: .sessionId,
+      operating_model: (if $model == "" then null else $model end)}' \
     <<<"$session" >"$running/$pane"
 fi
 
