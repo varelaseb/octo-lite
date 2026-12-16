@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Topics</title>
+<style>
+  body { margin: 0; padding: 40px; font: 16px system-ui, sans-serif; background: #f6f6f4 }
+  .feed { width: 400px; height: 280px; overflow-y: auto; background: #fff }
+  .gap { height: 400px }
+  topic-panel, reel-list { display: block }
+</style>
+<!-- Parts an extension draws inside open shadow roots its script attaches, as TopicFinder for Chrome does. A feed that
+     scrolls, 280 px tall, holds low down, below its bottom, a panel whose root holds a toolbar whose own root holds Save,
+     200 by 48 px, its words in a span; Save pressed turns green. Under the feed, from 340 px down, a list's root holds
+     twelve cards 100 px tall 12 px apart and a tab bar fixed to the screen's bottom, 72 px tall: on a 900 px screen,
+     the fifth card, 788 to 888 px down, shows whole with its middle under the bar. A card pressed turns green. -->
+<div class="feed"><div class="gap"></div><topic-panel></topic-panel></div>
+<reel-list></reel-list>
+<script>
+  const panel = document.querySelector('topic-panel').attachShadow({ mode: 'open' })
+  panel.innerHTML = '<p>Topics</p><tool-bar></tool-bar>'
+  const bar = panel.querySelector('tool-bar').attachShadow({ mode: 'open' })
+  bar.innerHTML = '<style>.save { width: 200px; height: 48px; font: inherit; background: #ddd; border: 0 }'
+    + ' .save.saved { background: #16a34a }</style><button class="save" type="button"><span>Save</span></button>'
+  bar.querySelector('.save').addEventListener('click', e => e.currentTarget.classList.add('saved'))
+
+  const list = document.querySelector('reel-list').attachShadow({ mode: 'open' })
+  list.innerHTML = '<style>main { display: grid; gap: 12px; width: 400px; padding-top: 20px }'
+    + ' .card { height: 100px; font: inherit; background: #fff; border: 1px solid #ccc; border-radius: 8px }'
+    + ' .card.open { background: #16a34a }'
+    + ' .tabs { position: fixed; left: 0; right: 0; bottom: 0; height: 72px; display: flex; background: #fff;'
+    + ' border-top: 1px solid #ccc } .tabs a { flex: 1; display: grid; place-items: center; color: inherit }</style>'
+    + `<main>${Array.from({ length: 12 }, (_, n) => `<button class="card${n === 4 ? ' fifth' : ''}" type="button">Reel ${n + 1}</button>`).join('')}</main>`
+    + '<nav class="tabs"><a href="#home">Home</a><a href="#saved">Saved</a><a href="#you">You</a></nav>'
+  for (const card of list.querySelectorAll('.card')) card.addEventListener('click', () => card.classList.add('open'))
+</script>
