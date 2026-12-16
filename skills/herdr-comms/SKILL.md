@@ -408,6 +408,41 @@ that dies on a rate limit), a lost result is read from the sender's pane when th
 Where a report to the fleet operator goes:
 `spec/domains/herdr-transport.spec.html#transport-operator-reset`.
 
+## Make an ask of the human
+
+```
+herdr-ask LANE FIELDS MESSAGE
+herdr-ask --sent LANE FIELDS
+```
+
+The one step that makes a lane's ask of the human
+(`spec/domains/herdr-transport.spec.html#transport-ask`): it sends the ask to
+the fleet operator and appends the lane's asked gate line
+(`spec/domains/octo-lite.spec.html#handoff-kind-gate`) from the same fields,
+so the line records only a send that went out. `LANE` is the lane record's
+name; `FIELDS` one JSON object with `gate`, `link`, and `verb` and the line's
+other fields as given (`why`, `evidence`, `answers`, on a merge `qa`:
+`spec/domains/octo-lite.spec.html#handoff-gate-context`); `MESSAGE` the ask,
+carrying the link.
+
+The first form sends `MESSAGE` to the operator's pane (`pane` in
+`$(octo-lite-state)/operator.toml`) with `herdr-say` and, on its exit 0,
+appends one line to `$(octo-lite-state)/lanes/LANE.handoffs.jsonl`: `FIELDS`
+plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. The
+second appends the same line with `sent` `native <pane>` and sends nothing: a
+Claude sender runs it once its native send ([Send a report](#send-a-report))
+counts as sent. So an ask goes natively first, then `herdr-ask --sent`; with
+no live Claude session at the operator's pane, or a native send that failed,
+`herdr-ask` with the message.
+
+Exit codes are `herdr-say`'s ([Send a message](#send-a-message)) plus one:
+
+| code | meaning |
+|---|---|
+| 0 | sent, and the line appended |
+| 64 | refused, nothing sent or written: usage, `FIELDS` not one JSON object or without `gate`, `link`, or `verb`, or `MESSAGE` not carrying the link |
+| other | `herdr-say`'s code: not sent, nothing written, stderr naming the ask as not sent; a failed send under Send a report's rule, so a code but 69 is sent again |
+
 ## Wait on an agent
 
 ```
