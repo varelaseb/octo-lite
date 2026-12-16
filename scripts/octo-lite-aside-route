@@ -4,7 +4,7 @@ browser-job route (octo-lite.spec.html#gates-browser-job) on a box set up for
 Aside, linked at $XDG_STATE_HOME/octo-lite/browser-job by onboarding
 (install.spec.html#install-aside-route).
 
-  browser-job [--bound SECONDS] [--answer ID] < message
+  browser-job [--bound SECONDS] [--answer ID | --service NAME] < message
 
 It starts one Aside task on the human's Mac through Aside's relay, Remote
 Control, with the message, prints `aside session <id>` on standard error once
@@ -29,6 +29,22 @@ the message as the sender's answer to the question that ended task ID, and
 continues that task with `aside session resume`, which Aside runs as an exec of
 that session, carrying neither header nor rules again; the route then ends as
 for a new task.
+
+--service NAME sends the message as the box service NAME, a program no agent
+runs, whose job is a task the human started himself at his Mac
+(aside.spec.html#aside-service). No sender is looked up: the header names the
+service and this box in place of an agent, its lane, and the door, and tells
+Aside to ask the human in the task for everything the job needs and wait while
+he takes himself each step only he can take, then go on. Its verdict line is
+`Done` or `Not done: <the step and what it needs>`; a `Question:` anyway ends
+the route as stopped, with no --answer command, since no one answers for a
+service, so --service with --answer is bad usage. A decision he makes in the
+task that the job asks Aside to keep, such as his approval of one payment,
+Aside signs with the door key in the same namespace as one line,
+`octo-lite decision: service NAME <what the job says it decides>: "<his words>"
+(<date>)`, which the report carries and the service checks with ssh-keygen
+against the box's signers file; it names no PR or spec, so
+octo-lite-decision-check reads it as no decision.
 
 The Mac and this box's door address are the [aside] table onboarding records in
 the onboarding file beside the route (install.spec.html#install-aside-sign-in).
@@ -117,17 +133,41 @@ def entries():
     return "\n".join(section).strip() or "This box names no browser agent entries."
 
 
-def prompt(message, box, door, name, lane):
+def prompt(message, box, door, name, lane, service):
     """The task: its header naming who sent it from which box and how Aside
     answers it, Aside's standing rules and the box's entries, the message, and
-    how to reach the box and sign a decision."""
+    how to reach the box and sign a decision. A box service's task
+    (aside.spec.html#aside-service-names) names the service in place of an
+    agent, has Aside ask the human in the task, names no door, and gives the
+    service decision line (#aside-service-decision)."""
     door_ssh = f"ssh -i {KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new {door}"
-    who = (f"the Herdr agent {name}, " + (f"owner of the lane {lane}" if lane else "in no lane") if name
-           else "an agent outside Herdr, whose messages the box's fleet operator takes")
+    sign = (f"to a file holding that line and one newline, run `ssh-keygen -Y sign -f {KEY} -n octo-lite-decision"
+            " <file>`, and send the line, then the whole signature block from `<file>.sig`, each starting a line."
+            " Sign only the human's own pick or words, never a decision you infer.")
     rules = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "../agents/parts/aside.md")).read().strip()
-    return f"""From the box {box} ({door}), through octo-lite's Aside route, at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.
+    when = f"through octo-lite's Aside route, at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC."
+    if service:
+        header = f"""From the box {box}, {when}
+Sent by the box service {service}, for a task the human started himself at his Mac.
+Ask him in this task for everything the job needs, and wait while he takes himself each step only he can take, such as his own sign-in or a code from his phone, then go on. The service takes no message and answers no question: only your final report reaches it."""
+        footer = (f"To keep a decision he makes in this task that the job asks you to keep, such as his approval of"
+                  f" one payment, sign it before you act on it: write its one decision line, `octo-lite decision:"
+                  f" service {service} <what the job says it decides>: \"<his words or pick>\" (<YYYY-MM-DD>)`,"
+                  f" naming no repository, PR, or spec, {sign}")
+    else:
+        who = (f"the Herdr agent {name}, " + (f"owner of the lane {lane}" if lane else "in no lane") if name
+               else "an agent outside Herdr, whose messages the box's fleet operator takes")
+        header = f"""From the box {box} ({door}), {when}
 Sent by {who}.
-Answer it with this task's answer, a question included, and never send the human what is its to answer. Once this task has ended, send it anything through the box's door: run `{f"{door_ssh} {name}" if name else door_ssh}` with your message on its standard input; exit 0 means it landed, anything else says why not.
+Answer it with this task's answer, a question included, and never send the human what is its to answer. Once this task has ended, send it anything through the box's door: run `{f"{door_ssh} {name}" if name else door_ssh}` with your message on its standard input; exit 0 means it landed, anything else says why not."""
+        footer = (f"To send this box anything for no one agent, such as a go the human gives you himself, run"
+                  f" `{door_ssh}` with your message on its standard input: the door hands it to the box's fleet"
+                  " operator. Connect with that key alone, and ask the box for no command but an agent's name.\n"
+                  "To relay a decision of the human's, his pick on an ask or a go he gives you himself, sign it:"
+                  " write its one decision line, `octo-lite decision: <owner/repo> PR #<n> at <full commit>:"
+                  " \"<his words>\" (<YYYY-MM-DD>)`, or with `spec <path> at <full commit>` in place of `PR #<n> at"
+                  f" <full commit>`, {sign}")
+    return f"""{header}
 
 {rules}
 
@@ -137,14 +177,16 @@ Answer it with this task's answer, a question included, and never send the human
 {message}
 
 ---
-To send this box anything for no one agent, such as a go the human gives you himself, run `{door_ssh}` with your message on its standard input: the door hands it to the box's fleet operator. Connect with that key alone, and ask the box for no command but an agent's name.
-To relay a decision of the human's, his pick on an ask or a go he gives you himself, sign it: write its one decision line, `octo-lite decision: <owner/repo> PR #<n> at <full commit>: "<his words>" (<YYYY-MM-DD>)`, or with `spec <path> at <full commit>` in place of `PR #<n> at <full commit>`, to a file holding that line and one newline, run `ssh-keygen -Y sign -f {KEY} -n octo-lite-decision <file>`, and send the line, then the whole signature block from `<file>.sig`, each starting a line. Sign only the human's own pick or words, never a decision you infer.
-{VERDICT}"""
+{footer}
+{verdict_line(service)}"""
 
 
-VERDICT = ("End your answer with a last line of its own: `Done` once what this task asks is done, `Question: <your"
-           " question>` when you need a fact only its sender has, whose answer goes on with this task, else"
-           " `Not done: <why>`.")
+def verdict_line(service):
+    """How the task ends its answer: a box service's task asks its sender nothing."""
+    return ("End your answer with a last line of its own: `Done` once what this task asks is done, "
+            + ("else `Not done: <the step you stopped at and what it needs>`." if service else
+               "`Question: <your question>` when you need a fact only its sender has, whose answer goes on with"
+               " this task, else `Not done: <why>`."))
 
 
 def answered(message, name):
@@ -154,7 +196,7 @@ def answered(message, name):
 {message}
 
 ---
-{VERDICT}"""
+{verdict_line(None)}"""
 
 
 def verdict(answer):
@@ -169,7 +211,9 @@ def verdict(answer):
 def main():
     parser = argparse.ArgumentParser(prog="browser-job", description="Send a job or a message to Aside.")
     parser.add_argument("--bound", type=float, default=12 * 3600, help="seconds to wait in all")
-    parser.add_argument("--answer", metavar="ID", help="answer the question that ended task ID, continuing it")
+    sender_kind = parser.add_mutually_exclusive_group()
+    sender_kind.add_argument("--answer", metavar="ID", help="answer the question that ended task ID, continuing it")
+    sender_kind.add_argument("--service", metavar="NAME", help="send it as the box service NAME, whose task asks the human")
     options = parser.parse_args()
     bound = options.bound
     message = sys.stdin.read().strip()
@@ -188,12 +232,12 @@ def main():
             " fix: install-octo-lite --onboard", 1)
     box = socket.gethostname()
     unreached = lambda why: say(f"Aside could not be reached: {why} within the route's bound of {bound:g}s.", 75)
-    name, lane = sender()
+    name, lane = (None, None) if options.service else sender()
     if options.answer:
         command, text = ["session", "resume", options.answer, "--host", host], answered(message, name)
     else:
         command = ["exec", "--host", host, "--title", f"{box}: {first_line(message)}"[:48]]
-        text = prompt(message, box, door, name, lane)
+        text = prompt(message, box, door, name, lane, options.service)
 
     def online():
         """True or False for the Mac; exits on a refusal or a Mac Aside no longer lists."""
@@ -251,7 +295,7 @@ def main():
         answer += f"\n\nAside's error: {task['error']}"
     answer = answer.strip() or f"Aside's task {id} ended {task['session'].get('status')} with no answer"
     ended = verdict(answer)
-    if ended == "question":
+    if ended == "question" and not options.service:  # no one answers for a service (#aside-service-ends)
         answer += (f"\n\nTo answer Aside's question, write your answer to <answer file>, then run"
                    f" `{shlex.quote(os.path.abspath(sys.argv[0]))} --answer {id} < <answer file>`:"
                    " Aside goes on with this same task, and the route prints its report as for a job.")

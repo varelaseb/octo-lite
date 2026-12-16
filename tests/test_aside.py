@@ -35,6 +35,24 @@ RULES = (ROOT / "agents/parts/aside.md").read_text().strip()
 NONE = "This box names no browser agent entries."
 
 
+def key_pair(tmp: Path, name: str) -> Path:
+    """A door key of a test's own, TMP/NAME and its .pub."""
+    key = tmp / name
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(key)], check=True)
+    return key
+
+
+def signed(tmp: Path, line: str, key: Path) -> str:
+    """LINE and Aside's signature of it, as Aside signs it: the line and one
+    newline, with its door key, in octo-lite's namespace."""
+    file = tmp / "decision.txt"
+    file.write_text(line + "\n")
+    Path(f"{file}.sig").unlink(missing_ok=True)
+    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "octo-lite-decision", str(file)],
+                   check=True, capture_output=True)
+    return f"{line}\n{Path(f'{file}.sig').read_text()}"
+
+
 class StubCase(unittest.TestCase):
     """A temp folder with Aside's stub state, ASIDE_STUB, beside it."""
 
@@ -296,6 +314,111 @@ echo '{agent}'
         self.assertEqual(r.returncode, 1)
         self.assertIn("not set up for Aside", r.stdout)
 
+    # A box service's jobs (#aside-service): the service sure-tasks, which
+    # hands Aside each payment the human starts with a button in his product
+    JOB = ("Pay the invoice from Acme GmbH, 120.00 EUR, from the bank's site, signed in as the human. Keep his"
+           " approval of the payment as `payment to <payee> of <amount>`. Done when the bank shows it submitted.")
+
+    def test_a_box_services_task_names_it_and_the_box_and_no_agent_or_door(self) -> None:
+        # #acceptance-aside-service-job, #aside-service-names: the header names
+        # the service in place of the agent whose pane runs the route, which
+        # it does not look up, and tells Aside to ask the human in the task;
+        # nothing in the task names an agent or the door; the rules and the
+        # entries open it as any task's do
+        self.in_herdr("wL:p2", "ann9-label")
+        self.lane("ann9-label", "wL:p2")
+        (self.tmp / "herdr-bin/herdr").write_text('#!/bin/sh\ntouch "$ASIDE_STUB/herdr-asked"\nexit 1\n')
+        r = self.route(self.JOB, "--service", "sure-tasks")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [task] = self.tasks()
+        before, message, footer = task.split("\n---\n")
+        header = before.split("\n\n")[0]
+        self.assertRegex(header.splitlines()[0], rf"^From the box {re.escape(socket.gethostname())}, through"
+                                                 r" octo-lite's Aside route, at \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$")
+        self.assertEqual(header.splitlines()[1:], [
+            "Sent by the box service sure-tasks, for a task the human started himself at his Mac.",
+            "Ask him in this task for everything the job needs, and wait while he takes himself each step only"
+            " he can take, such as his own sign-in or a code from his phone, then go on. The service takes no"
+            " message and answers no question: only your final report reaches it."])
+        self.assertTrue(before.startswith(f"{header}\n\n{RULES}\n\n{NONE}"), before)
+        self.assertEqual(message.strip(), self.JOB)
+        for named in ("ann9-label", "Herdr", "agent@box.example", "ssh -i", "door:", "fleet operator"):
+            self.assertNotIn(named, task)
+        self.assertFalse((self.stub / "herdr-asked").exists(), "the sender lookup ran for a service")
+        self.assertTrue(footer.endswith("`Done` once what this task asks is done, else `Not done: <the step you"
+                                        " stopped at and what it needs>`."), footer)
+        self.assertNotIn("Question:", footer)
+        args = json.loads((self.stub / "tasks/1.args").read_text())
+        self.assertEqual(args[:5], ["exec", "--host", "stub-mac", "--title", f"{socket.gethostname()}: {self.JOB}"[:48]])
+
+    def test_a_step_the_human_takes_himself_in_a_services_task_asks_the_service_nothing(self) -> None:
+        # #acceptance-aside-service-touch: the code from his phone he enters at
+        # Aside's ask in the task; the route prints the report done, exits zero,
+        # and the service was asked nothing: one task, no question
+        answer = ("Signed in as the human on the bank's site; it asked for a code from his phone, which he entered"
+                  " at my ask in this task.\nSubmitted the payment to Acme GmbH of 120.00 EUR; the bank shows it"
+                  " submitted.\nDone")
+        self.stub_file("answer", answer)
+        r = self.route(self.JOB, "--service", "sure-tasks")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, answer + "\n", "aside session ses_stub1\n"))
+        self.assertEqual(len(self.tasks()), 1)
+
+    def test_a_services_task_stopped_at_a_step_prints_the_step_and_exits_non_zero(self) -> None:
+        # #acceptance-aside-service-stopped, #aside-service-ends: the report
+        # names the step and what it needs, with no command to answer it
+        answer = ("Reached the bank's sign-in; it asks for the human's hardware key, which he did not press.\n"
+                  "Not done: stopped at the bank's sign-in, which needs his press on the hardware key")
+        self.stub_file("answer", answer)
+        r = self.route(self.JOB, "--service", "sure-tasks")
+        self.assertEqual((r.returncode, r.stdout), (1, answer + "\n"), r.stderr)
+
+    def test_a_question_in_a_services_task_ends_the_route_stopped_with_no_answer_command(self) -> None:
+        # #acceptance-aside-service-question, #aside-service-ends: no one
+        # answers for the service, so the report carries no --answer command,
+        # and a service never continues a task: --service with --answer is bad usage
+        answer = "The bank asks which account the payment comes from.\n**Question:** which account?"
+        self.stub_file("answer", answer)
+        r = self.route(self.JOB, "--service", "sure-tasks")
+        self.assertEqual((r.returncode, r.stdout), (1, answer + "\n"), r.stderr)
+        r = self.route("The main account.", "--service", "sure-tasks", "--answer", "ses_stub1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("not allowed with", r.stderr)
+        self.assertEqual(len(self.tasks()), 1)
+
+    def test_a_mac_asleep_past_the_bound_is_not_reached_for_a_service_either(self) -> None:
+        # #acceptance-aside-service-unreached, #aside-service-bound
+        self.stub_file("offline", "1000")
+        r = self.route(self.JOB, "--bound", "1", "--service", "sure-tasks")
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("Aside could not be reached: its Mac stub-mac stayed offline"), r.stdout)
+        self.assertEqual(self.tasks(), [])
+
+    def test_his_approval_in_a_services_task_is_a_signed_decision_the_report_carries(self) -> None:
+        # #acceptance-aside-service-signed, #aside-service-decision: the task
+        # gives the service decision line, the same key and namespace; Aside's
+        # report carries his approval signed, which checks by OpenSSH against
+        # the box's signers file, and which the check of a relayed decision
+        # refuses, since it names no PR or spec: no go at a human gate
+        key = key_pair(self.tmp, "door")
+        pub = Path(f"{key}.pub").read_text().split()
+        signers = self.state / "decision-signers"
+        signers.write_text(f'aside namespaces="octo-lite-decision" {pub[0]} {pub[1]}\n')
+        line = 'octo-lite decision: service sure-tasks payment to Acme GmbH of 120.00 EUR: "approve" (2026-12-16)'
+        self.stub_file("answer", "Asked the human to approve the payment to Acme GmbH of 120.00 EUR; he said approve.\n"
+                                 f"{signed(self.tmp, line, key)}Submitted it; the bank shows it submitted.\nDone")
+        r = self.route(self.JOB, "--service", "sure-tasks")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        [task] = self.tasks()
+        self.assertIn("sign it before you act on it: write its one decision line, `octo-lite decision: service"
+                      ' sure-tasks <what the job says it decides>: "<his words or pick>" (<YYYY-MM-DD>)`, naming no'
+                      " repository, PR, or spec, to a file holding that line and one newline, run `ssh-keygen -Y sign"
+                      " -f ~/.ssh/octo-lite-door -n octo-lite-decision <file>`", task)
+        self.assertNotIn("PR #<n>", task)
+        self.assertIn(f"\n{line}\n-----BEGIN SSH SIGNATURE-----\n", r.stdout)
+        refused = subprocess.run([str(CHECK)], input=r.stdout, capture_output=True, text=True, env=self.env)
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""))
+        self.assertEqual(refused.stderr, f"octo-lite-decision-check: the signed line is not a decision octo-lite reads: {line}\n")
+
 
 class DoorTest(unittest.TestCase):
     """spec/domains/aside.spec.html#aside-door, run as sshd runs it: a bare
@@ -430,19 +553,10 @@ class DecisionCheckTest(unittest.TestCase):
         self.env["XDG_STATE_HOME"] = str(state)
 
     def key_pair(self, name: str) -> Path:
-        key = self.tmp / name
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(key)], check=True)
-        return key
+        return key_pair(self.tmp, name)
 
     def signed(self, line: str, key: Path | None = None) -> str:
-        """LINE and Aside's signature of it, as Aside signs it: the line and
-        one newline, with its door key, in octo-lite's namespace."""
-        file = self.tmp / "decision.txt"
-        file.write_text(line + "\n")
-        Path(f"{file}.sig").unlink(missing_ok=True)
-        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(key or self.key), "-n", "octo-lite-decision",
-                        str(file)], check=True, capture_output=True)
-        return f"{line}\n{Path(f'{file}.sig').read_text()}"
+        return signed(self.tmp, line, key or self.key)
 
     def check(self, text: str, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([str(CHECK), *args], input=text, capture_output=True, text=True,
