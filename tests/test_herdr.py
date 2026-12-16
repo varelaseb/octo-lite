@@ -1489,16 +1489,18 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def progressing(self, of, check, state, stall=20.0, ceiling=600.0):
         # check's first true value while a process of `of`, a tab's tagged
-        # ones, one Popen, or a list of pids, makes progress, in processor
-        # time, however loaded the box; fails naming state, the one not
-        # reached, once none has for `stall` seconds, none left included, or
-        # at `ceiling` (spec/domains/octo-lite.spec.html#acceptance-test-wait-rule).
+        # ones or one Popen, makes progress, in processor time, however loaded
+        # the box; fails naming state, the one not reached, once none has for
+        # `stall` seconds, none left included, or at `ceiling`
+        # (spec/domains/octo-lite.spec.html#acceptance-test-wait-rule).
         start = moved = time.monotonic()
         ran = {}
         while not (v := check()):
-            now = time.monotonic()
-            pids = self.tagged_pids(of) if isinstance(of, str) else of if isinstance(of, list) else [of.pid]
+            pids = self.tagged_pids(of) if isinstance(of, str) else [of.pid]
             cpu = {pid: ns for pid in pids if (ns := self.ran(pid)) is not None}
+            # Timed at the reads, not before the scan: on a starved box one
+            # scan of /proc takes seconds, which are no stall of `of`.
+            now = time.monotonic()
             if any(ns > ran.get(pid, -1) for pid, ns in cpu.items()):
                 moved = now
             ran.update(cpu)
@@ -3398,22 +3400,22 @@ class HerdrWrapperTest(unittest.TestCase):
         tmpdir = Path(self.tmp.name) / "tmp"
         tmpdir.mkdir()
         agent = '{"result":{"agent":{"pane_id":"w1:p1","agent_status":"idle"}}}'
+        # A tab no script reads tags the send's whole tree, herdr-say and its
+        # children included, so the waits read its progress.
+        tab = f"w1:t-{uuid.uuid4()}"
         with tempfile.TemporaryFile() as err:
             p = subprocess.Popen([str(WAKE), "send", "w9:p2", "a.spec.html", "hand-off ready"],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-                                 env={**self.env, "FAKE_START_GATE": str(gate), "TMPDIR": str(tmpdir),
+                                 env={**self.env, "HERDR_TAB_ID": tab, "FAKE_START_GATE": str(gate), "TMPDIR": str(tmpdir),
                                       **self.replying(*["rate_limit"] * 9), "FAKE_AGENT_GET": agent},
                                  start_new_session=True)
-            for _ in range(100):
-                if "agent start" in self.calls():
-                    break
-                time.sleep(0.1)
+            self.progressing(tab, lambda: "agent start" in self.calls(), "the send never started")
             self.assertIsNone(p.poll(), "send returned before its herdr-say ended")
             send = Path(f"/proc/{p.pid}/task/{p.pid}/children").read_text().split()
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
         gate.touch()
-        self.progressing(send, lambda: not any(self.running(pid) for pid in send), "the killed send's resume never ended")
+        self.progressing(tab, lambda: not any(self.running(pid) for pid in send), "the killed send's resume never ended")
         self.assertEqual(list(tmpdir.iterdir()), [], "a file left by the killed send or its resume")
         self.assertIn("agent prompt w1:p1 hand-off ready", self.calls())
         self.assertEqual(self.sends_to("w1:p1"), 9)
