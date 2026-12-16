@@ -91,14 +91,15 @@ Do not create extra workflow labels unless the operator explicitly asks.
 ## Merge And Linear Sync
 
 - Merging to the main branch is the lane owner's step; no worker and no fleet
-  operator merges, no agent decides acceptance, and no agent merges unaccepted
-  work. Which PRs wait on the human is octo-lite spec `#gates-list` alone: a
-  fix PR, or one whose QA the target's QA rules skip, merges once its review is
-  clear and its required checks pass on its head, with no receipt, and you
-  report the merge after (spec `#gates-fix`); every other PR merges only on its
-  delivered-work receipt on the PR, never on a message's words (spec
-  `#acceptance-receipt`). Required failed checks remain blockers until fixed or
-  durably waived through a repository-approved path.
+  operator merges, no agent decides acceptance of delivered work, of a spec
+  only the fleet operator where spec `#gates-judgement` lets it, and no agent
+  merges unaccepted work. Which PRs wait on the human is octo-lite spec
+  `#gates-list` alone: a fix PR, or one whose QA the target's QA rules skip,
+  merges once its review is clear and its required checks pass on its head,
+  with no receipt, and you report the merge after (spec `#gates-fix`); every
+  other PR merges only on its delivered-work receipt on the PR, never on a
+  message's words (spec `#acceptance-receipt`). Required failed checks remain
+  blockers until fixed or durably waived through a repository-approved path.
 - The receipt: for an Accept and merge hand-off on its QA evidence you record
   it, written first with your file tool to `<receipt file>` in your scratch
   folder, `<accepted sha>` the head the merge ask named; a go the fleet operator

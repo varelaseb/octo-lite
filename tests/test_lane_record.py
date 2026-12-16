@@ -436,11 +436,30 @@ class LaneRecordTests(unittest.TestCase):
         fields = set(re.findall(r"<code>(\w+)</code>", asks))
         kinds = re.search(r"<code>kind</code> \((.*?)\)", asks).group(1).replace(" or ", " ").split(", ")
         block = next(b for b in re.findall(r"```toml\n(.*?)```", raw, flags=re.DOTALL) if "[[ask]]" in b)
-        queue = tomllib.loads(block)["ask"]
+        doc = tomllib.loads(block)
+        queue = doc["ask"]
         for ask in queue:
             self.assertLessEqual(set(ask), fields)
             self.assertIn(ask["kind"], kinds)
             self.assertTrue(ask["text"])
+        # spec #roles-judgement-list, #acceptance-judgement-list-number, -coming,
+        # -gates, -ahead, -number-kept: the queue is the judgement list, due and
+        # coming asks numbered one past `last`, never reused; the example holds one
+        # of each, due first then coming soonest first; the human answers by number
+        # and sees the list per project; coming asks come from owners' ETA reports,
+        # a brief naming only path gates.
+        self.assertIn("last", doc)
+        numbers = [ask["n"] for ask in queue]
+        self.assertEqual(len(set(numbers)), len(numbers))
+        self.assertGreaterEqual(doc["last"], max(numbers))
+        etas = [ask.get("eta") for ask in queue]
+        self.assertIn(None, etas)
+        self.assertTrue(any(etas))
+        self.assertEqual(etas, [e for e in etas if e is None] + sorted(e for e in etas if e))
+        for eta in filter(None, etas):
+            self.assertRegex(eta, UTC)
+        for ask in queue:
+            self.assertEqual(ask["answers"][0].keys(), {"answer", "line"})
 
     def complaint_fields(self, anchor: str) -> set[str]:
         # The fields a complaint row of the spec's hand-off tables declares.
@@ -538,9 +557,6 @@ class LaneRecordTests(unittest.TestCase):
         text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)
-        self.assertIn("asks the human again none of the asks its queue holds (Writing to the human): your reply to an "
-                      "answer in your pane names the ask it settles, and acts on it", text)
-        self.assertIn("its asks queue, which holds the asks put to the human and not yet answered", text)
         self.assertIn("It is no rules store: a standing direction", text)
         self.assertIn("It reaches the rest, and you, once that change merges, as a contract change", text)
 
