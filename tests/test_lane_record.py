@@ -189,7 +189,7 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIsNotNone(body, "addendum receipt body is missing")
         html = SPEC.read_text(encoding="utf-8")
         # The example quotes text the anchor it names really states.
-        quoted = "the lane owner reads the delivered-work receipt on its PR"
+        quoted = "it reads the delivered-work receipt on its PR"
         self.assertIn(quoted, re.search(r'<p data-anchor="gates-merge-check".*?</p>', html, flags=re.DOTALL).group(0))
         fill = {
             "<full repository path>": "spec/domains/octo-lite.spec.html",
