@@ -614,6 +614,38 @@ class LaneRecordTests(unittest.TestCase):
                       "prototype round runs (spec `#delivery-implement`).",
                       " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split()))
 
+    def test_implementer_reports_only_once_the_affected_tests_pass(self) -> None:
+        # spec #roles-affected-run, #delivery-path, #acceptance-affected-run-(remote,
+        # box, fix, brief, ci): the implementer contract carries the rule, the skill
+        # states it where it briefs an implementer, a ticket's or a fix batch's, and
+        # every implementer brief names the target's remote test runner or none.
+        def read(path: str) -> str:
+            return " ".join((ROOT / path).read_text(encoding="utf-8").split())
+
+        worker = read("agents/implementer.md")
+        rule = ("Report a commit, a ticket's or a fix batch's, only once the tests its change affects pass on it "
+                "(spec `#roles-affected-run`; which tests, `#roles-load`)")
+        self.assertIn(rule, worker)
+        self.assertIn("Where the target `AGENTS.md` names a remote test runner, run them there, off the box, under "
+                      "no box lock, started as the [every-role part](parts/every-role.md) starts a test, under a "
+                      "time limit, stopped only through its own record; where it names none, on the box outside "
+                      "the box lock, as a ticket's own tests run.", worker)
+        self.assertIn("the affected tests' run, where it ran, the remote test runner or the box, and its result "
+                      "(spec `#roles-affected-run`)", worker.split("## Output", 1)[1])
+        skill = read("skills/implement-spec/SKILL.md")
+        names = "names the remote test runner the target `AGENTS.md` names, or that it names none"
+        step3 = re.search(r" 3\. (.*?) 4\. ", skill[skill.index("## Herdr workers"):]).group(1)
+        self.assertIn("Name the remote test runner the target `AGENTS.md` names, or that it names none, for the "
+                      "tests the ticket's change affects", step3)
+        validation = skill[skill.index("## Validation"):skill.index("## Review and finish")]
+        self.assertIn("Its implementer, a ticket's or a fix batch's, reports its commit only once those tests pass "
+                      "on it, run on the remote test runner the target `AGENTS.md` names, off the box and under no "
+                      "box lock, else on the box outside the lock", validation)
+        self.assertIn(f"and {names}, for the tests the change affects (spec `#roles-affected-run`)", validation)
+        step2 = re.search(r" 2\. (.*?) 3\. ", skill[skill.index("## Review and finish"):]).group(1)
+        self.assertIn(f"The batch's brief {names}, as every implementer brief does", step2)
+        self.assertNotIn("roles-affected-run", read("agents/code-reviewer.md"))
+
     def test_integrator_works_in_the_lane_worktree_holding_its_branch(self) -> None:
         # ANN-2144 item 5: a branch is checked out in one worktree, so the
         # integrator works where the lane worktree holds it, and the owner writes
