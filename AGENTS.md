@@ -85,6 +85,8 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
 
 - Check Markdown and TOML syntax after edits.
 - Run `python3 -m unittest tests.test_herdr` after changing the Herdr wrappers.
+- Tests wait on state, never the clock:
+  `spec/domains/octo-lite.spec.html#acceptance-test-wait-rule`.
 - The suite drives the round video recorder in a browser: once per clone, run
   `npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install chromium`
   at the clone root; the variable keeps every browser already on the box,
