@@ -114,7 +114,7 @@ Any failure closes the tab, so a failed spawn never leaves an orphan.
 `assets/herdr-spawn`'s:
 
 ```
-herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
+herdr-spawn --pane PANE --name NAME [--role ROLE] [--operating-model FILE] --resume SESSION -- claude
 ```
 
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
@@ -129,8 +129,8 @@ new place: an owner through `octo-lite-start --cwd WORKTREE --name LANE
 
 After a box restart, `octo-lite-start --restore`, which octo-lite's Herdr
 plugin runs, resumes in its pane each Claude agent `herdr-spawn` started that
-`herdr-close` neither closed nor parked
-(`spec/domains/herdr-transport.spec.html#transport-restart`).
+`herdr-close` neither closed nor parked, each with the operating model it ran
+with (`spec/domains/herdr-transport.spec.html#transport-restart`).
 
 ## Close an agent or a lane space
 
@@ -203,7 +203,8 @@ the tab ends the tests and the teller and sends nothing. It closes nothing: the 
 its tab and space under its id, the agent's scratch folder stays, and what the
 agent started apart from its terminal, as the every-role part starts a
 server, runs on until the tab closes. Herdr then lists no agent in
-the pane. Prints one parked line (`at kind pane name role cwd session`) on
+the pane. Prints one parked line
+(`spec/domains/octo-lite.spec.html#handoff-kind-parked`) on
 stdout and nothing else. The role is the session record's, else the one a
 worker's spawn name `<role>-<ticket>` carries, a numbered one's with its number
 dropped (`scientist1-ann-64`: `scientist`). The parker appends the line: the
@@ -341,7 +342,9 @@ confirms.
 A target Herdr does not find may be parked. The latest parked line naming it,
 by pane or name, in any lane hand-off log in `$lanes` decides: a live agent
 under the line's name gets the message; otherwise the agent is resumed under
-the line's name and role, none when it names none, in the line's pane while
+the line's name, role, and operating model
+(`spec/domains/herdr-transport.spec.html#transport-resume`), each none when it
+names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
@@ -404,6 +407,41 @@ that dies on a rate limit), a lost result is read from the sender's pane when th
 
 Where a report to the fleet operator goes:
 `spec/domains/herdr-transport.spec.html#transport-operator-reset`.
+
+## Make an ask of the human
+
+```
+herdr-ask LANE FIELDS MESSAGE
+herdr-ask --sent LANE FIELDS
+```
+
+The one step that makes a lane's ask of the human
+(`spec/domains/herdr-transport.spec.html#transport-ask`): it sends the ask to
+the fleet operator and appends the lane's asked gate line
+(`spec/domains/octo-lite.spec.html#handoff-kind-gate`) from the same fields,
+so the line records only a send that went out. `LANE` is the lane record's
+name; `FIELDS` one JSON object with `gate`, `link`, and `verb` and the line's
+other fields as given (`why`, `evidence`, `answers`, on a merge `qa`:
+`spec/domains/octo-lite.spec.html#handoff-gate-context`); `MESSAGE` the ask,
+carrying the link.
+
+The first form sends `MESSAGE` to the operator's pane (`pane` in
+`$(octo-lite-state)/operator.toml`) with `herdr-say` and, on its exit 0,
+appends one line to `$(octo-lite-state)/lanes/LANE.handoffs.jsonl`: `FIELDS`
+plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. The
+second appends the same line with `sent` `native <pane>` and sends nothing: a
+Claude sender runs it once its native send ([Send a report](#send-a-report))
+counts as sent. So an ask goes natively first, then `herdr-ask --sent`; with
+no live Claude session at the operator's pane, or a native send that failed,
+`herdr-ask` with the message.
+
+Exit codes are `herdr-say`'s ([Send a message](#send-a-message)) plus one:
+
+| code | meaning |
+|---|---|
+| 0 | sent, and the line appended |
+| 64 | refused, nothing sent or written: usage, `FIELDS` not one JSON object or without `gate`, `link`, or `verb`, or `MESSAGE` not carrying the link |
+| other | `herdr-say`'s code: not sent, nothing written, stderr naming the ask as not sent; a failed send under Send a report's rule, so a code but 69 is sent again |
 
 ## Wait on an agent
 
