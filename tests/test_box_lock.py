@@ -3,9 +3,11 @@ for, in line, merge-path jobs first, short jobs beside them, while each
 one's share of memory is free, tells a waiting job its place, the jobs
 ahead of it, and what it waits on, tells a job the commit it starts on,
 pins each job to its CPUs and tells it their count, runs it at the lowest
-CPU priority, holds each job to its memory limit, passes a stop on to
-its job, runs a nested job at once on its outer job's CPUs under its
-limit, caps the jobs naming a resource, keeps jobs of an earlier lock
+CPU priority, holds each job to its memory limit, a browser it starts
+too, passes a stop on to its job and leaves a Ctrl-C to it however soon
+either lands, ends a job held to a limit that does not succeed whole,
+runs a nested job at once on its outer job's CPUs under its limit,
+caps the jobs naming a resource, keeps jobs of an earlier lock
 and a job that locks heavy.lock whole safe, and is also box-heavy. Spec:
 spec/domains/box-lock.spec.html, every criterion, one test each. Real flocks
 and memory limits under a temporary XDG_STATE_HOME; the lock's CPU count
@@ -69,12 +71,19 @@ GROW = ("python3 -c 'import os, sys; open(sys.argv[1] + \".grown\", \"w\").write
         "open(\"/proc/self/comm\").read().strip() + \" \" + str(os.getpid())); b\"x\" * 3 * 10**8' \"$0\"")
 BEFORE = "93d480f"  # the lock as octo-lite ran it before merge-path jobs lined up first
 MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside the rest
+# A command run in a scope of its own of the user's service manager: a lock run
+# so that ended its own cgroup, as it ends a job's, would end that scope alone.
+SCOPED = ["systemd-run", "--user", "--scope", "--quiet", "--"]
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
 REAL = os.cpu_count()
 # The lock run on a box of argv[2] CPUs with the free memory in meminfo file
 # argv[3], each fake CPU pinned as a real one, CPU i as i modulo the machine's,
 # its kernel's log at TEST_KMSG where that is set, and its clock read ahead by
-# the seconds the file TEST_CLOCK holds where that is.
+# the seconds the file TEST_CLOCK holds where that is. Where TEST_START is set,
+# "SIGNAL PREFIX", a signal lands as the job starts, once Popen returns and
+# before the lock knows its job, PREFIX.job getting the job's pid: INT, a
+# Ctrl-C, reaches the lock's process group, as at a terminal, once the job says
+# it runs in PREFIX.ran; TERM, a stop, the lock alone, as kill sends it, at once.
 BOX = """
 import os, sys, time
 from importlib.machinery import SourceFileLoader
@@ -90,6 +99,17 @@ if "TEST_KMSG" in os.environ:
 if "TEST_CLOCK" in os.environ:
     now, ahead = time.time, Path(os.environ["TEST_CLOCK"])
     time.time = lambda: now() + float(ahead.read_text())
+if "TEST_START" in os.environ:
+    import signal, subprocess, types
+    sig, prefix = os.environ["TEST_START"].split(" ", 1)
+    def started(*args, **kwargs):
+        job = subprocess.Popen(*args, **kwargs)
+        Path(prefix + ".job").write_text(str(job.pid))
+        while sig == "INT" and not Path(prefix + ".ran").exists():
+            time.sleep(0.02)
+        os.kill(0 if sig == "INT" else os.getpid(), signal.Signals["SIG" + sig])
+        return job
+    lock.subprocess = types.SimpleNamespace(**{**vars(subprocess), "Popen": started})  # the job's alone
 real, pin = os.cpu_count(), os.sched_setaffinity
 os.sched_setaffinity = lambda pid, ids: pin(pid, {i % real for i in ids})
 sys.exit(lock.main(sys.argv[4:]))
@@ -106,6 +126,11 @@ UNTIL_END = 'until [ -e "$0.end" ]; do sleep 0.02; done'
 JOB = f"{RECORD}; {UNTIL_END}"
 # A heavy job that leaves a server running as it ends, until the test ends it.
 SERVER = '(until [ -e "$0.end" ]; do sleep 0.02; done) & echo $! >"$0.server"; touch "$0.ran"'
+# A heavy job whose test starts a service in a process group and session of its
+# own, as annotateanything's fixtures/agent-box.py does, recording its pid, then
+# runs until the test ends it.
+SERVICE = ('setsid sh -c \'echo $$ >"$0.service"; exec sleep 600\' "$0" & '
+           f'until [ -s "$0.service" ]; do sleep 0.02; done; touch "$0.ran"; {UNTIL_END}')
 # A heavy job that cleans up on Ctrl-C, taking a while, then exits 5.
 TRAP = ('trap \'sleep 1; touch "$0.cleaned"; exit 5\' INT; touch "$0.ran"; '
         'until [ -e "$0.end" ]; do sleep 0.02; done')
@@ -130,6 +155,28 @@ for child in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()
     os.waitpid(int(child), 0)
 sys.exit(3)
 """
+
+
+def chromium() -> str | None:
+    """A Chromium on this box, CHROME_PATH's or the one this clone's browser
+    driver installs, as CI's does, else None."""
+    if path := os.environ.get("CHROME_PATH"):
+        return path
+    run = subprocess.run(["node", "-e", "console.log(require('playwright-core').chromium.executablePath())"],
+                         cwd=ROOT, capture_output=True, text=True)
+    return run.stdout.strip() if run.returncode == 0 and Path(run.stdout.strip()).exists() else None
+
+
+def naming(text: str) -> list[int]:
+    """The processes whose command line names text."""
+    found = []
+    for proc in Path("/proc").iterdir():
+        try:
+            if proc.name.isdigit() and text.encode() in (proc / "cmdline").read_bytes():
+                found.append(int(proc.name))
+        except OSError:  # ended as it is read
+            pass
+    return found
 
 
 def ctrl_c_default() -> None:
@@ -709,6 +756,86 @@ class LimitTest(BoxLockCase):
         self.end("other")  # the CPUs come free
         self.assertNotEqual(lock.wait(FAULT), 0, "the command fails")
         self.assertEqual(self.ran("mine"), [])
+
+    def service(self, name: str) -> int:
+        """The service job name's test started, ended as the test ends should it run on."""
+        pid = int(self.read(name, "service"))
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+        return pid
+
+    def test_a_stopped_job_ends_whole_a_service_its_test_started_included(self):
+        # #acceptance-lock-stop-whole
+        self.start("mine", job=SERVICE)
+        self.wait_ran("mine")
+        self.holds("mine")
+        service = self.service("mine")
+        self.jobs["mine"].send_signal(signal.SIGTERM)
+        self.assertEqual(self.jobs["mine"].wait(FAULT), -signal.SIGTERM, "as its job, ended by the stop")
+        self.assertFalse(alive(service), "the service ends with the job")
+
+    def test_a_job_cut_at_its_time_limit_ends_whole_a_service_its_test_started_included(self):
+        # #acceptance-lock-end-cut: the job's time limit, timeout's, reached as
+        # timeout's own timer reaches it, by SIGALRM, never by the clock
+        mine = self.tmp / "mine"
+        self.spawn("mine", self.lock("timeout", "-k", "10s", "600", "sh", "-c", f'echo $PPID >"$0.timeout"; {SERVICE}',
+                                     str(mine)), cwd=self.tmp)
+        self.wait_ran("mine")
+        self.holds("mine")
+        service = self.service("mine")
+        os.kill(int(self.read("mine", "timeout")), signal.SIGALRM)
+        self.assertEqual(self.jobs["mine"].wait(FAULT), 124, "as its job, cut")
+        self.assertFalse(alive(service), "the service ends with the job")
+
+    def test_a_browser_the_job_starts_runs_held_to_its_limit_and_ends_with_it(self):
+        # #acceptance-lock-end-browser: Chromium, which asks the service
+        # manager over the session bus it is told for a unit of its own
+        if not (chrome := chromium()):
+            self.skipTest("no Chromium on this box")
+        profile = str(self.tmp / "mine.profile")
+        self.addCleanup(lambda: [os.kill(pid, signal.SIGKILL) for pid in naming(profile)])  # should one run on
+        self.start("mine", job=f'cat /proc/self/cgroup >"$0.cgroup"; {shlex.quote(chrome)} --headless --no-sandbox '
+                               f'--remote-debugging-port=0 --user-data-dir="$0.profile" about:blank & '
+                               f'touch "$0.ran"; {UNTIL_END}')
+        self.wait_ran("mine")
+        self.holds("mine")
+        port, deadline = self.tmp / "mine.profile/DevToolsActivePort", time.monotonic() + FAULT
+        while not (port.exists() and port.read_text()):  # the browser up
+            self.assertIsNone(self.jobs["mine"].poll(), "the job ended before its browser listened")
+            self.assertLess(time.monotonic(), deadline, "the browser never listened")
+            time.sleep(0.02)
+        browser = naming(profile)
+        self.assertTrue(browser)
+        self.assertEqual({pid: Path(f"/proc/{pid}/cgroup").read_text().strip() for pid in browser},
+                         dict.fromkeys(browser, self.read("mine", "cgroup")), "every process in the job's scope")
+        self.jobs["mine"].send_signal(signal.SIGTERM)
+        self.jobs["mine"].wait(FAULT)
+        self.assertEqual([pid for pid in browser + naming(profile) if alive(pid)], [],
+                         "none runs once the command ends")
+
+    def stopped_as_it_starts(self, *scope: str) -> None:
+        """Job mine, waiting first in line for the CPUs job other holds, is
+        stopped as it starts, once other ends: once its command ends, no process
+        of mine runs (#acceptance-lock-stop-start)."""
+        self.start("other", "--cores", "4", cpus=4)
+        self.wait_ran("other")
+        self.env["TEST_START"] = f"TERM {self.tmp / 'mine'}"
+        self.spawn("mine", [*scope, *self.boxed("mine", "--cores", "4", cpus=4)], cwd=self.tmp)
+        self.wait_on("mine", "heavy-line.lock")
+        self.end("other")  # the CPUs come free
+        self.jobs["mine"].wait(FAULT)
+        self.assertFalse(alive(int(self.read("mine", "job"))), "no process of the job runs")
+
+    def test_a_stop_as_the_job_starts_leaves_no_process_of_it_held_to_a_limit(self):
+        # the lock in a scope of its own: its job ends before reaching its own
+        if subprocess.run([*SCOPED, "true"], capture_output=True).returncode:
+            self.skipTest("no user service manager to run the lock in")
+        self.stopped_as_it_starts(*SCOPED)
+        self.holds("mine")
+
+    def test_a_stop_as_the_job_starts_leaves_no_process_of_it_held_to_no_limit(self):
+        # no user service manager to reach, as #acceptance-lock-limit-none
+        self.env = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
+        self.stopped_as_it_starts()
 
 
 class MergeTest(BoxLockCase):
@@ -1316,21 +1443,37 @@ class SignalTest(BoxLockCase):
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_ran("job")
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C, to the command's process group
-        self.assertEqual(proc.wait(10), 5)
+        self.assertEqual(proc.wait(FAULT), 5)
         self.assertTrue((self.tmp / "job.cleaned").exists(), "the job finished its cleanup")
         self.assertNotIn("Traceback", (self.tmp / "job.out").read_text())
 
     def test_a_script_stops_on_a_job_ended_by_ctrl_c(self):
         # #lock-recipe: ends as the job ended, killed by Ctrl-C too, so bash
-        # stops its script as with no wrapper
-        script = ('"$0" sh -c \'touch "$0.ran"; exec sleep 5\' "$1"; '
-                  '"$0" true; echo second-ran')
+        # stops its script as with no wrapper; the job runs until the Ctrl-C
+        # ends it, however long that takes to land
+        job = f'touch "$0.ran"; {UNTIL_END}'
+        script = f'"$0" sh -c {shlex.quote(job)} "$1"; "$0" true; echo second-ran'
         proc = self.spawn("job", ["bash", "-c", script, str(LOCK), str(self.tmp / "job")],
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_ran("job")
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C, to the script's process group
-        self.assertEqual(proc.wait(10), -signal.SIGINT)
+        self.assertEqual(proc.wait(FAULT), -signal.SIGINT)
         self.assertNotIn("second-ran", (self.tmp / "job.out").read_text())
+
+    def test_a_ctrl_c_as_the_job_starts_is_the_jobs_to_end_on(self):
+        # #acceptance-lock-ctrl-c-start: a box of 4 CPUs, all held; the Ctrl-C
+        # lands once the agent's job runs, before its lock knows it
+        self.start("other", "--cores", "4", cpus=4)
+        self.wait_ran("other")
+        self.env["TEST_START"] = f"INT {self.tmp / 'mine'}"
+        lock = self.spawn("mine", self.boxed("mine", "--cores", "4", cpus=4, job=TRAP), cwd=self.tmp,
+                          start_new_session=True, preexec_fn=ctrl_c_default)
+        self.wait_on("mine", "heavy-line.lock")
+        self.end("other")  # the CPUs come free
+        out = (lock.wait(FAULT), self.read("mine", "out"))
+        self.assertEqual(out[0], 5, out[1])  # as its job ended
+        self.assertTrue((self.tmp / "mine.cleaned").exists(), "the job finished its cleanup")
+        self.assertFalse(alive(int(self.read("mine", "job"))), "no process of the job runs")
 
     def killed_by(self, sig: int) -> None:
         """A job killed by sig, whose disposition no one can set, kills the
