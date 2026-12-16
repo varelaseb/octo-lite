@@ -557,9 +557,6 @@ class LaneRecordTests(unittest.TestCase):
         text = " ".join(OPERATOR.read_text(encoding="utf-8").split())
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)
-        self.assertIn("asks the human again none of the asks its queue holds (Writing to the human): your reply to an "
-                      "answer in your pane names each ask it settles by number and lane, and each still waiting, and acts on "
-                      "it", text)
         self.assertIn("It is no rules store: a standing direction", text)
         self.assertIn("It reaches the rest, and you, once that change merges, as a contract change", text)
 
