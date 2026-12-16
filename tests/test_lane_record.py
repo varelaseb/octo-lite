@@ -163,6 +163,7 @@ class LaneRecordTests(unittest.TestCase):
         fetch, prove = "`git fetch origin <branch>`", "`git merge-base --is-ancestor <commit> origin/<branch>`"
         for rel, steps in {
             "agents/orchestrator.md": (fetch, prove),
+            "agents/implementer.md": (fetch, prove),
             "agents/integrator.md": (fetch, prove.replace("<commit>", "<head>")),
             "agents/meta-operator.md": ("git fetch origin <branch> && " + prove.strip("`") + " &&\ngh pr comment",),
             "skills/push/SKILL.md": (fetch, prove),
@@ -371,7 +372,8 @@ class LaneRecordTests(unittest.TestCase):
         step2 = re.search(r" 2\. (.*?) 3\. ", skill[skill.index("## Review and finish"):]).group(1)
         for phrase in ("Every finding on one head, the verdict's blockers and its notes marked `Fix in this PR`, "
                        "the suite's failures, the capture's code faults, and your own, goes into one fix batch",
-                       "the findings, not the history, and its round, one Herdr integrator, one push",
+                       "the findings, not the history, its round, and the lane's reviewer's pane, the lane's one "
+                       "writer, and one push, its own",
                        "Blockers send the PR back for fix rounds until review finds none, with no cap, counted over "
                        "the whole PR, so neither a main merge nor the merge ask restarts the count",
                        "the second a fresh step-back pass",
@@ -380,10 +382,13 @@ class LaneRecordTests(unittest.TestCase):
                        "the rounds: it goes back to shaping, the spec's review link naming that change",
                        "no other blocker goes to the human",
                        "With no blocker, the notes marked `Fix in this PR` still go in one last batch, which is no fix round",
-                       "A batch's head, or a later main merge's, is a candidate too: a fresh reviewer reviews "
-                       "only its fix delta or conflict resolution",
-                       "starting on the batch commit as its implementer reports it, beside its integration, "
+                       "A batch's head, or a later main merge's, is a candidate too: the lane's reviewer, or a "
+                       "fresh one once it is closed (step 4), reviews only its fix delta or conflict resolution",
+                       "starting as the batch's implementer sends it the pushed commit, with no owner between them "
+                       "(spec `#delivery-review`), or as you send it a main merge's head, "
                        "while the full suite runs again",
+                       "A verdict that sends the PR back is no last result: keep your wait on that reviewer, "
+                       "`herdr-await --since <seq> <name>`",
                        "A commit that only renames or renumbers",
                        "gets the required checks and no review"):
             self.assertIn(phrase, step2)
@@ -758,6 +763,77 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("then the link to its QA bundle, then the PR body's See it lines",
                       read("skills/implement-spec/SKILL.md"))
         self.assertNotIn("See it", read("agents/code-reviewer.md"))
+
+    def test_fix_cycle_one_writer_staying_reviewer_reviewer_starts_merge(self) -> None:
+        # spec #delivery-one-writer, #delivery-path, #delivery-review, #delivery-green,
+        # #delivery-main-moved, #delivery-single-ticket, #health-notes, #gates-fix,
+        # #acceptance-fix-one-writer, #acceptance-fix-batch-pushed, #acceptance-fix-reviewer-stays,
+        # #acceptance-fix-delta-direct, #acceptance-fix-reviewer-merges, #acceptance-main-moved-notice; herdr-transport
+        # #roles-park; disk #close-worktree-consume: the lane's one writer pushes its own
+        # commit, the candidate's reviewer stays through the rounds and starts the merge it
+        # clears, the owner closes a worker on its last result, and a merge tells the lanes
+        # it puts in conflict.
+        def read(path: str) -> str:
+            return " ".join((ROOT / path).read_text(encoding="utf-8").split())
+
+        worker = read("agents/implementer.md")
+        self.assertIn("Briefed as the lane's one writer, the implementer of a one-ticket lane or of a fix batch (spec "
+                      "`#delivery-one-writer`): once your tests pass on your commit, push it onto the lane branch "
+                      "yourself as a fast-forward, `git push origin HEAD:<lane branch>`", worker)
+        self.assertIn("In a one-ticket lane, first merge main into your branch, the lane's one main merge, so your "
+                      "push is the lane's candidate, and mark the PR ready as you push, `gh pr ready <pr>`", worker)
+        self.assertIn("A fix batch's implementer sends the pushed commit to the lane's reviewer too", worker)
+        self.assertIn("except as the lane's one writer (Rules)", worker.split("## Never", 1)[1])
+        self.assertIn("a one-ticket lane's implementer and a fix batch's push their own commit, with no integrator "
+                      "(spec `#delivery-one-writer`)", read("agents/integrator.md"))
+        reviewer = read("agents/code-reviewer.md")
+        for phrase in ("You are the lane's reviewer through its PR's rounds (spec `#delivery-review`)",
+                       "its implementer sends you the batch's pushed commit, with no owner between, and you review "
+                       "that delta yourself",
+                       "A verdict that sends the PR back is no last report (herdr-transport spec `#roles-park`)",
+                       "Never write a fix, since you judge no work you produced.",
+                       "With the verdict that leaves nothing to fix, when your brief says the PR merges with no merge "
+                       "ask and the target's CI runs on it and no capture runs before its merge, start its merge "
+                       "yourself, pinned to the head you judged, [set to run once its checks pass]"
+                       "(../skills/octo-lite-github/SKILL.md#merge-and-linear-sync)",
+                       "otherwise the owner starts it",
+                       "- Edit, commit, or push; merge, but by the pinned merge you start (Rules)."):
+            self.assertIn(phrase, reviewer)
+        skill = read("skills/implement-spec/SKILL.md")
+        self.assertIn("one implementer in its own worktree, the lane's one writer, which pushes its own commit", skill)
+        integrate = skill[skill.index("## Integrate and advance"):skill.index("## Validation")]
+        for phrase in ("An integrator runs only where writers run side by side (spec `#delivery-one-writer`)",
+                       "pushes its own commit onto the lane branch as a fast-forward once its tests pass, with no "
+                       "integrator and no owner between",
+                       "marks the PR ready as it pushes, so its push is the lane's candidate (spec `#delivery-path`)",
+                       "Where the lane may not push, fast-forward the lane branch to its commit yourself, "
+                       "`git merge --ff-only <commit>` in the lane worktree",
+                       "In a lane of several tickets, when an implementer completes:",
+                       "4. In the turn the ticket's commit is on the lane branch, by the integrator's report or the "
+                       "one writer's own push, close the ticket's implementer"):
+            self.assertIn(phrase, integrate)
+        finish = skill[skill.index("## Review and finish"):]
+        for phrase in ("which a one-ticket lane's implementer makes before its push",
+                       "since that reviewer starts the merge where it may (step 3), and its goal covers the PR's "
+                       "rounds: it stays the lane's reviewer through them (step 2)",
+                       "that start is the lane's reviewer's, with the verdict that leaves nothing to fix, pinned to "
+                       "the head it judged and named in that verdict (`agents/code-reviewer.md`, spec "
+                       "`#delivery-green`): start none yourself",
+                       "4. Close each worker in the turn you take its last result in "
+                       "(`spec/domains/disk.spec.html#close-worktree-consume`)",
+                       "the lane's reviewer's is the verdict that leaves nothing to fix, once that head's checks have "
+                       "passed and the merge it started on it, if any, has ended",
+                       "a delta after its close, such as a conflict's resolution, gets a fresh reviewer",
+                       "A conflict notice from another lane's owner (spec `#delivery-main-moved`) is such a conflict",
+                       "send each conflict notice your merge calls for, to the owner of each other open PR of the "
+                       "repository, out of draft, that now conflicts with main, naming your merged PR and the "
+                       "conflicting files"):
+            self.assertIn(phrase, finish)
+        for gone in ("one Herdr integrator", "one integrator", "consumed worker"):
+            self.assertNotIn(gone, skill)
+        self.assertIn("a code reviewer's verdict that sends its PR back is no last result, since it stays for the "
+                      "fix's delta (`spec/domains/herdr-transport.spec.html#roles-park`)",
+                      read("skills/herdr-comms/SKILL.md"))
 
     def test_merge_ask_template_follows_the_spec_example_linking_no_pr(self) -> None:
         # spec #delivery-merge-ask, #delivery-merge-ask-example,
