@@ -1739,7 +1739,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.progressing(mine, lambda: not self.tagged_pids(mine), "the parker's wait on the parked agent survived")
         self.assertEqual(self.woken(other, pane="w5:p9"), "herdr-await: implementer-ann-1 stop=gone (agent_not_found)",
                          "ended another pane's wait")
-        self.assertIsNone(self.woken(within=1), "the parker's own park woke it")
+        self.assertIsNone(self.woken_within(1), "the parker's own park woke it")
         self.assertTrue(self.tagged_pids(still, "herdr-await"), "ended a wait on an agent still open")
 
     def test_park_refuses_a_working_blocked_or_codex_agent(self):
@@ -2881,13 +2881,21 @@ class HerdrWrapperTest(unittest.TestCase):
         # tab of its own, so a wait's processes are told apart from it.
         self.claude("w5:p2", "w5:t-claude", "w5", "s-op", agent=None)
 
-    def woken(self, tab=None, within=None, pane="w5:p2"):
-        # The message herdr-await delivered to its caller's pane, or None; a
-        # wake the caller refused is no wake. Given the wait's tab, waits on
-        # it to wake; given a bound, checks that no wake comes within it.
-        delivered = lambda: re.search(rf"^delivered {pane} (herdr-await: .*)$", self.calls(), re.M)
-        m = self.until(delivered, within) if within else self.progressing(tab, delivered, "no wake")
+    def delivered(self, pane):
+        # The message herdr-await delivered to pane, or None; a wake the
+        # caller refused is no wake.
+        m = re.search(rf"^delivered {pane} (herdr-await: .*)$", self.calls(), re.M)
         return m and m.group(1)
+
+    def woken(self, tab, pane="w5:p2"):
+        # The wake the wait in tab delivered to its caller's pane, waited on
+        # by the wait's progress.
+        return self.progressing(tab, lambda: self.delivered(pane), "no wake")
+
+    def woken_within(self, within, pane="w5:p2"):
+        # The wake delivered to the caller's pane within the bound, else None:
+        # the check of a wake that must not come.
+        return self.until(lambda: self.delivered(pane), within)
 
     def test_await_sends_the_work_then_wakes_its_caller_naming_the_stop(self):
         # spec/domains/herdr-transport.spec.html#transport-await, roles-goal:
@@ -2916,7 +2924,7 @@ class HerdrWrapperTest(unittest.TestCase):
         waits = lambda: [c for c in self.calls().splitlines() if c.startswith("agent wait ")]
         self.progressing(r.tab, lambda: len(waits()) > 2, "no wait again at the bound")
         self.assertIn("agent get w5:p2", self.calls())
-        self.assertIsNone(self.woken(within=0.3), "woke its caller at the bound")
+        self.assertIsNone(self.woken_within(0.3), "woke its caller at the bound")
         gate.touch()
         self.assertEqual(self.woken(r.tab), "herdr-await: implementer-ann-1 stop=idle seq=42")
         for c in waits():
@@ -2953,7 +2961,7 @@ class HerdrWrapperTest(unittest.TestCase):
                                env={**self.env, "HERDR_PANE_ID": "w5:p2", "FAKE_AGENT_LIST": listed})
         self.assertEqual(json.loads(close.stdout)["killed"], 1)
         self.progressing(tab, lambda: not self.tagged_pids(tab), "a wait on the closed worker still runs")
-        self.assertIsNone(self.woken(within=1), "its caller's own close woke it")
+        self.assertIsNone(self.woken_within(1), "its caller's own close woke it")
 
     def test_await_waits_again_when_herdr_errs_on_its_caller_at_the_bound(self):
         # spec/domains/herdr-transport.spec.html#transport-await: only a caller
@@ -2978,7 +2986,7 @@ class HerdrWrapperTest(unittest.TestCase):
         # owner again until it has worked and stopped.
         r = self.awaits("--since", "42", "implementer-ann-1")
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        self.assertIsNone(self.woken(within=0.5), "woke on a worker that has not moved")
+        self.assertIsNone(self.woken_within(0.5), "woke on a worker that has not moved")
         Path(self.env["FAKE_WORKED"]).touch()
         self.assertEqual(self.woken(r.tab), "herdr-await: implementer-ann-1 stop=idle seq=44")
 
@@ -3005,12 +3013,12 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.awaits("implementer-ann-1", "brief ANN-1", FAKE_WAIT_GATE=str(gate))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertLess(r.elapsed, 3)
-        self.assertIsNone(self.woken(within=0.5), "woke its caller before the agent stopped")
+        self.assertIsNone(self.woken_within(0.5), "woke its caller before the agent stopped")
         self.assertTrue(self.tagged_pids(r.tab, "herdr-await"), "the wait left its caller's tab")
         close = subprocess.run([str(CLOSE), r.tab], capture_output=True, text=True, env=self.env)
         self.assertEqual(close.returncode, 0, close.stderr)
         gate.touch()
-        self.assertIsNone(self.woken(within=0.5), "a closed caller's wait still ran")
+        self.assertIsNone(self.woken_within(0.5), "a closed caller's wait still ran")
         self.assertEqual(self.tagged_pids(r.tab, "herdr-await"), [])
 
     def test_await_wakes_its_caller_on_an_agent_gone(self):
@@ -3033,7 +3041,7 @@ class HerdrWrapperTest(unittest.TestCase):
                     os.kill(pid, signal.SIGTERM)
                 except OSError:
                     pass
-            return self.woken(within=0.1)
+            return self.woken_within(0.1)
 
         self.assertEqual(self.progressing(r.tab, killed, "no wake on the killed wait"),
                          "herdr-await: implementer-ann-3 stop=gone (herdr agent wait exit 143)")
@@ -3050,7 +3058,7 @@ class HerdrWrapperTest(unittest.TestCase):
         held = re.compile(r"^agent wait w5:p2( --until (idle|done|working)){3} --timeout \d+$", re.M)
         self.progressing(r.tab, lambda: held.search(self.calls()), "no wait on the blocked caller")
         self.assertIn(wake, self.calls())
-        self.assertIsNone(self.woken(within=0.5), "a refused wake counted as delivered")
+        self.assertIsNone(self.woken_within(0.5), "a refused wake counted as delivered")
         self.blocked_file.write_text("")
         self.assertEqual(self.woken(r.tab), "herdr-await: implementer-ann-1 stop=idle seq=42")
         time.sleep(0.5)
@@ -3221,7 +3229,7 @@ class HerdrWrapperTest(unittest.TestCase):
                           (("implementer-ann-1",), {"HERDR_PANE_ID": ""})):
             r = self.awaits(*args, **env)
             self.assertEqual(r.returncode, 64, (args, r.stderr))
-        self.assertIsNone(self.woken(within=0.3))
+        self.assertIsNone(self.woken_within(0.3))
         self.assertNotIn("agent", self.calls())
 
     # --- wake provider (Spec Chat's wake protocol) -------------------------
