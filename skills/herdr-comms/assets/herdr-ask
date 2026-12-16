@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Make one ask of the human for a lane: send it to the fleet operator and
+# append the lane's asked gate line from the same fields, so the line records
+# only a send that went out, never one the human never saw
+# (spec/domains/herdr-transport.spec.html#transport-ask,
+# spec/domains/octo-lite.spec.html#handoff-kind-gate).
+#
+#   herdr-ask LANE FIELDS MESSAGE
+#   herdr-ask --sent LANE FIELDS
+#
+# LANE is the lane record's name. FIELDS is one JSON object holding the
+# line's gate, link, and verb, and its other fields as given (why, evidence,
+# answers, qa: octo-lite.spec.html#handoff-gate-context). MESSAGE is the ask,
+# and carries the link. The operator's pane is `pane` in the session's
+# operator.toml (octo-lite-state).
+#
+# The first form sends MESSAGE to that pane with the sibling herdr-say and,
+# only on its exit 0, appends one line, one JSON object appended whole
+# (octo-lite.spec.html#handoff-lines-json), to
+# $(octo-lite-state)/lanes/LANE.handoffs.jsonl: FIELDS plus at (UTC, the
+# append), kind gate, event asked, and sent "herdr-say <pane>". Otherwise it
+# appends nothing and exits with herdr-say's code, stderr naming the ask as
+# not sent, so the caller treats it as a failed send
+# (herdr-transport.spec.html#transport-native).
+# --sent appends the same line with sent "native <pane>" and sends nothing: a
+# Claude sender runs it once Claude reports its native send delivered or
+# timed out.
+#
+# Exit codes: herdr-say's, 0 sent and appended, any other not sent and
+# nothing written; and 64, nothing sent or written, for usage, FIELDS not one
+# JSON object or without gate, link, or verb, or MESSAGE not carrying the link.
+set -euo pipefail
+
+usage() { echo "usage: herdr-ask LANE FIELDS MESSAGE | --sent LANE FIELDS" >&2; exit 64; }
+here="$(dirname "$(readlink -f "$0")")"
+state="$("$here/../../../scripts/octo-lite-state")"
+
+sent=""
+[[ "${1:-}" != --sent ]] || { sent=native; shift; }
+if [[ -n "$sent" ]]; then (($# == 2)) || usage; else (($# == 3)) || usage; fi
+lane="$1" message="${3:-}"
+fields="$(jq -ecs 'select(length == 1) | .[0]
+  | select(type == "object" and .gate != null and .link != null and .verb != null)' <<<"$2" 2>/dev/null)" ||
+  { echo "herdr-ask: FIELDS is not one JSON object with gate, link, and verb; nothing sent" >&2; exit 64; }
+link="$(jq -r .link <<<"$fields")"
+[[ -n "$sent" || "$message" == *"$link"* ]] ||
+  { echo "herdr-ask: MESSAGE does not carry the link $link; nothing sent" >&2; exit 64; }
+
+pane="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml")"
+if [[ -z "$sent" ]]; then
+  "$here/herdr-say" "$pane" "$message" ||
+    { rc=$?; echo "herdr-ask: $lane: ask not sent (herdr-say exit $rc); no line appended" >&2; exit "$rc"; }
+  sent=herdr-say
+fi
+jq -c --arg at "$(date -u +%FT%TZ)" --arg sent "$sent $pane" \
+  '. + {at: $at, kind: "gate", event: "asked", sent: $sent}' <<<"$fields" >>"$state/lanes/$lane.handoffs.jsonl"

@@ -36,6 +36,19 @@ REPORT_ADDRESS = (
 )
 
 
+# The one step that makes an ask of the human, as the owner's gate line rule
+# states it (spec/domains/herdr-transport.spec.html#transport-ask).
+ASK_SEND = (
+    "which `herdr-ask` appends from the ask's own fields as the ask goes out "
+    "([make an ask](../skills/herdr-comms/SKILL.md#make-an-ask-of-the-human), herdr-transport spec `#transport-ask`): "
+    "send the ask natively first, as Output says, then `herdr-ask --sent <lane> <fields>`; "
+    "with no live Claude session at the operator's pane, or a native send that failed, "
+    "`herdr-ask <lane> <fields> <message>`, which sends by `herdr-say`. "
+    "Never append the line yourself: a send that fails leaves no line and tells you the ask did not go "
+    "(spec `#acceptance-gate-asked-sent-only`)."
+)
+
+
 class LaneRecordTests(unittest.TestCase):
     def test_spec_example_is_valid_toml_with_declared_types(self) -> None:
         html = SPEC.read_text(encoding="utf-8")
@@ -705,6 +718,24 @@ class LaneRecordTests(unittest.TestCase):
                 self.assertEqual(set(choice), {"answer", "line"})
                 self.assertTrue(choice["answer"] and choice["line"])
         return {line["gate"]: line for line in lines}
+
+    def test_owner_makes_each_ask_through_herdr_ask(self) -> None:
+        # spec/domains/herdr-transport.spec.html#transport-ask, octo-lite
+        # #acceptance-gate-asked-sent-only: the owner makes each ask of the
+        # human through herdr-ask, natively first then --sent, else with the
+        # message, and appends no asked line by hand; each example names its
+        # send; the operator has an owner whose line is missing append it the
+        # same way.
+        owner = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        self.assertIn(ASK_SEND, owner)
+        self.assertNotIn("appended before the ask goes out", owner)
+        for line in self.gate_examples().values():
+            self.assertRegex(line["sent"], r"^(native|herdr-say) w\d+:p")
+        self.assertIn("tell that owner to append the line with `herdr-ask --sent <lane> <fields>`",
+                      OPERATOR.read_text(encoding="utf-8"))
+        skill = (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("\n## Make an ask of the human\n", skill)
+        self.assertIn("herdr-ask --sent LANE FIELDS", skill)
 
     def test_owner_writes_one_gate_line_per_ask(self) -> None:
         # spec #acceptance-lane-gate, #handoff-kind-gate: a review link for a
