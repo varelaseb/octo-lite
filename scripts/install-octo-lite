@@ -343,7 +343,14 @@ RULES = {
     " the agent's own operating model records, then running `review-host reviewed` for an"
     " accepted spec, is allowed: the receipt records the human's decision, not the agent's"
     " (octo-lite spec #acceptance-receipt).",
-    "merge": "octo-lite: Merge on a receipt or of a fix: a lane owner merging its lane's PR"
+    "decision receipt": "octo-lite: Decision receipt: the fleet operator accepting a spec that"
+    " needs no human judgement, one that only writes down a ruling the human gave or fixes a"
+    " box problem with one obvious answer, by recording its own decision as the spec acceptance"
+    " receipt comment on the lane's PR (`gh pr comment <pr> --body-file <receipt file>`), naming"
+    " itself as the one who decided and why, then running `review-host reviewed` for it, is"
+    " allowed: a standing rule of the human's makes that decision the fleet operator's"
+    " (octo-lite spec #gates-judgement).",
+    "merge":"octo-lite: Merge on a receipt or of a fix: a lane owner merging its lane's PR"
     " pinned to its head (`gh pr merge <pr> --merge --match-head-commit <sha>`, after"
     " `gh pr checks <pr> --watch --fail-fast` when it waits on checks) is allowed when the PR"
     " holds the human's acceptance receipt covering that head, or is a fix PR or one whose QA"

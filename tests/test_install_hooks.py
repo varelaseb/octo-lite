@@ -65,12 +65,13 @@ MATCHERS = {"PreToolUse": "Bash", "PostToolUse": "Bash", "PostToolUseFailure": "
 # An operator's own auto mode settings: one allow rule, no "$defaults".
 OPERATOR_RULE = "Deploys: running scripts/deploy against the staging host is allowed."
 AUTO_MODE = {"environment": ["Trusted repo: github.com/op/app"], "allow": [OPERATOR_RULE]}
-# The rules' seven steps, receipt, merge, merged branches, tracker archive, own
-# process, X token, browser job, and the spec anchors requiring them
-# (install.spec.html#install-auto-mode); the own process one has none.
-STEPS = 7
-ANCHORS = ("#acceptance-receipt", "#gates-merge-check", "#gates-fix", "#roles-merged-branch",
-           "#roles-tracker-archive", "#roles-research-x", "#gates-browser-job", "#aside-route")
+# The rules' eight steps, receipt, decision receipt, merge, merged branches,
+# tracker archive, own process, X token, browser job, and the spec anchors
+# requiring them (install.spec.html#install-auto-mode); the own process one has none.
+STEPS = 8
+ANCHORS = ("#acceptance-receipt", "#gates-judgement", "#gates-merge-check", "#gates-fix",
+           "#roles-merged-branch", "#roles-tracker-archive", "#roles-research-x", "#gates-browser-job",
+           "#aside-route")
 
 
 def octo_lite_rules(allow: list) -> list:
