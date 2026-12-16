@@ -436,11 +436,44 @@ class LaneRecordTests(unittest.TestCase):
         fields = set(re.findall(r"<code>(\w+)</code>", asks))
         kinds = re.search(r"<code>kind</code> \((.*?)\)", asks).group(1).replace(" or ", " ").split(", ")
         block = next(b for b in re.findall(r"```toml\n(.*?)```", raw, flags=re.DOTALL) if "[[ask]]" in b)
-        queue = tomllib.loads(block)["ask"]
+        doc = tomllib.loads(block)
+        queue = doc["ask"]
         for ask in queue:
             self.assertLessEqual(set(ask), fields)
             self.assertIn(ask["kind"], kinds)
             self.assertTrue(ask["text"])
+        # spec #roles-judgement-list, #acceptance-judgement-list-number, -coming,
+        # -gates, -ahead, -number-kept: the queue is the judgement list, due and
+        # coming asks numbered one past `last`, never reused; the example holds one
+        # of each, due first then coming soonest first; the human answers by number
+        # and sees the list per project; coming asks come from owners' ETA reports,
+        # a brief naming only path gates.
+        self.assertIn("last", doc)
+        numbers = [ask["n"] for ask in queue]
+        self.assertEqual(len(set(numbers)), len(numbers))
+        self.assertGreaterEqual(doc["last"], max(numbers))
+        etas = [ask.get("eta") for ask in queue]
+        self.assertIn(None, etas)
+        self.assertTrue(any(etas))
+        self.assertEqual(etas, [e for e in etas if e is None] + sorted(e for e in etas if e))
+        for eta in filter(None, etas):
+            self.assertRegex(eta, UTC)
+        for ask in queue:
+            self.assertEqual(ask["answers"][0].keys(), {"answer", "line"})
+        for phrase in (
+            "the judgement list (spec `#roles-judgement-list`): every ask due and every one coming, across every "
+            "project of the box",
+            "An ask takes the next number, one past `last`, as it joins, due or coming, and keeps it until it leaves",
+            "The human answers any ask in the list, due or coming, by its number in your pane",
+            "name in your reply each ask it settles by number and lane",
+            "An answer given a coming ask ahead relay to the lane at once",
+            "show the list grouped by project, each ask with its number, lane, what it decides, its answers with "
+            "your pick, and a coming one's ETA",
+            "which you keep as each owner's latest ETA report states them (spec `#roles-eta`), never predicting one",
+            "name as coming asks only the gates the lane's path has, each with its ETA, never a call shaping has "
+            "not yet found (spec `#roles-judgement-list`)",
+        ):
+            self.assertIn(phrase, text)
 
     def complaint_fields(self, anchor: str) -> set[str]:
         # The fields a complaint row of the spec's hand-off tables declares.
@@ -539,7 +572,7 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("Before each reload (Behavior) it writes `$(octo-lite-state)/operator.brief.md`, its brief", text)
         self.assertIn("reads the brief first, waits again on each owner it names", text)
         self.assertIn("asks the human again none of the asks its queue holds (Writing to the human): your reply to an "
-                      "answer in your pane names the ask it settles, and acts on it", text)
+                      "answer in your pane names each ask it settles by number and lane, and acts on it", text)
         self.assertIn("its asks queue, which holds the asks put to the human and not yet answered", text)
         self.assertIn("It is no rules store: a standing direction", text)
         self.assertIn("It reaches the rest, and you, once that change merges, as a contract change", text)
@@ -920,6 +953,14 @@ class LaneRecordTests(unittest.TestCase):
                       "are, and what could slip it, most likely first.", output)
         self.assertIn("When that time moves later than the one you last sent, send a report with the new time and "
                       "what moved it.", output)
+        # spec #roles-judgement-list, #acceptance-judgement-list-coming, -gates: the
+        # report names each coming ask, path gates and the calls shaping has found,
+        # never one predicted, with what it decides, its answers, and its ETA.
+        self.assertIn("It also names each coming ask of your lane, so the operator lists it in the judgement list "
+                      "(spec `#roles-judgement-list`): the gates your path has, and each call needing the human's "
+                      "judgement your shaping has found so far", output)
+        self.assertIn("each with what it decides, its answers with your pick, and its ETA; your first report names "
+                      "only the path gates, never a call shaping has not yet found", output)
 
     def test_claude_roles_report_natively_to_the_pane_session(self) -> None:
         # spec/domains/herdr-transport.spec.html#transport-native: every Claude role
