@@ -396,10 +396,15 @@ class LaneRecordTests(unittest.TestCase):
                        "A batch's head, or a later main merge's, is a candidate too: a fresh reviewer reviews "
                        "only its fix delta or conflict resolution",
                        "starting on the batch commit as its implementer reports it, beside its integration, "
-                       "while the full suite runs again",
+                       "while the target's CI runs on it",
                        "A commit that only renames or renumbers",
                        "gets the required checks and no review"):
             self.assertIn(phrase, step2)
+        # #acceptance-suite-final: the box's suite runs once, as the final verdict arrives.
+        self.assertIn("3. The full suite checks the head the lane would merge: the box runs it once, on the final "
+                      "candidate, the candidate whose review leaves nothing to fix, starting as that verdict arrives, "
+                      "never once per fix round (spec `#delivery-path`)", skill)
+        self.assertNotIn("full suite runs again", skill)
         self.assertNotIn("batch of their own", skill)
         self.assertNotIn("asking how to go on", skill)
         self.assertIn("[Review and finish](../skills/implement-spec/SKILL.md#review-and-finish) step 2",
