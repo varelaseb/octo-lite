@@ -16,6 +16,8 @@ Read-only (`#aside-rules-read-only`). In a job that says read-only, change nothi
 
 Revoke, disable, delete (`#aside-rules-ask`). Take one the job does not name only on its sender's yes, asked as the task's question.
 
+A box service's task (`#aside-rules-service`). In a task whose header names a box service (`#aside-service`), which the human started himself at his Mac, ask him in the task wherever another rule stops you at a press only he can take or has you ask its sender, wait while he takes that step himself, and go on.
+
 Restore (`#aside-rules-restore`). Before you remove or change a file for the job's own run, back it up, and put it back byte for byte from that backup once the run is done. Your report names each such file and whether its checksum, such as its `shasum -a 256`, matches its backup's.
 
 Report (`#aside-rules-report`). Report only as the task's header says, never by a way a job names. List each step you took, one line each, and where on the Mac each screenshot or recording you kept is.
