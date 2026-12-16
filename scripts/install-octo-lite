@@ -759,6 +759,32 @@ for repo in sorted(repos):
   done
 }
 
+# --check (install.spec.html#install-shell-model-check): the box user's shell,
+# started as a pane's shell starts, interactive and no login shell, with no
+# operating model in its environment, prints its environment once its startup
+# files have run. Each operating model variable set there is a startup file's
+# export, set in every pane over the hand-over its spawn made
+# (herdr-transport.spec.html#roles-operating-model): one problem, its fix
+# words, since the startup file is the operator's own. The shell is one of the
+# check's calls; its own error output, such as bash's job control notice with
+# no terminal, is none of the check's.
+shell="${SHELL:-/bin/bash}"
+shell_model() { bounded env -u OCTO_LITE_OPERATING_MODEL -u OCTO_LITE_OPERATING_MODEL_HANDED "$shell" -ic printenv 2>/dev/null; }
+shell_check() {
+  local status said line files
+  answer shell
+  [[ "$status" != 137 ]] || { echo "shell startup files not checked: $shell did not reach its prompt"; return; }
+  case "${shell##*/}" in
+    bash) files="/etc/bash.bashrc or ~/.bashrc, or a file they source" ;;
+    zsh) files="/etc/zsh/zshenv, ~/.zshenv, /etc/zsh/zshrc, or ~/.zshrc, or a file they source" ;;
+    *) files="$shell's startup files" ;;
+  esac
+  while IFS= read -r line; do
+    [[ "$line" == OCTO_LITE_OPERATING_MODEL=* || "$line" == OCTO_LITE_OPERATING_MODEL_HANDED=* ]] || continue
+    problem "shell startup file exports an operating model: $line" "remove the export from $files"
+  done <<<"$said"
+}
+
 # True when path (existing or not) lies in a clone of this repo: this one,
 # another of the same repository, by the one key octo-lite-state derives, or a
 # checkout an install ran from, even once removed. A missing path is judged by
@@ -811,14 +837,15 @@ floor_tools=(
 )
 version() { bounded "$1" --version 2>/dev/null; }
 # Every call a verifying run makes starts here, beside the rest
-# (#install-check-time): each tool's version, then the check's services, and
-# Herdr's plugin list, which install reads too.
+# (#install-check-time): each tool's version, then the check's services and
+# the box user's shell, and Herdr's plugin list, which install reads too.
 if [[ "$verify" == true ]]; then
   for tool in "${floor_tools[@]}"; do call "${tool%%:*}" version "${tool%%:*}"; done
 fi
 if [[ "$check" == true ]]; then
   call x x_search
   route_another || call aside aside_hosts bounded
+  call shell shell_model
 fi
 ! command -v herdr >/dev/null || call herdr_plugins herdr_plugins
 
@@ -1276,7 +1303,7 @@ else
 fi
 # Each call is read after what the box itself holds, so once one has run out
 # of time the check has little left to do (install.spec.html#install-check-time).
-[[ "$check" != true ]] || { model_check; aside_check; each_key check_key; }
+[[ "$check" != true ]] || { model_check; shell_check; aside_check; each_key check_key; }
 herdr_restore
 if [[ "$verify" == true ]]; then
   echo "version floors:"
