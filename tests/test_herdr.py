@@ -2869,12 +2869,23 @@ class HerdrWrapperTest(unittest.TestCase):
         for env in Path("/proc").glob("[0-9]*/environ"):
             try:
                 tags = env.read_bytes().split(b"\0")
-                cmd = (env.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+                cmd = (env.parent / "cmdline").read_bytes().replace(b"\0", b" ")
             except OSError:
                 continue
-            if f"HERDR_TAB_ID={tab}".encode() in tags and argv in cmd:
+            if f"HERDR_TAB_ID={tab}".encode() in tags and argv.encode() in cmd:
                 pids.append(int(env.parent.name))
         return pids
+
+    def test_tagged_pids_lists_a_process_whose_argv_holds_a_byte_that_is_no_utf8(self):
+        # spec/domains/octo-lite.spec.html#acceptance-test-wait-rule: a box
+        # process with such an argv, a stranger's as much as this one, errors
+        # no wait that polls tagged_pids().
+        tab = f"w1:t-{uuid.uuid4()}"
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", b"\xff"],
+                             env={**self.env, "HERDR_TAB_ID": tab})
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        self.assertEqual(self.tagged_pids(tab), [p.pid])
+        self.assertEqual(self.tagged_pids(tab, "time.sleep"), [p.pid])
 
     def claude_caller(self):
         # A live Claude session in the caller's pane w5:p2, its process in a
