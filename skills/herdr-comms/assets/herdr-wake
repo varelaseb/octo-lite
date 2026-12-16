@@ -4,9 +4,8 @@
 # pane tool. Exit codes are Spec Chat's wake protocol:
 #   herdr-wake check OWNER                  0 owner pane resolves, 1 not
 #   herdr-wake send OWNER ARTIFACT MESSAGE  0 sent, 75 deferred, other failed
-# send keeps host-wake's states: a working owner defers; a prompt Herdr typed
-# but did not see land (agent_prompt_stalled) counts as sent so the same batch
-# is never retyped. A parked owner counts as present.
+# send keeps host-wake's states: a working owner defers; a parked owner counts
+# as present.
 # Spec Chat bounds send, kills its process group at that bound, and counts it
 # sent. send runs herdr-say, and the reader of its stderr, in a session of its
 # own, so a send outliving the bound (a parked resume, a rate-limit wait) keeps
@@ -53,7 +52,7 @@ status() {
 deliver() {
   local err rc=0
   err="$("$say" --kind command --artifact "$2" "$1" "$3" 2>&1 >/dev/null)" || rc=$?
-  ((rc == 0)) || grep -q '"code": *"agent_prompt_stalled"' <<<"$err" && return
+  ((rc == 0)) && return
   err="${err:-herdr-say exited $rc}"; err="${err//$'\n'/ }"
   if [[ "$(cut -d' ' -f4 /proc/$$/stat)" == "$PPID" ]]; then
     ((rc == 75)) || echo "herdr-wake: $err" >&2

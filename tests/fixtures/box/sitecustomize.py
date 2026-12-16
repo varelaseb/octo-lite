@@ -9,6 +9,8 @@ Use% is the number FAKE_DISK holds, and /proc/meminfo as 100 GiB of memory,
 the share FAKE_MEMORY holds available; anything else there fails the read.
 Every other path, and every run without them, reads the real one.
 With FAKE_SPAWNS set, each process it starts is logged there, one argv a line.
+With FAKE_BOUND set, each process it runs with a time bound, as the scratch
+sizing runs du (disk.spec.html#warning-bound), is bounded to that many seconds.
 """
 
 import builtins
@@ -54,3 +56,15 @@ def spawned(event, args):
 
 
 sys.addaudithook(spawned)
+
+if os.environ.get("FAKE_BOUND"):
+    import subprocess
+
+    _run = subprocess.run
+
+    def run(*args, timeout=None, **kwargs):
+        if timeout is not None:
+            timeout = min(timeout, float(os.environ["FAKE_BOUND"]))
+        return _run(*args, timeout=timeout, **kwargs)
+
+    subprocess.run = run

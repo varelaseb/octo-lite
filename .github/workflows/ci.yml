@@ -28,4 +28,8 @@ jobs:
           eval "$(grep '^skillfile_install=' scripts/install-octo-lite)" && sh -c "$skillfile_install"
           PATH="$HOME/.local/bin:$PATH" scripts/install-octo-lite --prefix "$RUNNER_TEMP/home"
           npx playwright-core install-deps chromium
+      # The box lock names each process a job's memory limit ended as the kernel's
+      # log does (spec/domains/box-lock.spec.html #lock-limit), which Ubuntu keeps
+      # from its users; tests/test_box_lock.py LimitTest reads it for real once open.
+      - run: sudo sysctl -w kernel.dmesg_restrict=0
       - run: python3 -m unittest discover -s tests -v

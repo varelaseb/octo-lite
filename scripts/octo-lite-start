@@ -2,28 +2,91 @@
 # octo-lite's published start command: one lane owner in its own Herdr space,
 # labelled with the lane name. Callers use this, never herdr-spawn's path
 # inside the clone. --resume SESSION continues a parked owner in a new lane space.
-# --reload-operator [--now] [CHANGE] is the one way the fleet operator changes
-# hands (spec/domains/herdr-transport.spec.html#transport-operator-reset).
+# --reload-operator [--now] [--operating-model FILE] [CHANGE] is the one way
+# the fleet operator changes hands
+# (spec/domains/herdr-transport.spec.html#transport-operator-reset).
+# --restore brings back, after a box restart, each Claude agent herdr-spawn
+# keeps a record of (#transport-restart); octo-lite's Herdr plugin runs it.
 set -euo pipefail
 
 cwd="$PWD"; name=""; label="orchestrator"; runtime="claude"; model=(); resume=()
 usage() {
   echo "usage: octo-lite-start [--cwd DIR] [--name LANE] [--label LABEL]" \
        "[--runtime claude|codex|pi] [--operating-model FILE] [--resume SESSION]" >&2
-  echo "       octo-lite-start --reload-operator [--now] [CHANGE]" >&2
+  echo "       octo-lite-start --reload-operator [--now] [--operating-model FILE] [CHANGE]" >&2
+  echo "       octo-lite-start --restore" >&2
   exit 64
 }
 root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd -P)"
 comms="$root/skills/herdr-comms/assets"
 
+# Each recorded agent whose pane Herdr still has and no agent holds is resumed
+# there, as a parked agent is, one at a time, the fleet operator last, and sent
+# that the box restarted, then its latest goal, as herdr-say sends one it
+# resumed from a park. The operator's message also names each agent that came
+# back and each whose resume failed, with its reason; so does the line it
+# prints. A pane an agent holds is left as it is, so a run again resumes only
+# what did not come back. A pane Herdr no longer has never comes back, so its
+# record goes, and no record outlives its pane; a moment Herdr is too loaded
+# to answer drops none. Herdr gives its plugin's step its session's
+# HERDR_SESSION, as a pane of that session gets it (Herdr 0.9.0).
+if [[ "${1:-}" == --restore ]]; then
+  (($# == 1)) || usage
+  state="$("$root/scripts/octo-lite-state")"
+  . "$comms/herdr-claude-session" # last_goal PANE
+  operator="$(sed -n 's/^pane *= *"\(.*\)"$/\1/p' "$state/operator.toml" 2>/dev/null || :)"
+  told="The box restarted, so every background task, wait, and server of yours ended."
+  back=() failed=()
+  # Resumes the agent record file $1 names when its pane is free, and sends it
+  # message $2, then its goal.
+  restore() {
+    local pane name role cwd session err goal
+    { read -r pane; read -r name; read -r role; read -r cwd; read -r session; } < <(
+      jq -r '.pane, .name, .role // "", .cwd, .session' "$1")
+    if ! err="$(herdr pane get "$pane" 2>&1)"; then
+      [[ "$(jq -r '.error.code // empty' <<<"$err" 2>/dev/null)" != pane_not_found ]] || rm -f -- "$1"
+      return 0
+    fi
+    ! herdr agent get "$pane" >/dev/null 2>&1 || return 0
+    if ! err="$("$comms/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} --cwd "$cwd" \
+        --resume "$session" -- claude 2>&1 >/dev/null)"; then
+      failed+=("$name ($pane): $(paste -sd ' ' <<<"$err")"); return 0
+    fi
+    if ! err="$("$comms/herdr-say" "$pane" "$2" 2>&1 >/dev/null)"; then
+      failed+=("$name ($pane), resumed but not told the box restarted: $(paste -sd ' ' <<<"$err")"); return 0
+    fi
+    back+=("$name ($pane)")
+    goal="$(last_goal "$pane")"
+    [[ -z "$goal" ]] || "$comms/herdr-say" "$pane" "/goal $goal" >/dev/null ||
+      echo "octo-lite-start: $name ($pane): its goal send failed" >&2
+  }
+  list() { (($#)) && printf '%s; ' "$@" | sed 's/; $//' || echo none; }
+  for file in "$state"/running/*; do
+    [[ -f "$file" && "${file##*/}" != "$operator" ]] || continue
+    restore "$file" "$told"
+  done
+  summary="Came back: $(list "${back[@]}"). Resume failed: $(list "${failed[@]}")."
+  [[ -z "$operator" || ! -f "$state/running/$operator" ]] || restore "$state/running/$operator" "$told $summary"
+  echo "back: $(list "${back[@]}")"
+  echo "failed: $(list "${failed[@]}")"
+  exit $((${#failed[@]} > 0))
+fi
+
 # The operator is the Claude in the pane the caller's session's operator.toml
 # names, never the caller's own. It is reloaded with the operator brief's last
 # and first messages, each naming CHANGE, else a reset; a pane with no Claude
-# gets a fresh operator under its latest session's name, role, and goal. Every
-# other fleet operator of the caller's Herdr session ends, so one runs.
+# gets a fresh operator under its latest session's name, role, and goal, and
+# either takes the model FILE names, else a reload keeps the old session's.
+# Every other fleet operator of the caller's Herdr session ends, so one runs.
 if [[ "${1:-}" == --reload-operator ]]; then
   shift; now=()
-  [[ "${1:-}" != --now ]] || { now=(--now); shift; }
+  while (($#)); do
+    case "$1" in
+      --now) now=(--now); shift ;;
+      --operating-model) model=(--operating-model "${2:?}"); shift 2 ;;
+      *) break ;;
+    esac
+  done
   (($# <= 1)) || usage
   change="${1:-a reset}"
   state="$("$root/scripts/octo-lite-state")"
@@ -68,7 +131,9 @@ if [[ "${1:-}" == --reload-operator ]]; then
   # parked its conversation under, which the reload brings home. They end
   # before the hand-over starts, so a caller that background session runs,
   # which the bring-home stops, has ended them first. Claude refuses stop under
-  # the background-off env an agent caller passes on.
+  # the background-off env an agent caller passes on. One in a pane loses the
+  # record herdr-spawn kept of it, so no restart brings back a second operator
+  # (herdr-transport.spec.html#transport-restart).
   callers=" " p=$$
   while ((p > 1)); do callers+="$p "; s="$(<"/proc/$p/stat")"; read -r _ p _ <<<"${s##*) }"; done
   job="$(jq -r '.parkedJobId // empty' <<<"${session:-null}")"
@@ -90,12 +155,12 @@ if [[ "${1:-}" == --reload-operator ]]; then
       if [[ "$j" != "$job" ]] && env -u CLAUDE_CODE_DISABLE_AGENT_VIEW claude stop "$j" >/dev/null; then echo "ended name=$other background=$j"; fi
     elif ! ours "/proc/$pid/environ" "HERDR_PANE_ID=$pane"; then
       at="$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^HERDR_PANE_ID=//p')"
-      if kill -TERM "$pid"; then echo "ended name=$other pane=$at"; fi
+      if kill -TERM "$pid"; then echo "ended name=$other pane=$at"; [[ -z "$at" ]] || rm -f -- "$state/running/$at"; fi
     fi
   done
 
   if [[ -z "$from" ]]; then
-    "$comms/herdr-spawn" --cwd "$(jq -r .cwd <<<"$session")" --reload "${now[@]}" "$pane" \
+    "$comms/herdr-spawn" --cwd "$(jq -r .cwd <<<"$session")" "${model[@]}" --reload "${now[@]}" "$pane" \
       "Reload for $change: write $brief, your brief, and answer the annoyance question (Write surface), then end your turn." \
       "Reloaded for $change: read $brief first."
     echo "reload name=$(jq -r .name <<<"$session") pane=$pane"
@@ -104,7 +169,7 @@ if [[ "${1:-}" == --reload-operator ]]; then
   # In its pane while Herdr has it, else in a new tab of the operator's space.
   if herdr pane get "$pane" >/dev/null 2>&1; then place=(--pane "$pane")
   else place=(--workspace "${pane%%:*}" --label "$name"); fi
-  spawned="$("$comms/herdr-spawn" "${place[@]}" --name "$name" --role meta-operator --cwd "$cwd" -- claude)"
+  spawned="$("$comms/herdr-spawn" "${place[@]}" --name "$name" --role meta-operator --cwd "$cwd" "${model[@]}" -- claude)"
   at="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$spawned")"
   "$comms/herdr-say" "$at" "Reloaded for $change after your last session exited: read $brief first; it may be older than $state/operator.handoffs.jsonl." >/dev/null
   [[ -z "$goal" ]] || "$comms/herdr-say" "$at" "/goal $goal" >/dev/null

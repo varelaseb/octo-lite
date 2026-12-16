@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saved</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; background: #f6f6f4 }
+  main { display: grid; gap: 12px; padding: 60px 16px 0 }
+  .card { height: 100px; font: inherit; background: #fff; border: 1px solid #ccc; border-radius: 8px }
+  .card.open { background: #16a34a }
+  .tabs { position: fixed; left: 0; right: 0; bottom: 0; height: 72px; display: flex; background: #fff;
+          border-top: 1px solid #ccc }
+  .tabs a { flex: 1; display: grid; place-items: center; color: inherit }
+</style>
+<!-- A phone's saved reels, twelve cards 100 px tall 12 px apart from 60 px down, under a tab bar fixed to the screen's
+     bottom, 72 px tall, with no room kept below the last card for it: on a 844 px screen, the seventh card, 732 to
+     832 px down, shows whole with its middle under the bar, and the last card lies there wherever the page scrolls. A
+     card pressed turns green. -->
+<main>
+  <button class="card" type="button">Reel 1</button><button class="card" type="button">Reel 2</button>
+  <button class="card" type="button">Reel 3</button><button class="card" type="button">Reel 4</button>
+  <button class="card" type="button">Reel 5</button><button class="card" type="button">Reel 6</button>
+  <button class="card seventh" type="button">Reel 7</button><button class="card" type="button">Reel 8</button>
+  <button class="card" type="button">Reel 9</button><button class="card" type="button">Reel 10</button>
+  <button class="card" type="button">Reel 11</button><button class="card last" type="button">Reel 12</button>
+</main>
+<nav class="tabs"><a href="#home">Home</a><a href="#saved">Saved</a><a href="#you">You</a></nav>
+<script>
+  for (const card of document.querySelectorAll('.card')) card.addEventListener('click', () => card.classList.add('open'))
+</script>
