@@ -255,7 +255,15 @@ with no such section, one line saying the box names none. Then the job, written
 as the [browser job](spec/domains/octo-lite.spec.html#gates-browser-job) rule
 says. An answer that continues a task carries neither again. A last line
 `Question: ...` ends the report with the route command, `--answer <id>`, that
-continues that task with the sender's answer. Aside answers a box through its
+continues that task with the sender's answer. A
+[box service](spec/domains/aside.spec.html#aside-service), a program no agent
+runs, sends a job the human started himself at his Mac with `--service <name>`:
+the header names the service and the box in place of an agent and the door,
+Aside asks the human in the task and waits while he takes each step only he
+can take, a `Question:` ends the route as stopped with no `--answer` command,
+and a decision he makes in the task that the job asks Aside to keep comes back
+signed as `octo-lite decision: service <name> <what it decides>: "<his words>"
+(<date>)`, no go at any human gate. Aside answers a box through its
 door, [`octo-lite-aside-door`](scripts/octo-lite-aside-door): the agent's name
 as the connection's command, or none for the fleet operator, and the message
 on its input, handed to that agent stamped

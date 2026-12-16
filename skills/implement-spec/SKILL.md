@@ -112,6 +112,10 @@ For each ready ticket:
 3. Spawn a Herdr implementer in that worktree, under the `implementer` role
    contract. Prompt it with pointers to the ticket, spec, target `AGENTS.md`,
    optional research notes, integration branch, and relevant prior commits.
+   Name the remote test runner the target `AGENTS.md` names, or that it names
+   none, for the tests the ticket's change affects: the implementer runs them
+   there, else on the box outside the box lock, before it reports its commit
+   (spec `#roles-affected-run`).
    Name the accepted mockup of each screen the ticket changes: its file in the
    spec's mockup set at the spec's accepted commit, and for a
    prototyped screen its prototype's components at that commit as where the
@@ -213,8 +217,13 @@ number, and the CPUs the job asks for, run
 `octo-lite-lock --cores C --cap RESOURCE=N CMD`.
 A head before the lane's candidate ([Review and finish](#review-and-finish))
 gets only the tests for what it touched; those are no heavy job and never take
-the lock. The lane runs the full suite only on a candidate head, beside its
-review, and the PR body's validation names the run on the merge ask's head.
+the lock. Its implementer, a ticket's or a fix batch's, reports its commit only
+once those tests pass on it, run on the remote test runner the target
+`AGENTS.md` names, off the box and under no box lock, else on the box outside
+the lock, and its report names the run, where it ran, and its result (spec
+`#roles-affected-run`, `#delivery-path`). The lane runs the full suite only on
+a candidate head, beside its review, and the PR body's validation names the run
+on the merge ask's head.
 That run is the target's CI on the PR wherever it runs, so the box runs no
 copy. Only where it does not run (none, or every job refused before it
 starts), the full-suite command the target `AGENTS.md` names runs on the box
@@ -237,8 +246,10 @@ the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
 Every worker brief carries that recipe line, naming the jobs that take the lock,
 that the ticket's own tests run outside it, and that the full suite is CI's on
-the PR, never the worker's (spec `#roles-load`), and links the every-role part
-for how each run goes (spec `#roles-test-run`).
+the PR, never the worker's (spec `#roles-load`), links the every-role part
+for how each run goes (spec `#roles-test-run`), and names the remote test
+runner the target `AGENTS.md` names, or that it names none, for the tests the
+change affects (spec `#roles-affected-run`).
 On topology failures, stop the owned invalid run and diagnose before retrying.
 Reuse passing evidence only for unchanged code and compatible environment
 when target rules permit; final-head required checks and integration-sensitive
@@ -289,6 +300,9 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    through `herdr-comms` briefed with the accepted spec, the current diff, the
    findings, not the history, its round, and the lane's reviewer's pane, the
    lane's one writer, and one push, its own ([Integrate and advance](#integrate-and-advance)).
+   The batch's brief names the remote test runner the target `AGENTS.md`
+   names, or that it names none, as every implementer brief does ([Herdr
+   workers](#herdr-workers) step 3, spec `#roles-affected-run`).
    Blockers send the PR back for fix rounds until review finds none, with no
    cap, counted over the whole PR, so neither a main merge nor the merge ask
    restarts the count (spec `#delivery-review`): the first a fix batch, the
