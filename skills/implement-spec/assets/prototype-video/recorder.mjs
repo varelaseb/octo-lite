@@ -302,10 +302,7 @@ async function record(browser, url, steps, viewport, file, signIn) {
       const select = action.kind === 'type' && await target.evaluate(el => el.localName === 'select')
       const up = await press(step, label, select ? null : action.kind === 'menu' && !touch ? 'right' : 'left')
       if (select) {
-        // The option whose value the text gives, else the one whose label does: Playwright's value-or-label form takes
-        // the first in the list matching either.
-        await target.selectOption(await target.evaluate((el, text) =>
-          [...el.options].some(o => o.value === text) ? { value: text } : { label: text }, action.text))
+        await target.selectOption(action.text)
       } else if (action.kind === 'hold' || (action.kind === 'menu' && touch)) {
         if (!action.to) {
           held = { step, label, up }

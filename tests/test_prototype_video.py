@@ -635,6 +635,19 @@ console.log(JSON.stringify({ saved: like(color(frames.at(-1), { x: down.x - 80, 
 """)
         self.assertEqual(seen, {"saved": True})
 
+    def test_press_on_a_host_inside_an_open_shadow_root_lands_on_what_its_own_root_holds(self):
+        """octo-lite #494: the step names the toolbar, a host inside the panel's open shadow root, its Save inside the
+        toolbar's own root. What lies at the toolbar's middle is read as the panel's root reads it, where the toolbar's
+        root reads as the toolbar, so the press lands on it and turns Save green; a read down to the deepest root finds
+        Save's words, which the toolbar does not hold as the document reads it, and fails as never landing on it."""
+        seen = self.probe(mockup("/shadow/", ("panel", "The panel", ""),
+                                 ("saved", "Saved", '<li data-press="tool-bar">')), "desktop", """
+const [down] = of('down')
+console.log(JSON.stringify({ down: [down.x, down.y],
+  saved: like(color(frames.at(-1), { x: down.x - 80, y: down.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"down": [140, 296], "saved": True})
+
     def test_press_on_a_card_a_tab_bar_in_its_shadow_root_covers_scrolls_it_to_the_middle_and_lands(self):
         """octo-lite #494, as #acceptance-video-covered: inside an open shadow root, the fifth card shows whole, its
         middle under the tab bar the same root fixes to the screen's bottom; the page scrolls the card to the middle
