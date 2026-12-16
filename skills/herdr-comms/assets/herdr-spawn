@@ -150,9 +150,9 @@ if [[ -n "$reload" ]]; then
   # from this reload's caller (#transport-reload): the old one's env stands in
   # for the caller's from here, read before anything ends it, so the
   # bring-home resume and the spawn below inherit it, or none.
-  unset OCTO_LITE_OPERATING_MODEL OCTO_LITE_OPERATING_MODEL_REPO
+  unset OCTO_LITE_OPERATING_MODEL OCTO_LITE_OPERATING_MODEL_HANDED
   while IFS= read -r -d '' v; do
-    [[ "$v" != OCTO_LITE_OPERATING_MODEL?(_REPO)=* ]] || export "$v"
+    [[ "$v" != OCTO_LITE_OPERATING_MODEL?(_HANDED)=* ]] || export "$v"
   done <"/proc/$(jq -r .pid <<<"$session")/environ"
   job="$(jq -r '.parkedJobId // empty' <<<"$session")"
   bg="$([[ -z "$job" ]] || jq -c --arg j "$job" 'select(.kind == "bg" and .jobId == $j)' \
@@ -233,13 +233,21 @@ print(d.get("operating_models", {}).get(sys.argv[2], ""), d.get("operating_model
       printf '%s\nherdr-spawn: operating model not kept as %s'"'"'s; spawning anyway\n' "$err" "$repo" >&2
   fi
 fi
-# The model handed is the first there of: the given one, the inherited one when
-# the tab it came from handed it in this repository, or likewise in none, the
-# repository's, the box's default. One whose file is gone, such as a torn-down
-# worktree's, counts as none and is named.
+# The model handed is the first there of: the given one, the file the caller's
+# hand-over names when it was made in this repository, or likewise in none, the
+# repository's, the box's default. The hand-over is one value, so it is read
+# in place of the model variable, which a shell startup file may have rewritten
+# in every pane: one naming another file is named, with the check that finds
+# that file (herdr-transport.spec.html#roles-operating-model). One whose file
+# is gone, such as a torn-down worktree's, counts as none and is named.
 inherited=""
-[[ ! -v OCTO_LITE_OPERATING_MODEL_REPO || "$OCTO_LITE_OPERATING_MODEL_REPO" != "$repo" ]] ||
-  inherited="${OCTO_LITE_OPERATING_MODEL:-}"
+if [[ -v OCTO_LITE_OPERATING_MODEL_HANDED ]]; then
+  handed_file="${OCTO_LITE_OPERATING_MODEL_HANDED#*:}"
+  [[ "${OCTO_LITE_OPERATING_MODEL-$handed_file}" == "$handed_file" ]] ||
+    echo "herdr-spawn: OCTO_LITE_OPERATING_MODEL is $OCTO_LITE_OPERATING_MODEL, not the handed $handed_file:" \
+      "a shell startup file exports it, which \`install-octo-lite --check\` finds" >&2
+  [[ "${OCTO_LITE_OPERATING_MODEL_HANDED%%:*}" != "$repo" ]] || inherited="$handed_file"
+fi
 for m in "$model" "$inherited" "$entry" "$default"; do
   [[ -n "$m" ]] || continue
   [[ ! -f "$m" ]] || { model="$m"; break; }
@@ -327,11 +335,11 @@ fi
 # What the agent and every descendant carry in their env of what it was
 # handed: TMPDIR, its scratch folder, where every program it runs puts its
 # temporary files and which herdr-close removes with the agent
-# (disk.spec.html#scratch-folder), and the operating model and the repository
-# it was handed in, empty for none
+# (disk.spec.html#scratch-folder), and the operating model, with its hand-over,
+# the repository it was handed in, empty for none, and the file as one value
 # (herdr-transport.spec.html#roles-operating-model).
 handed_env=("TMPDIR=$scratch")
-[[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model" "OCTO_LITE_OPERATING_MODEL_REPO=$repo")
+[[ -z "$model" ]] || handed_env+=("OCTO_LITE_OPERATING_MODEL=$model" "OCTO_LITE_OPERATING_MODEL_HANDED=$repo:$model")
 # A tab starts with the Herdr server's environment, not the caller's, so it
 # gets the handed env, and HOME, forwarded so the agent and every descendant
 # keep the caller's git identity and sessions.
@@ -522,14 +530,16 @@ fi
 [[ -n "$provider_session_id" ]] || provider_session_id="herdr:$name"
 
 # What a box restart brings back (herdr-transport.spec.html#transport-restart):
-# the Claude agent now running in the pane, as a parked line would name it, one
-# file per pane in the session's running/ folder, which herdr-close drops when
-# it closes or parks that agent, and octo-lite-start --restore resumes from.
+# the Claude agent now running in the pane, as a parked line would name it, the
+# operating model handed included, one file per pane in the session's running/
+# folder, which herdr-close drops when it closes or parks that agent, and
+# octo-lite-start --restore resumes from.
 if [[ "$kind" == claude ]]; then
   running="$("$octo_state")/running"
   mkdir -p "$running"
-  jq -c --arg pane "$pane" --arg name "$name" --arg role "$role" \
-    '{pane: $pane, name: $name, role: (if $role == "" then null else $role end), cwd, session: .sessionId}' \
+  jq -c --arg pane "$pane" --arg name "$name" --arg role "$role" --arg model "$model" \
+    '{pane: $pane, name: $name, role: (if $role == "" then null else $role end), cwd, session: .sessionId,
+      operating_model: (if $model == "" then null else $model end)}' \
     <<<"$session" >"$running/$pane"
 fi
 

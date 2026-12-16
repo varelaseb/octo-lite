@@ -31,10 +31,14 @@
 # job waiting in line among them, kept with all under it.
 # An ending Claude ends every process under it, such a test too, and reads a
 # task's end as news: so Claude is stopped first, what it runs ends, which
-# moves each kept test out from under it, and only then is Claude ended. Each
-# kept test's end is then told the agent, apart: once it ends, herdr-say sends
-# the pane a message naming its command, its folder, and the file its output
-# went to, which resumes the agent while parked (#transport-park-test). That
+# moves each kept test out from under it, and only then is Claude ended. That
+# Claude ends for certain, one that stops when asked to end included
+# (#transport-park): what its TERM leaves is killed, and a park that still
+# finds it alive, running or stopped, fails with exit 71 naming the pane,
+# printing no parked line. Each kept test's end is then told the agent,
+# apart: once it ends, herdr-say sends the pane a message naming its command,
+# its folder, and the file its output went to, which resumes the agent while
+# parked (#transport-park-test). That
 # telling runs under the test's environment, so closing the agent's tab ends
 # it with the test, and it sends nothing once the pane is gone. It closes
 # nothing: the pane stays at its shell prompt under its id, in its tab, with
@@ -43,7 +47,9 @@
 # longer under the shell once its starter exits), runs on until the tab
 # closes. The role is the record's, else the one a worker's spawn name
 # <role>-<ticket> carries, a numbered one's (scientist1-ann-64) with its number
-# dropped; a name not of that form, none. An agent Herdr does not report idle
+# dropped; a name not of that form, none. The operating model is the running
+# record's (#transport-restart), absent when that names none or there is none
+# (#transport-park). An agent Herdr does not report idle
 # or done (Herdr 0.9.0 reports a Claude agent waiting at its prompt as done),
 # or one with no Claude session file (Codex, pi), is refused with nothing
 # ended.
@@ -89,10 +95,11 @@ usage() { echo "usage: herdr-close TAB|SPACE | --park PANE" >&2; exit 64; }
 scratch="$("$here/../../../scripts/octo-lite-state" --scratch .)"
 roots=("${scratch%/*}" "${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/scratch")
 scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:xdigit:]]) ]] || return 0; done; return 1; }
-# Drops the record herdr-spawn keeps of the Claude agent of pane $1, once it
-# closes or parks that agent, so no box restart brings it back
-# (herdr-transport.spec.html#transport-restart).
-unrecord() { rm -f -- "$("$here/../../../scripts/octo-lite-state")/running/$1"; }
+# The records herdr-spawn keeps of the Claude agents running in this session's
+# panes (herdr-transport.spec.html#transport-restart); unrecord drops pane $1's
+# once it closes or parks that agent, so no box restart brings it back.
+running="$("$here/../../../scripts/octo-lite-state")/running"
+unrecord() { rm -f -- "$running/$1"; }
 
 # True when a live process that command $2 does not pick by its pid has folder
 # $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
@@ -204,9 +211,13 @@ if [[ "${1:-}" == --park ]]; then
   shell="$(herdr pane process-info --pane "$pane" | jq -r .result.process_info.shell_pid)" || exit 1
   name="$(jq -r .result.agent.name <<<"$agent")"
   agents="$name"$'\n'"$pane"
-  line="$(jq -c --arg at "$(date -u +%FT%TZ)" --arg pane "$pane" --arg name "$name" \
+  # Its operating model is its running record's, absent when that names none
+  # or there is none (#transport-park); read before unrecord drops it.
+  model="$(jq -r '.operating_model // empty' "$running/$pane" 2>/dev/null)"
+  line="$(jq -c --arg at "$(date -u +%FT%TZ)" --arg pane "$pane" --arg name "$name" --arg model "$model" \
     '{at: $at, kind: "parked", pane: $pane, name: $name,
-      role: (.agent // ($name | capture("^(?<r>.+?)[0-9]*-[a-z0-9]+-[0-9]+$").r) // null), cwd, session: .sessionId}' <<<"$session")"
+      role: (.agent // ($name | capture("^(?<r>.+?)[0-9]*-[a-z0-9]+-[0-9]+$").r) // null), cwd, session: .sessionId}
+     + (if $model == "" then {} else {operating_model: $model} end)' <<<"$session")"
   # The processes under process $1 but the agent's Claude, what it runs and
   # theirs, into run; each test it ran by its own record into kept, with
   # nothing under it.
@@ -235,8 +246,15 @@ if [[ "${1:-}" == --park ]]; then
   exited
   kill -TERM "$claude"; kill -CONT "$claude"
   ended+=("$claude")
-  unrecord "$pane"
   exited
+  # A Claude run as a foreground job of the pane's interactive bash heeds no
+  # TERM, since SIGTTOU stops it again once continued
+  # (herdr-transport.spec.html#transport-park).
+  kill -KILL "$claude" 2>/dev/null
+  exited
+  ! ps -o stat= -p "$claude" 2>/dev/null | grep -qv '^Z' ||
+    { echo "herdr-close: $pane: its Claude $claude is still alive after its kill; not parked" >&2; exit 71; }
+  unrecord "$pane"
   freed "$pane"
   # Its own lane worktree's packages, unless a live process but the pane's
   # shell works in it, as another agent, a server the parked one left

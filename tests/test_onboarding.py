@@ -441,15 +441,19 @@ class OnboardingTest(unittest.TestCase):
         another service adds its hanging stand-in to services; each tool with a
         version floor hangs as the installer lists it. Herdr is both: its server
         answers its plugin list."""
+        # The box user's shell, whose startup files hang, is a call of its own
+        # (#install-shell-model-check), run as SHELL names it.
+        hang, hung = self.prefix.parent / "hang", self.prefix.parent / "hung"
         services = {"aside": "Aside sign-in not proved, Aside did not answer",
                     "curl": f"X token not proved, X did not answer: {self.prefix / '.config/workbench/x.env'}",
-                    "herdr": "octo-lite's Herdr plugin not checked, Herdr did not answer"}
+                    "herdr": "octo-lite's Herdr plugin not checked, Herdr did not answer",
+                    "shell": f"shell startup files not checked: {hang / 'shell'} did not reach its prompt"}
         floors = re.findall(r'^  "([^":]+):([0-9.]+):', INSTALLER.read_text(), re.M)
         self.assertIn(("python3", "3.12.0"), floors)
         self.run_installer()
-        hang, hung = self.prefix.parent / "hang", self.prefix.parent / "hung"
         hang.mkdir()
         hung.mkdir()
+        self.env["SHELL"] = str(hang / "shell")
         for name in {*services, *(tool for tool, _ in floors)}:
             # a tool runs as the box's own, or as its floor stub, for all but
             # its version, since the check runs git and python3 itself; each
@@ -548,6 +552,9 @@ class OnboardingTest(unittest.TestCase):
         self.onboarding.write_text(f'operating_model = "{root}/AGENTS.md"\n{self.onboarding.read_text()}')
         (self.onboarding.parent / "lanes").mkdir()
         (self.onboarding.parent / "lanes/ann1-project.toml").write_text('repository = "o/project"\n')
+        # The box user's shell, bash, reads its startup file under the run's HOME.
+        self.env.update(HOME=str(p), SHELL="/bin/bash")
+        (p / ".bashrc").write_text(f"export OCTO_LITE_OPERATING_MODEL={root}/AGENTS.md\n")
         r = self.check("--project", str(checkout))
         self.assertEqual(r.returncode, 1, r.stderr)
         named = [re.fullmatch(r"((?:(?!; fix: ).)+?)(?::| \()(?:(?!; fix: ).)*; fix: ((?:(?!; fix: ).)+)",
@@ -559,7 +566,8 @@ class OnboardingTest(unittest.TestCase):
                        "octo-lite's Herdr plugin not linked and enabled", "Herdr's own resume of agents on restart on"]
         self.assertCountEqual([problem for problem, _ in named], [
             *one_command, "missing source", "hook settings not readable as settings, left untouched",
-            "gh missing", "missing X token", "lanes left to another repository's default operating model"],
+            "gh missing", "missing X token", "lanes left to another repository's default operating model",
+            "shell startup file exports an operating model"],
             r.stderr)
         for problem, step in named:
             if problem not in one_command:
@@ -975,6 +983,30 @@ class AfterPullTest(unittest.TestCase):
         r = self.after_pull()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.run_ok(shlex.split(clear[1:-1]))
+        r = self.check()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_check_names_a_shell_startup_file_that_exports_an_operating_model(self):
+        # spec/domains/install.spec.html#acceptance-check-shell-model: the box
+        # user's shell is bash, started as a pane's shell starts, under the
+        # run's HOME, whose .bashrc exports one repository's file into every
+        # pane; the check's own environment carries a lane's hand-over, which
+        # the shell never sees.
+        self.assertEqual(self.after_pull().returncode, 0)
+        model = self.model_in(self.other_repository("other"), "# Other\n")
+        self.env.update(SHELL="/bin/bash", OCTO_LITE_OPERATING_MODEL=f"{self.prefix}/lane.md",
+                        OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{self.prefix}/lane.md")
+        rc = self.prefix / ".bashrc"
+        rc.write_text(f"echo hello\nexport OCTO_LITE_OPERATING_MODEL={model}\n")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.splitlines(), [
+            f"shell startup file exports an operating model: OCTO_LITE_OPERATING_MODEL={model}; fix: remove the export"
+            " from /etc/bash.bashrc or ~/.bashrc, or a file they source"])
+        # project rule #acceptance-update-keeps-box: the after-pull step leaves it out
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        rc.unlink()
         r = self.check()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 

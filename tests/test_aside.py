@@ -30,7 +30,7 @@ CHECK = ROOT / "scripts/octo-lite-decision-check"
 # The human's own key, already in the box's authorized keys: kept byte for byte.
 HUMAN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGh1bWFuLW93bi1rZXktb24tdGhlLWJveC14eHh4eHg human@mac\n"
 ASIDE_VARIABLES = ("ASIDE_STUB", "ASIDE_EMAIL", "ASIDE_DOOR", "XDG_STATE_HOME", "HERDR_SESSION", "HERDR_PANE_ID",
-                   "HERDR_SOCKET_PATH", "OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_REPO")
+                   "HERDR_SOCKET_PATH", "OCTO_LITE_OPERATING_MODEL", "OCTO_LITE_OPERATING_MODEL_HANDED")
 RULES = (ROOT / "agents/parts/aside.md").read_text().strip()
 NONE = "This box names no browser agent entries."
 
