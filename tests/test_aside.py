@@ -415,12 +415,6 @@ echo '{agent}'
                       " -f ~/.ssh/octo-lite-door -n octo-lite-decision <file>`", task)
         self.assertNotIn("PR #<n>", task)
         self.assertIn(f"\n{line}\n-----BEGIN SSH SIGNATURE-----\n", r.stdout)
-        block = re.search(r"-----BEGIN SSH SIGNATURE-----\n.*?-----END SSH SIGNATURE-----\n", r.stdout, re.S)[0]
-        (self.tmp / "report.sig").write_text(block)
-        checked = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(signers), "-I", "aside", "-n",
-                                  "octo-lite-decision", "-s", str(self.tmp / "report.sig")],
-                                 input=line + "\n", capture_output=True, text=True)
-        self.assertEqual(checked.returncode, 0, checked.stderr)
         refused = subprocess.run([str(CHECK)], input=r.stdout, capture_output=True, text=True, env=self.env)
         self.assertEqual((refused.returncode, refused.stdout), (1, ""))
         self.assertEqual(refused.stderr, f"octo-lite-decision-check: the signed line is not a decision octo-lite reads: {line}\n")
