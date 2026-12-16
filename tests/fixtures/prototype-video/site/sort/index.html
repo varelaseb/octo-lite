@@ -8,13 +8,13 @@
   select { width: 200px; height: 40px; font: inherit }
 </style>
 <!-- Reels in the sort order a native select picks. -->
-<select aria-label="Sort reels"><option>Oldest first</option><option>Newest first</option></select>
+<select aria-label="Sort reels"><option value="oldest">Oldest first</option><option value="newest">Newest first</option></select>
 <ol class="reels" data-sort="oldest"><li>Reel 1</li><li>Reel 2</li><li>Reel 3</li></ol>
 <script>
   const sort = document.querySelector('select')
   const reels = document.querySelector('.reels')
   sort.addEventListener('change', () => {
-    reels.dataset.sort = sort.value === 'Newest first' ? 'newest' : 'oldest'
+    reels.dataset.sort = sort.value
     reels.append(...[...reels.children].reverse())
   })
 </script>

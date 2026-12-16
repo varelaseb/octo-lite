@@ -17,11 +17,12 @@ place (#lock-merge). A short job (--short), as is every job asking for one CPU,
 never lines up: it takes one of the box's places for short jobs, one for each
 CPU, waiting only while every one is held, and runs on the N CPUs the fewest
 other jobs run on, those no other job holds first, else beside the jobs holding
-them (#lock-light). The first in line, and a short job, also waits while less
-of the box's memory is free than its share: the first in line's the part its
-CPUs are of the box's, a short job's one CPU's part, unless no other job holds
-a CPU, short jobs aside, for the first in line, or no other heavy job runs, for
-a short job; the box's load is never read (#lock-memory). CMD runs in a scope
+them (#lock-light). A job's share of the box's memory is the part its CPUs
+are of the box's, a short job's naming no number one CPU's part. The first in
+line also waits while less of the box's memory is free than its share, and a
+short job while less is free than one CPU's part, unless no other job holds a
+CPU, short jobs aside, for the first in line, or no other heavy job runs, for a
+short job; the box's load is never read (#lock-memory). CMD runs in a scope
 of the service manager this user reaches, root the system's, any other user its
 own, held to that share, whatever the box has free as it starts: past it the
 scope's largest process is ended and its others run on, and this command says
@@ -279,16 +280,18 @@ def hold(box: Path, want: int, merge: bool, job: dict, state: dict) -> tuple[lis
     return sorted(held), share
 
 
-def beside(box: Path, want: int, job: dict, state: dict) -> tuple[list[int], int]:
+def beside(box: Path, want: int, parts: int, job: dict, state: dict) -> tuple[list[int], int]:
     """A short job's CPUs: lock one of the box's places for short jobs, one for
     each CPU, trying about once a second while every one is held; take the want
     CPUs, at most every one, the fewest other jobs run on, and write them with
-    job into the place; then wait until the box has the job's share of memory
-    free or runs no other heavy job, and hold heavy.lock shared; return the CPUs
-    and that share, the job's memory limit (#lock-limit). It takes no file of
-    the line nor any CPU's, so it holds no job in line from its turn."""
+    job into the place; then wait until the box has one CPU's part of its
+    memory free or runs no other heavy job, and hold heavy.lock shared; return
+    the CPUs and the job's share, parts CPUs' parts, at most every one, its
+    memory limit (#lock-limit). It takes no file of the line nor any CPU's, so
+    it holds no job in line from its turn."""
     count = cpus()
-    share = memory()[0] // count
+    total = memory()[0]
+    part = total // count
     heavy = os.open(box / "heavy.lock", os.O_RDONLY | os.O_CREAT, 0o666)
     state["wait"] = ("cpus", ONE)
     fd = take([box / f"heavy-one-{place}.lock" for place in range(count)])
@@ -297,15 +300,15 @@ def beside(box: Path, want: int, job: dict, state: dict) -> tuple[list[int], int
     on.update(cpu for record in records(box, ONE) for cpu in record.get("cpus", ()))
     held = sorted(sorted(range(count), key=on.__getitem__)[:want])  # free CPUs first
     note(fd, {**job, "since": time.time(), "cpus": held})
-    while memory()[1] < share:
+    while memory()[1] < part:
         try:  # whole only while no other heavy job holds it
             fcntl.flock(heavy, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
         except BlockingIOError:
-            state["wait"] = ("memory", share)
+            state["wait"] = ("memory", part)
             time.sleep(POLL)
     fcntl.flock(heavy, fcntl.LOCK_SH)
-    return held, share
+    return held, total * min(parts, count) // count
 
 
 def standing(box: Path, state: dict) -> tuple[tuple, list[str]]:
@@ -500,7 +503,8 @@ def main(argv: list[str]) -> int:
         # the folder as /proc names it, "<path> (deleted)" once it is gone
         job = {"pid": os.getpid(), "command": argv, "folder": os.readlink("/proc/self/cwd")}
         if "--short" in asks or want[0] == "1":
-            held, limit = beside(box, int(want[0]), job, state)
+            # naming no number it is one task, its share one CPU's part (#lock-memory)
+            held, limit = beside(box, int(want[0]), int(want[0]) if "--cores" in asks else 1, job, state)
         else:
             held, limit = hold(box, int(want[0]), "--merge" in asks, job, state)
         done.set()

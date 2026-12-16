@@ -624,6 +624,42 @@ console.log(JSON.stringify({ tap: [tap.x, tap.y], opened: like(color(frames.at(-
         self.assertIn('step "more": a press on ".more" never lands on it: it does not show there or lets presses'
                       ' through, or another part lies over it or acts inside it', result.stderr)
 
+    def test_press_on_a_button_inside_open_shadow_roots_low_in_a_scrolling_feed_lands(self):
+        """octo-lite #494: Save lies inside a toolbar's open shadow root, inside a panel's, low in a feed that scrolls,
+        below its bottom; the step names it by a selector the browser reads through open roots. The feed scrolls until
+        Save shows whole, and the press lands on it, its mark checked, which turns it green."""
+        seen = self.probe(mockup("/shadow/", ("panel", "The panel", ""),
+                                 ("saved", "Saved", '<li data-press=".save">')), "desktop", """
+const [down] = of('down')
+console.log(JSON.stringify({ saved: like(color(frames.at(-1), { x: down.x - 80, y: down.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"saved": True})
+
+    def test_press_on_a_host_inside_an_open_shadow_root_lands_on_what_its_own_root_holds(self):
+        """octo-lite #494: the step names the toolbar, a host inside the panel's open shadow root, its Save inside the
+        toolbar's own root. What lies at the toolbar's middle is read as the panel's root reads it, where the toolbar's
+        root reads as the toolbar, so the press lands on it and turns Save green; a read down to the deepest root finds
+        Save's words, which the toolbar does not hold as the document reads it, and fails as never landing on it."""
+        seen = self.probe(mockup("/shadow/", ("panel", "The panel", ""),
+                                 ("saved", "Saved", '<li data-press="tool-bar">')), "desktop", """
+const [down] = of('down')
+console.log(JSON.stringify({ down: [down.x, down.y],
+  saved: like(color(frames.at(-1), { x: down.x - 80, y: down.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"down": [140, 296], "saved": True})
+
+    def test_press_on_a_card_a_tab_bar_in_its_shadow_root_covers_scrolls_it_to_the_middle_and_lands(self):
+        """octo-lite #494, as #acceptance-video-covered: inside an open shadow root, the fifth card shows whole, its
+        middle under the tab bar the same root fixes to the screen's bottom; the page scrolls the card to the middle
+        of the screen, and the cursor presses its middle there, which opens it."""
+        seen = self.probe(mockup("/shadow/", ("reels", "The reels", ""),
+                                 ("opened", "The fifth reel opened", '<li data-press=".fifth">')), "desktop", """
+const [down] = of('down')
+console.log(JSON.stringify({ down: [down.x, down.y],
+  opened: like(color(frames.at(-1), { x: down.x - 150, y: down.y }), '#16a34a') }))
+""")
+        self.assertEqual(seen, {"down": [240, 450], "opened": True})
+
     def test_press_at_the_screen_bottom_edge_is_judged_by_what_of_it_shows(self):
         """#delivery-round-video: the cursor presses the middle of the footer's Terms, 8 px above the screen's bottom
         edge, so its arrow and mark run past that edge; the check judges what of them shows, and the recording passes."""
@@ -737,6 +773,16 @@ console.log(JSON.stringify(frames.length > 0 && frames.every(frame => like(color
 console.log(JSON.stringify(of('down').length))
 """)
         self.assertEqual(seen, 0)
+
+    def test_select_picks_the_option_whose_value_the_step_gives(self):
+        """octo-lite#485: a select step gives its option's value, as Spec Chat mockups do, not its label; the recording
+        passes, its next step resting on the reels in the order picked, which shows only once the option is."""
+        result = self.record(mockup("/sort/", ("reels", "Reels, oldest first", ""),
+                                    ("sorted", "Newest first",
+                                     """<li data-type="select[aria-label='Sort reels']" data-text="newest">"""),
+                                    ("newest", "The newest reel on top",
+                                     '<li data-hover=".reels[data-sort=newest] li">')), "desktop")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_press_on_a_page_busy_after_it_shows_its_mark(self):
         """#acceptance-video-busy: the page is too busy to draw for 1.5 s from the press, yet the recording passes,
