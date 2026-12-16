@@ -9,12 +9,21 @@
           border-radius: 8px }
   .card.done { background: #dcfce7 }
 </style>
-<!-- A card whose press keeps the page too busy to draw for a moment, as a heavy render does. -->
+<!-- A card whose press keeps the page too busy to draw for a moment, as a heavy render does. With ?stall=N, the page
+     draws nothing for N ms from when the recorder puts its press's mark in it (its event, overlay.mjs), as a loaded box
+     keeps a page from drawing. -->
 <div class="card">Tuesday</div>
 <script>
   const card = document.querySelector('.card')
-  card.addEventListener('pointerdown', () => {
-    for (const until = Date.now() + 1500; Date.now() < until;);
+  const busy = ms => {
+    for (const until = Date.now() + ms; Date.now() < until;);
+  }
+  card.addEventListener('pointerdown', () => busy(1500))
+  let stall = Number(new URLSearchParams(location.search).get('stall'))
+  addEventListener('octo-lite-recorder', ({ detail }) => {
+    if (detail.down === null || !stall) return
+    requestAnimationFrame(busy.bind(null, stall)) // before the frame that would draw the mark
+    stall = 0
   })
   card.addEventListener('click', () => card.classList.add('done'))
 </script>

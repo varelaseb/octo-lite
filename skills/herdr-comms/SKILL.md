@@ -88,10 +88,8 @@ A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's
 home: git identity and sessions.
 
-Each agent gets an empty scratch folder of its own, exported into its tab as
-`TMPDIR`, so every program it runs puts its temporary files there.
-`herdr-close` removes it when it closes the agent; a park keeps it
-(`spec/domains/disk.spec.html#scratch-folder`).
+Each start, resume, and reload gives the agent its
+[scratch folder](../../spec/domains/disk.spec.html#scratch-folder).
 
 Codex runs with `--no-daemon`, so its thread and commands live in the tab's own
 process tree, not the shared app-server that outlives the tab.
@@ -116,17 +114,23 @@ Any failure closes the tab, so a failed spawn never leaves an orphan.
 `assets/herdr-spawn`'s:
 
 ```
-herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
+herdr-spawn --pane PANE --name NAME [--role ROLE] [--operating-model FILE] --resume SESSION -- claude
 ```
 
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
-a new tab: no tab, no scratch folder, no dialog read off the old conversation
-its screen still shows. The pane, its tab, and its space keep their ids, so
+a new tab: no tab; it clears the pane's screen first and answers a dialog
+there only until the agent reports its status
+(`spec/domains/herdr-transport.spec.html#transport-spawn-fail`). The pane, its tab, and its space keep their ids, so
 the lane record, review rows, and briefs naming it still reach the agent. Only
 one whose pane Herdr no longer has, as when its tab was closed, resumes in a
 new place: an owner through `octo-lite-start --cwd WORKTREE --name LANE
 --resume SESSION`, in a new lane space, a worker through `herdr-spawn
 --resume` in the caller's space. `herdr-say` does all of it for you; see below.
+
+After a box restart, `octo-lite-start --restore`, which octo-lite's Herdr
+plugin runs, resumes in its pane each Claude agent `herdr-spawn` started that
+`herdr-close` neither closed nor parked, each with the operating model it ran
+with (`spec/domains/herdr-transport.spec.html#transport-restart`).
 
 ## Close an agent or a lane space
 
@@ -145,15 +149,13 @@ caller's wait prints `closed by its caller`): you closed it, so no stop reads
 as news of an agent spawned again under the same name
 (`spec/domains/herdr-transport.spec.html#transport-close-waits`).
 Then it removes the scratch folder of each agent in it, a parked one's
-included: the `TMPDIR` its tab gave the processes it tags, read before the
-close, unless a live process outside what it closed still has it, or a folder
-under it, as its working folder or `TMPDIR`, as a service the agent started
-there that outlives the tab does. Ids repeat across sessions and that read
-takes every session's processes, so it also reads the folder of another
-session's agent under the same ids, whose own folder that agent keeps; an
-agent spawned again under the name of one whose tab is still open shares the
-folder, as the Herdr server may, and keeps it too. One it closed still
-running at 5s keeps none.
+included, the TMPDIR of each process it tags, read before the close, each one
+`spec/domains/disk.spec.html#scratch-end` does not keep. Ids repeat across
+sessions and that read takes every session's processes, so it also reads the
+folder of another session's agent under the same ids, whose own folder that
+agent keeps; an agent spawned again under the name of one whose tab is still
+open shares the folder, as the Herdr server may, and keeps it too. One it
+closed still running at 5s keeps none.
 An agent spawned before scratch folders has none, so its close removes nothing
 (`spec/domains/disk.spec.html#scratch-end`, `#acceptance-disk-own-only-rule`).
 It also removes the worktree each pane in it works in, a parked agent's
@@ -201,13 +203,16 @@ the tab ends the tests and the teller and sends nothing. It closes nothing: the 
 its tab and space under its id, the agent's scratch folder stays, and what the
 agent started apart from its terminal, as the every-role part starts a
 server, runs on until the tab closes. Herdr then lists no agent in
-the pane. Prints one parked line (`at kind pane name role cwd session`) on
+the pane. Prints one parked line
+(`spec/domains/octo-lite.spec.html#handoff-kind-parked`) on
 stdout and nothing else. The role is the session record's, else the one a
 worker's spawn name `<role>-<ticket>` carries, a numbered one's with its number
 dropped (`scientist1-ann-64`: `scientist`). The parker appends the line: the
 operator for an owner, the owner for a worker. An agent Herdr does not report
 idle is refused with exit 75, a Codex or pi agent (no Claude session file) with
-65; nothing is ended.
+65; nothing is ended. A Claude still alive, running or stopped, after the
+park's kill fails the park with exit 71 naming PANE and no parked line
+(`spec/domains/herdr-transport.spec.html#transport-park`).
 
 A park also frees the installed packages of the agent's own lane worktree:
 the `node_modules` folders Git ignores in the worktree it works in, only when
@@ -223,7 +228,7 @@ installs its own, as the every-role part's packages rule says
 ## Reload an agent
 
 ```
-herdr-spawn --reload [--now] PANE LAST FIRST
+herdr-spawn [--cwd DIR] [--operating-model FILE] --reload [--now] PANE LAST FIRST
 ```
 
 Replaces a running Claude agent with a fresh session in its own pane
@@ -260,8 +265,14 @@ session, its conversation kept, ends the pane's Claude, and resumes that
 conversation in the pane, so the hand-over comes from the conversation that
 ran.
 
+The fresh session's operating model is the file `--operating-model` names,
+else the old Claude's, read from its process before it ends, never the
+caller's (`spec/domains/herdr-transport.spec.html#transport-reload`,
+`#roles-operating-model`), so a reload run from a shell carrying none keeps
+the agent's.
+
 ```
-octo-lite-start --reload-operator [--now] [CHANGE]
+octo-lite-start --reload-operator [--now] [--operating-model FILE] [CHANGE]
 ```
 
 The operator reset (`spec/domains/herdr-transport.spec.html#transport-operator-reset`).
@@ -331,7 +342,9 @@ confirms.
 A target Herdr does not find may be parked. The latest parked line naming it,
 by pane or name, in any lane hand-off log in `$lanes` decides: a live agent
 under the line's name gets the message; otherwise the agent is resumed under
-the line's name and role, none when it names none, in the line's pane while
+the line's name, role, and operating model
+(`spec/domains/herdr-transport.spec.html#transport-resume`), each none when it
+names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
@@ -394,6 +407,41 @@ that dies on a rate limit), a lost result is read from the sender's pane when th
 
 Where a report to the fleet operator goes:
 `spec/domains/herdr-transport.spec.html#transport-operator-reset`.
+
+## Make an ask of the human
+
+```
+herdr-ask LANE FIELDS MESSAGE
+herdr-ask --sent LANE FIELDS
+```
+
+The one step that makes a lane's ask of the human
+(`spec/domains/herdr-transport.spec.html#transport-ask`): it sends the ask to
+the fleet operator and appends the lane's asked gate line
+(`spec/domains/octo-lite.spec.html#handoff-kind-gate`) from the same fields,
+so the line records only a send that went out. `LANE` is the lane record's
+name; `FIELDS` one JSON object with `gate`, `link`, and `verb` and the line's
+other fields as given (`why`, `evidence`, `answers`, on a merge `qa`:
+`spec/domains/octo-lite.spec.html#handoff-gate-context`); `MESSAGE` the ask,
+carrying the link.
+
+The first form sends `MESSAGE` to the operator's pane (`pane` in
+`$(octo-lite-state)/operator.toml`) with `herdr-say` and, on its exit 0,
+appends one line to `$(octo-lite-state)/lanes/LANE.handoffs.jsonl`: `FIELDS`
+plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. The
+second appends the same line with `sent` `native <pane>` and sends nothing: a
+Claude sender runs it once its native send ([Send a report](#send-a-report))
+counts as sent. So an ask goes natively first, then `herdr-ask --sent`; with
+no live Claude session at the operator's pane, or a native send that failed,
+`herdr-ask` with the message.
+
+Exit codes are `herdr-say`'s ([Send a message](#send-a-message)) plus one:
+
+| code | meaning |
+|---|---|
+| 0 | sent, and the line appended |
+| 64 | refused, nothing sent or written: usage, `FIELDS` not one JSON object or without `gate`, `link`, or `verb`, or `MESSAGE` not carrying the link |
+| other | `herdr-say`'s code: not sent, nothing written, stderr naming the ask as not sent; a failed send under Send a report's rule, so a code but 69 is sent again |
 
 ## Wait on an agent
 
