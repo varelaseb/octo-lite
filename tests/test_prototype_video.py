@@ -738,6 +738,16 @@ console.log(JSON.stringify(of('down').length))
 """)
         self.assertEqual(seen, 0)
 
+    def test_select_picks_the_option_whose_value_the_step_gives(self):
+        """octo-lite#485: a select step gives its option's value, as Spec Chat mockups do, not its label; the recording
+        passes, its next step resting on the reels in the order picked, which shows only once the option is."""
+        result = self.record(mockup("/sort/", ("reels", "Reels, oldest first", ""),
+                                    ("sorted", "Newest first",
+                                     """<li data-type="select[aria-label='Sort reels']" data-text="newest">"""),
+                                    ("newest", "The newest reel on top",
+                                     '<li data-hover=".reels[data-sort=newest] li">')), "desktop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_press_on_a_page_busy_after_it_shows_its_mark(self):
         """#acceptance-video-busy: the page is too busy to draw for 1.5 s from the press, yet the recording passes,
         its check finding the cursor, on a phone the touch, and its mark at the press, which still opens Tuesday."""
