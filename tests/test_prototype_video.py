@@ -2,10 +2,10 @@
 records real use of a prototype, each step action as a person does it. Spec: spec/domains/octo-lite.spec.html
 #delivery-round-video, #delivery-round-video-actions; criteria #acceptance-video-unknown-action, -check, -drag, -hold,
 -hold-slide, -menu, -hover, -hover-links, -edge, -scroll-whole, -covered, -covered-fail, -key, -signed-in, -select, -busy,
-and -length. The recorder reads a mockup file in its browser, so these tests need its pinned driver and browser, as the
-installer adds them (install.spec.html #install-recorder): run `npm ci && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core
-install chromium` at the clone root once per clone. The check reads crops of frames the recorder recorded, kept as
-fixtures."""
+-length, -stepless, and -commit. The recorder reads a mockup file in its browser, so these tests need its pinned driver
+and browser, as the installer adds them (install.spec.html #install-recorder): run `npm ci &&
+PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install chromium` at the clone root once per clone. The check reads
+crops of frames the recorder recorded, kept as fixtures."""
 
 from __future__ import annotations
 
@@ -333,19 +333,26 @@ class RecordingTest(unittest.TestCase):
         self.addCleanup(self.site.server_close)
         self.addCleanup(self.site.shutdown)
 
-    def record(self, mockup, *viewports, program=None, args=(), timeout=None):
-        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS, STILL), killed after
-        `timeout` s."""
-        (self.repo / "screen.mockup.html").write_text(mockup)
+    @staticmethod
+    def commit(repo, message):
+        """Commits everything in `repo`, a repository once it is, and returns its head."""
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                "GIT_COMMITTER_EMAIL": "t@t"}
-        for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", "screen"]):
-            subprocess.run(["git", "-C", str(self.repo), *argv], check=True, env=env)
+        for argv in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--allow-empty", "-m", message]):
+            subprocess.run(["git", "-C", str(repo), *argv], check=True, env=env)
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def record(self, mockup, *viewports, program=None, args=(), timeout=None, cwd=None):
+        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS, STILL), killed after
+        `timeout` s, from `cwd`, the mockup's repo unless given."""
+        (self.repo / "screen.mockup.html").write_text(mockup)
+        self.commit(self.repo, "screen")
         recorder = ["node", "--input-type=module", "-e", program, str(RECORDER)] if program else [
             str(RECORDER / "prototype-video")]
         return subprocess.run([*recorder, str(self.repo / "screen.mockup.html"),
                                self.site.address, *(f"--viewport={v}" for v in viewports), *args],
-                              capture_output=True, text=True, cwd=self.repo, timeout=timeout)
+                              capture_output=True, text=True, cwd=cwd or self.repo, timeout=timeout)
 
     def test_presses_that_open_pages_record_and_pass_their_check(self):
         """The card's press lands on the card, not the button over its right, on a desktop judged once the cursor
@@ -361,6 +368,48 @@ class RecordingTest(unittest.TestCase):
         cues = (videos / f"{commit}-phone.vtt").read_text().split("\n\n")[1:]
         self.assertEqual([cue.splitlines()[2] for cue in cues],
                          ["The week with Tuesday's card", "Tuesday opens \u2192 its plan", "Back to the week"])
+
+    def test_mockup_with_no_walkthrough_records_one_still_screen_per_viewport(self):
+        """#acceptance-video-stepless: a screen with one state holds no walkthrough, its mockup no step list or an
+        empty one; the recorder refuses neither and records the route as it loads at each viewport, nothing pressed,
+        the cursor at rest, held as a last step's result is, its captions one cue with the screen's name, the title
+        before Spec Chat's " - mockup"."""
+        for steps in ("", "<ol data-mockup-steps>\n</ol>\n"):
+            with self.subTest(steps=steps or "none"):
+                screen = ROUND.split("<ol data-mockup-steps>")[0] + steps
+                result = self.record(screen, "desktop", "phone", program=HARNESS + """
+console.log(JSON.stringify({ pressed: of('down').length + of('touchStart').length, moved: of('move').length }))
+""")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {"pressed": 0, "moved": 1})
+                videos = self.repo / "screen.mockup.html.review" / "videos"
+                commit = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True,
+                                        text=True).stdout.strip()
+                for viewport in ("desktop", "phone"):
+                    self.assertTrue((videos / f"{commit}-{viewport}.webm").exists())
+                    cues = (videos / f"{commit}-{viewport}.vtt").read_text().split("\n\n")[1:]
+                    self.assertEqual(len(cues), 1, cues)
+                    name, timing, caption = cues[0].splitlines()
+                    self.assertEqual((name, caption), ("Week", "Week"))
+                    held = timing.split(" --> ")[1].split(":")
+                    self.assertGreaterEqual(float(held[2]) + 60 * int(held[1]), 3)
+
+    def test_video_named_by_the_head_of_the_worktree_the_recorder_runs_in(self):
+        """#acceptance-video-commit: the mockup sits in the lane's repo, whose head a spec-only commit moved past the
+        prototype code; the recorder runs in the prototype's repo, whose head differs, and names the video by that
+        head, in the spool beside the mockup, never by the mockup folder's."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        prototype = Path(tmp.name)
+        (prototype / "screen.js").write_text("")
+        code = self.commit(prototype, "screen drawn")
+        result = self.record(ROUND, "desktop", cwd=prototype)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lane = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        self.assertNotEqual(code, lane)
+        videos = self.repo / "screen.mockup.html.review" / "videos"
+        self.assertEqual(sorted(p.name for p in videos.iterdir()), [f"{code}-desktop.vtt", f"{code}-desktop.webm"])
 
     def test_phone_tap_judged_with_the_hover_it_applies(self):
         """On a phone a tap hovers where it lands, so an ungated hover that shows the button over the card's right

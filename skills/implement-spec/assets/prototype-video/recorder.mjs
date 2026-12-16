@@ -7,17 +7,21 @@
 // (#delivery-round-video-actions): it presses, holds, carries, right-clicks, picks an option, or only rests, with a mark
 // wherever it pressed, types one key at a time, and presses a key with its cap showing. Each change plays at the
 // product's own speed and each step's result holds before the next.
+// A screen with one state holds no walkthrough, so its mockup records as one still screen (mockup.mjs).
 // It checks the video as it records it, each action on a part against the frames the video shows at it (check.mjs),
 // and keeps every viewport's, with captions timed to its own frames, where Spec Chat reads them (mockups
-// #round-video-store), only once all pass. A route that shows only to a signed-in user opens signed in by the sign-in
-// setup the worker passes (`--setup`): a module whose default export, an async function, takes a page of each
-// viewport's browser and the prototype address, and signs that browser in there before the route loads, off the video.
+// #round-video-store), only once all pass, each named by the commit of the prototype code it recorded: the head of the
+// worktree it runs in, the worker's, which runs the prototype, never the head of the folder holding the mockup file,
+// which a lane's spec-only commit moves past that code. A route that shows only to a signed-in user opens signed in by
+// the sign-in setup the worker passes (`--setup`): a module whose default export, an async function, takes a page of
+// each viewport's browser and the prototype address, and signs that browser in there before the route loads, off the
+// video.
 
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { crop, shows, verify } from './check.mjs'
@@ -63,7 +67,7 @@ export async function main(argv) {
     const setup = args.values.setup && (await import(pathToFileURL(resolve(args.values.setup)).href)).default
     browser = await launch()
     const { route, steps } = await walkthrough(browser, readFileSync(mockup, 'utf8'))
-    const commit = execFileSync('git', ['-C', dirname(resolve(mockup)), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
     const url = new URL(route.replace(/^\/+/, ''), address.replace(/\/*$/, '/')).href
     const videos = join(args.values.spool ?? `${realpathSync(mockup)}.review`, 'videos')
     files = viewports.map(viewport => ({ viewport, part: join(videos, `.${commit}-${viewport}.part.webm`), name: join(videos, `${commit}-${viewport}`) }))
