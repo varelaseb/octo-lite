@@ -1,5 +1,5 @@
 // spec-chat runtime v0.1 — hydrates semantic islands and mounts the annotation layer.
-// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus jev-pending-any keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions tbd-later typed-kept typed-kept-mounted video-moment wake-reason wake-sent
+// spec-chat-capabilities: address-browser answer-buttons box-picture changed-root-focus conversation custom-style-focus design-set diff-visibility-control error-overlay finish-review fit-settles git-focus jev-pending-any keys-icons manual-resume-status mobile-handoff mobile-pre-wrap mobile-review mockup-chips mockup-directions mockup-questions mockup-review mockup-walkthrough next-screen next-tbd one-surface prototype-frame-id prototype-mockup prototype-origin reopen-thread reply-lane round-video screen-index semantic-islands served-storage shared-style-ownership shell-held spec-acceptance stage-tag step-actions step-key tbd-later typed-kept typed-kept-mounted video-moment wake-reason wake-sent
 // Transports: FSA (file://, primary) | HTTP review-serve (http(s)://, secondary).
 // Same spools, same event schema either way. See DESIGN.md.
 // Classic script, NOT a module: browsers CORS-block module scripts on file:// pages,
@@ -149,12 +149,19 @@ const proto = {
 // A prototype route its mockup page holds (shell #shell-setting-own, #shell-msg-prototype): the id its page knows it by,
 // the frame it is, its regions, and the marks its page last sent; its viewport's height and the size it last read; the
 // actions it does, the act doing them, and the next step's, as a reviewer pressing through does them; where the actions'
-// pointer rests, the press they hold down, and the events of theirs going (fire).
+// pointer rests, the press they hold down, and the events of theirs going (fire); the dialogs and popovers its page
+// opened, newest last (closeRequest); the part its page has focus on while the frame has not, the part that lost the
+// focus in this task, the part its page had focus on as each dialog and popover opened, one closing that gives it back,
+// and a reviewer's press into the frame going (keepPart); a key a reviewer pressed doing the next step, in this task
+// (keying) and until it is let go (keyDown).
 const protoHeld = { on: false, id: '', frame: '', regions: [], pointing: false, marks: null, view: 0, past: null, sizes: null,
   reading: 0, telling: false, acts: Promise.resolve(), acting: null, pressing: { next: [], done: 0 }, leaving: false,
-  staying: 0, stayed: () => {}, pointer: null, held: null, downAt: -Infinity, firing: 0 };
-// Every step action a prototype mockup's walkthrough may name (mockups #prototype-step-actions).
-const STEP_ACTIONS = ['press', 'type', 'hold', 'menu', 'hover'];
+  staying: 0, stayed: () => {}, pointer: null, held: null, downAt: -Infinity, firing: 0, opened: [], kept: null,
+  left: null, before: new WeakMap(), closing: null, press: null, keying: false, keyDown: null };
+// Every step action a prototype mockup's walkthrough may name, and every key a key press may name, with the keyCode a
+// page may still read (mockups #prototype-step-actions).
+const STEP_ACTIONS = ['press', 'type', 'hold', 'menu', 'hover', 'key'];
+const STEP_KEYS = { Escape: 27 };
 const mockup = {
   stage: null,           // the frames' row, or column on a phone (#review-fit)
   slots: [],             // [{viewport, slot, fit, frame}], desktop first
@@ -6268,7 +6275,8 @@ function walkthroughOf(doc) {
 }
 
 // #prototype-step-actions, #markup-actions: an action as its item names it, the first of the kinds it carries, with the
-// selector of the part it acts on, a type's text, and a hold's data-to; any other the walkthrough skips.
+// selector of the part it acts on, or a key press's key, a type's text, and a hold's data-to; any other the walkthrough
+// skips.
 function actionOf(item) {
   const kind = STEP_ACTIONS.find(name => item.hasAttribute('data-' + name));
   return stepAction({ [kind]: item.getAttribute('data-' + kind), text: item.getAttribute('data-text') || '',
@@ -6276,11 +6284,12 @@ function actionOf(item) {
 }
 
 // An action as a message carries it (shell #shell-msg-prototype): {press}, {type, text}, {hold} with an optional `to`,
-// {menu}, or {hover}, each with its selector; null for any other.
+// {menu}, or {hover}, each with its selector, or {key} with a key the step actions name; null for any other.
 function stepAction(action) {
   if (!plainObject(action)) return null;
   const kind = STEP_ACTIONS.find(name => str(action[name], 400).trim());
   if (!kind) return null;
+  if (kind === 'key') return Object.hasOwn(STEP_KEYS, action.key.trim()) ? { key: action.key.trim() } : null;
   if (kind === 'type') return { type: action.type, text: typeof action.text === 'string' ? action.text : '' };
   return kind === 'hold' && str(action.to, 400).trim() ? { hold: action.hold, to: action.to } : { [kind]: action[kind] };
 }
@@ -6768,6 +6777,7 @@ function untilHeld(s) {
 // held next, or to it again should it stay. False when no route answers, or a reviewer's press ends the act
 // (pressedThrough).
 async function actInFrame(s, actions, next) {
+  const keys = document.activeElement; // where the reviewer has the keys (keepKeys)
   let left = actions;
   for (;;) {
     const done = await new Promise(answer => {
@@ -6777,9 +6787,17 @@ async function actInFrame(s, actions, next) {
     });
     s.act = null;
     if (done < 0) return false;
-    if (done >= left.length) return true;
+    if (done >= left.length) return keepKeys(s, keys);
     left = left.slice(done);
   }
+}
+
+// An act takes no keys from the reviewer: the route's own code focusing what an action shows, as a dialog does as it
+// opens, takes the keys into its frame from the other frame, at the same origin, the reviewer is in, so once the act is
+// done the page gives them back. A reviewer's press that cuts the act leaves them where it pressed.
+function keepKeys(s, keys) {
+  if (keys && keys !== s.frame && keys.isConnected && document.activeElement === s.frame) keys.focus({ preventScroll: true });
+  return true;
 }
 
 // #prototype-steps, #walkthrough-press: outside comment mode a reviewer presses through the prototype as through the
@@ -7178,6 +7196,7 @@ function prototypePast() {
 // frame's, and the next document does the rest. A load that ends with no new page, as a download, leaves it here, so
 // after longer than the service waits on a prototype's answer it does acts again.
 function leavingPrototype() {
+  keyLetGo();
   protoHeld.leaving = true;
   answerLeaving();
   clearTimeout(protoHeld.staying);
@@ -7232,6 +7251,7 @@ async function doActions(actions, next) {
     acting.done = i + 1; // an action that loads a page is done as the route leaves, which answers it
     await doAction(actions[i]);
     await motionSettles();
+    keptPart(); // a kept part the action removed or hid leaves the keys
     if (protoHeld.acting !== acting) return; // answered as it began to leave, or ended by a reviewer's press
   }
   protoHeld.acting = null;
@@ -7242,9 +7262,11 @@ async function doActions(actions, next) {
 // One action, as a step's list names it (#prototype-step-actions), on the part its selector finds, by the events a
 // person's pointer, keys, and touch send: a mouse in a desktop frame, a touch in a phone frame, the pointer first resting
 // on the part as a mouse rests in either, as the recorder's does. A hold stays down until the next action or step lets
-// go (doActions); held to a part, it is carried there once that part shows and lets go on it.
+// go (doActions); held to a part, it is carried there once that part shows and lets go on it. A key press acts on no
+// part of its own (pressKey).
 async function doAction(action) {
   const kind = action && STEP_ACTIONS.find(name => action[name]);
+  if (kind === 'key') return pressKey(action.key);
   let part = null;
   try { part = kind && document.querySelector(action[kind]); } catch (_) { /* no such selector */ }
   if (!part) return;
@@ -7387,13 +7409,29 @@ function pressDown(at, button, touch) {
 // part that held it; a field shows its focus as a person's press shows it, any other part none.
 function focusAt(target) {
   const part = target.closest('a[href],area[href],button,input,select,textarea,iframe,summary,[tabindex],[contenteditable]');
-  if (part) focusPart(part, part.matches('input,textarea,[contenteditable]'));
+  focusTo(part, Boolean(part) && part.matches('input,textarea,[contenteditable]'));
+}
+
+// The actions focus a part, or none, the page then having the focus, in the frame the reviewer is in; in any other the
+// frame keeps it as the part its page has focus on (keepPart), since focus moved into a frame takes the keys from the
+// page holding them.
+function focusTo(part, visible) {
+  if (!document.hasFocus()) keepPart(part);
+  else if (part) part.focus({ preventScroll: true, focusVisible: visible });
   else if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
 }
 
-// A part focused only in a frame the reviewer is in: focus moved into any other takes the keys from the page holding it.
-function focusPart(part, visible) {
-  if (document.hasFocus()) part.focus({ preventScroll: true, focusVisible: visible });
+// The frame's focus moves to `part`, or to none, as a tab's moves while another window has the focus: kept as the part
+// its page has focus on while the frame has not the focus, none while it has, where the browser's focus is it. The one
+// writer of that part: every move of the frame's focus comes here, by the actions (focusTo), the page's own focus, or a
+// reviewer's press, as the focus leaves the frame (focusout), and as a dialog or popover that has closed gives the
+// focus back, or the kept part is removed or hidden (keptPart). The part it leaves then sends the change it owes
+// (payChange), as a field the focus leaves does, though no blur leaves it in a frame without the focus; any focus that
+// change's listener moves is the newer.
+function keepPart(part) {
+  const left = protoHeld.kept;
+  protoHeld.kept = document.hasFocus() ? null : part;
+  if (left && left !== part) payChange(left);
 }
 
 // The press held down ends, as a browser ends one: cancelled, as a reviewer's own press cancels it, its pointer and a
@@ -7492,7 +7530,7 @@ function endDrag(drag, at, drops) {
 function pickOption(select, text) {
   const option = [...select.options].find(o => o.label === text);
   if (!option || option.selected) return;
-  focusPart(select, false);
+  focusTo(select, false);
   option.selected = true;
   fire(select, new Event('input', { bubbles: true, composed: true }));
   fire(select, new Event('change', { bubbles: true }));
@@ -7502,7 +7540,7 @@ function pickOption(select, text) {
 // selecting it all first does; a key whose keydown or beforeinput the page prevents types nothing. Then its change, as
 // the field commits it.
 function typeText(el, text) {
-  if (document.activeElement !== el) focusPart(el, true);
+  if (document.activeElement !== el) focusTo(el, true);
   let first = true;
   for (const key of text) {
     const keys = { key, bubbles: true, cancelable: true, composed: true, view: window };
@@ -7520,10 +7558,198 @@ function typeText(el, text) {
   fire(el, new Event('change', { bubbles: true }));
 }
 
-// A key's text after what the field holds, where typing leaves its caret, the first in place of all it held; by the
-// field's own value setter, which a product's framework follows.
+// #step-action-key: a key pressed and let go as a person's keyboard sends it, each on the part that has focus as it goes;
+// then what the browser does for it as the page lets its keydown through, which no key a script sends does of its own:
+// for Escape, clearing the search field it goes to (clearSearch), else a close request.
+function pressKey(key) {
+  const keys = { key, code: key, keyCode: STEP_KEYS[key], which: STEP_KEYS[key], bubbles: true, cancelable: true,
+    composed: true, view: window };
+  const part = keysPart();
+  if (fire(part, new KeyboardEvent('keydown', keys)) && key === 'Escape' && !clearSearch(part)) closeRequest();
+  fire(keysPart(), new KeyboardEvent('keyup', keys));
+}
+
+// A search field holding text it lets a person edit, cleared as a browser's Escape clears it, by its own value setter,
+// with the input and search it sends, and the change it then owes (oweChange); true when it was, so the key closes
+// nothing.
+function clearSearch(field) {
+  if (field.localName !== 'input' || field.type !== 'search' || !field.value || field.readOnly || field.disabled) return false;
+  oweChange(field);
+  setText(field, '');
+  fire(field, new Event('input', { bubbles: true, composed: true }));
+  fire(field, new Event('search', { bubbles: true }));
+  return true;
+}
+
+// A field a person's edit changed owes its change, as the browser owes it, just before its next blur, or in a frame
+// without the focus, where no blur leaves the part it keeps, just before the keys leave it (payChange); unless a change
+// came first, or the field holds again what it held before that edit.
+const OWING = new WeakMap();
+function oweChange(field) {
+  if (OWING.has(field)) return;
+  const held = field.value;
+  const settle = () => {
+    OWING.delete(field);
+    field.removeEventListener('change', settle, true);
+    window.removeEventListener('blur', blurred, true);
+  };
+  const pay = () => {
+    settle();
+    if (field.value !== held) fire(field, new Event('change', { bubbles: true }));
+  };
+  const blurred = e => { if (e.composedPath()[0] === field) pay(); };
+  OWING.set(field, pay);
+  field.addEventListener('change', settle, true);
+  window.addEventListener('blur', blurred, true);
+}
+
+function payChange(field) {
+  const pay = OWING.get(field);
+  if (pay) pay();
+}
+
+// The part a person's keys go to: in the frame with the focus, the one that has it, one inside a shadow root as its own;
+// in any other, the one its page has focus on there (keptPart); else the page. Read once that part is found, as moving
+// it there may move the focus, by the listener of a change it pays.
+function keysPart() {
+  const kept = keptPart();
+  let part = document.hasFocus() ? document.activeElement : kept;
+  while (part && part.shadowRoot && part.shadowRoot.activeElement) part = part.shadowRoot.activeElement;
+  return part && part !== document.body && !layerOwns(part) ? part : document.body || document.documentElement;
+}
+
+// A page has one focus, and two frames of one origin share it: the page's own code focusing a part in one, as a dialog
+// does as it opens, takes it from the part the other's page focused, which a tab alone would keep. So a frame keeps, as
+// a browser keeps a tab's while another window has the focus, the part its page had focus on as it lost the focus, which
+// then moves as that tab's focus would (keepPart): a key goes to it (keysPart), and it has the focus again once the focus
+// comes back with nothing taking it, as the keys an act gives back do (keepKeys). One removed or no longer shown no
+// longer has it, as a browser's focus leaves such a part; a dialog, or an auto or hint popover, closing gives it to the
+// part the page had focus on as it opened (beforetoggle), once it has closed, as the browser gives it back once the
+// dialog or popover has left the top layer, so the change that pays reads it closed. Each found as a key goes, after
+// each action (doActions), and once the code that closed the dialog or popover is done, before any later task.
+function keptPart() {
+  const closing = protoHeld.closing;
+  if (closing && !openNow(closing.el)) {
+    protoHeld.closing = null;
+    keepPart(closing.to);
+  }
+  const part = protoHeld.kept;
+  if (part && !(part.isConnected && part.getClientRects().length)) keepPart(null);
+  return protoHeld.kept;
+}
+
+// The part of the page the focus is on, none on the page itself.
+function focusedPart() {
+  const part = keysPart();
+  return part === document.body || part === document.documentElement ? null : part;
+}
+
+// The page's own part an event of the focus is on, one inside a shadow root as its own; none for the layer's.
+function pageFocus(e) {
+  const part = e.composedPath()[0];
+  return part instanceof Element && !layerOwns(e.target) && !layerOwns(part) ? part : null;
+}
+
+// The focus leaving the frame: the part it leaves is kept, which the focusout before the window's blur, in this task, told.
+document.addEventListener('focusout', e => {
+  if (!protoHeld.on) return;
+  const left = protoHeld.left = { part: pageFocus(e) };
+  setTimeout(() => { if (protoHeld.left === left) protoHeld.left = null; });
+}, true);
+window.addEventListener('blur', e => {
+  if (!protoHeld.on || e.target !== window) return;
+  if (protoHeld.left) keepPart(protoHeld.left.part);
+  keyLetGo();
+});
+// The focus coming into the frame, or moving in it: to the part the page's own code, the browser, or a reviewer's press
+// focuses, before that part hears it, the part kept leaving it. A reviewer's press the page lets through focuses what it
+// presses, else none, as its mousedown's default does once its mousedown has gone, so the part kept leaves then, unless
+// pressed; one the page prevents moves no focus, so the part kept stays. Nothing taking the focus, the part kept has it
+// again, once the page's own focusing, if any, is done.
+window.addEventListener('focus', e => {
+  if (!protoHeld.on || !e.isTrusted) return;
+  if (e.target !== window) return keepPart(pageFocus(e));
+  const press = protoHeld.press;
+  if (press && press.event.eventPhase === Event.NONE && !press.event.defaultPrevented && !press.path.includes(protoHeld.kept)) keepPart(null);
+  setTimeout(() => {
+    const part = keptPart();
+    if (part && document.hasFocus() && (!document.activeElement || document.activeElement === document.body)) part.focus({ preventScroll: true });
+  });
+}, true);
+document.addEventListener('mousedown', e => {
+  if (!protoHeld.on || !e.isTrusted || document.hasFocus()) return;
+  const press = protoHeld.press = { event: e, path: e.composedPath() };
+  setTimeout(() => { if (protoHeld.press === press) protoHeld.press = null; });
+}, true);
+
+// A close request, as a browser makes one on Escape: the newest open part it closes, a modal dialog, or one its closedby
+// lets close, which closes unless the page prevents its cancel, else an auto or hint popover, which hides with every
+// popover it opened. Newest as the page opened them, as the top layer stacks them; any opened before the runtime ran,
+// or in a browser that tells no dialog's opening, older, the later in the document the newer.
+function closeRequest() {
+  const rank = el => protoHeld.opened.indexOf(el);
+  let newest = null;
+  for (const el of document.querySelectorAll('dialog[open],[popover]')) {
+    if (closable(el) && (!newest || rank(el) >= rank(newest))) newest = el;
+  }
+  if (!newest) return;
+  if (newest.localName !== 'dialog' || !newest.open) return void newest.hidePopover();
+  if (fire(newest, new Event('cancel', { cancelable: true }))) newest.close();
+}
+
+function closable(el) {
+  if (el.localName === 'dialog' && el.open) return 'closedBy' in el ? el.closedBy !== 'none' : el.matches(':modal');
+  return /^(auto|hint)$/.test(el.popover) && popoverOpen(el);
+}
+
+function popoverOpen(el) {
+  try { return el.matches(':popover-open'); } catch (_) { return false; }
+}
+
+function openNow(el) {
+  return (el.localName === 'dialog' && el.open) || popoverOpen(el);
+}
+
+// A dialog, or an auto or hint popover: one a browser gives the focus back from as it closes.
+function restoresFocus(el) {
+  return /^(auto|hint)$/.test(el.popover) || (el.localName === 'dialog' && !el.hasAttribute('popover'));
+}
+
+// The page's dialogs and popovers in the order it opens them, from the runtime's start (closeRequest), as each is about
+// to show; and of each that gives the focus back as it closes, the part the page has focus on as it opens. In a frame
+// without the focus, where the browser gives back none, the one closing gives the focus to that part once it has closed
+// (keptPart), since beforetoggle goes before it closes, as the browser gives it in a tab: a modal dialog, or one
+// holding the part kept; a popover holding it.
+document.addEventListener('beforetoggle', e => {
+  const el = e.target;
+  if (!(el instanceof Element)) return;
+  if (e.newState === 'open') {
+    protoHeld.opened = protoHeld.opened.filter(o => o !== el && o.isConnected).concat(el);
+    if (restoresFocus(el)) protoHeld.before.set(el, focusedPart());
+    return;
+  }
+  if (!protoHeld.before.has(el)) return;
+  const to = protoHeld.before.get(el);
+  protoHeld.before.delete(el);
+  if (!document.hasFocus() && ((el.localName === 'dialog' && el.matches(':modal')) || holds(el, keptPart()))) {
+    protoHeld.closing = { el, to };
+    queueMicrotask(keptPart); // once the code closing it is done, unless a key or an action finds it first
+  }
+}, true);
+
+// Whether `part` lies in `el`, in a shadow root inside it too.
+function holds(el, part) {
+  for (; part; part = part.parentNode || part.host) if (part === el) return true;
+  return false;
+}
+
+// A key's text after what the field holds, where typing leaves its caret, the first in place of all it held.
 function typeKey(el, key, first) {
-  const text = (first ? '' : el.isContentEditable ? el.textContent : el.value) + key;
+  setText(el, (first ? '' : el.isContentEditable ? el.textContent : el.value) + key);
+}
+
+// A field's text, by the field's own value setter, which a product's framework follows.
+function setText(el, text) {
   if (el.isContentEditable) return void (el.textContent = text);
   const own = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
   if (own && own.set) own.set.call(el, text); else el.value = text;
@@ -7556,11 +7782,13 @@ function motionLeft(animation) {
 // actions says it reached that step; any other action says it did not, a hold, as a pointer's click kept down as long as
 // a long press, and a menu or a drop the page takes among them. A click on nothing that acts, nor that the next action
 // presses, is none; typing into the field the next action types in goes on toward its text, and picking in a select
-// toward the option it names. A hover among the next actions counts as done, and none moves the step bar of its own.
+// toward the option it names. A hover among the next actions counts as done, and none moves the step bar of its own; a
+// key press is done by pressing that key.
 const PROTOTYPE_ACTS = 'a[href],button,input,select,textarea,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable]';
 for (const type of ['click', 'input', 'contextmenu', 'drop']) document.addEventListener(type, e => {
   const t = e.target;
-  if (!protoHeld.on || protoHeld.pointing || protoHeld.firing || !e.isTrusted || !(t instanceof Element) || t.closest('[data-spec-chat]')) return;
+  if (!protoHeld.on || protoHeld.pointing || protoHeld.firing || protoHeld.keying || !e.isTrusted || !(t instanceof Element)
+    || t.closest('[data-spec-chat]')) return;
   if (type === 'contextmenu' || type === 'drop') return void setTimeout(() => e.defaultPrevented && pressedOff()); // once the page has it
   const pressing = protoHeld.pressing;
   const at = pastHovers(pressing.next, pressing.done);
@@ -7577,6 +7805,31 @@ for (const type of ['click', 'input', 'contextmenu', 'drop']) document.addEventL
   if (type === 'click' && !presses && !hits(PROTOTYPE_ACTS)) return;
   pressedOff();
 }, true);
+// A key the next action presses does it, with what the browser does for it in this task, such as the input of the search
+// field Escape clears, said once the key is let go: by its keyup, or as the keys leave the frame or the route leaves with
+// it still down (keyLetGo). Said then, since the other frames follow on the saying: one following while the key is still
+// down, its page focusing a part, as a dialog closing gives the focus back to its opener, takes the keys from this frame
+// until its act is done (keepKeys), and the key's letting go with them. Any other key leaves the step bar as it is, one
+// that presses or types told by the click or input it sends. Pointing, a key presses nothing: this runs before pointing's
+// own Escape turns it off.
+document.addEventListener('keydown', e => {
+  if (!protoHeld.on || protoHeld.pointing || protoHeld.firing || !e.isTrusted || e.repeat || layerOwns(e.target)) return;
+  const pressing = protoHeld.pressing;
+  const at = pastHovers(pressing.next, pressing.done);
+  if (!pressing.next[at] || pressing.next[at].key !== e.key) return;
+  protoHeld.keyDown = { key: e.key, pressing, at };
+  protoHeld.keying = true;
+  setTimeout(() => { protoHeld.keying = false; });
+}, true);
+document.addEventListener('keyup', e => { if (e.isTrusted && protoHeld.keyDown && protoHeld.keyDown.key === e.key) keyLetGo(); }, true);
+
+// The key a reviewer pressed doing the next step is let go: it did that action, unless a press or an act since ended the
+// pressing it was in.
+function keyLetGo() {
+  const down = protoHeld.keyDown;
+  protoHeld.keyDown = null;
+  if (down && down.pressing === protoHeld.pressing) pressedOn(down.at);
+}
 
 // The first of the actions from `at` on that is no hover.
 function pastHovers(next, at) {
