@@ -67,18 +67,6 @@ UNNAMED = re.compile(r"its largest process, unnamed as this user cannot read the
 # first records its command and pid, as the kernel names them, in "$0.grown".
 GROW = ("python3 -c 'import os, sys; open(sys.argv[1] + \".grown\", \"w\").write("
         "open(\"/proc/self/comm\").read().strip() + \" \" + str(os.getpid())); b\"x\" * 3 * 10**8' \"$0\"")
-# The queue read run argv[2] seconds later than now, as its clock reads it.
-LATER = """
-import sys, time
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
-spec = spec_from_loader("lock", SourceFileLoader("lock", sys.argv[1]))
-lock = module_from_spec(spec)
-spec.loader.exec_module(lock)
-now = time.time
-time.time = lambda: now() + float(sys.argv[2])
-sys.exit(lock.main(sys.argv[3:]))
-"""
 BEFORE = "93d480f"  # the lock as octo-lite ran it before merge-path jobs lined up first
 MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside the rest
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
@@ -200,10 +188,13 @@ class BoxLockCase(unittest.TestCase):
             self.jobs[name] = subprocess.Popen(argv, stdout=out, stderr=out, env=self.env, **popen)
         return self.jobs[name]
 
+    def lock(self, *argv: str, cpus=16, command=LOCK) -> list[str]:
+        """The command line running the lock with argv on a box of cpus CPUs (BOX)."""
+        return [sys.executable, "-B", "-c", BOX, str(command), str(cpus), str(self.meminfo), *argv]
+
     def boxed(self, name: str, *ask: str, cpus=16, job=JOB, command=LOCK) -> list[str]:
         """The command line running heavy job name under the box lock of a box of cpus CPUs."""
-        return [sys.executable, "-B", "-c", BOX, str(command), str(cpus), str(self.meminfo),
-                *ask, "sh", "-c", job, str(self.tmp / name)]
+        return self.lock(*ask, "sh", "-c", job, str(self.tmp / name), cpus=cpus, command=command)
 
     def start(self, name: str, *ask: str, cwd: Path | None = None, **box) -> subprocess.Popen:
         """Start heavy job name, in cwd, else in no Git repository."""
@@ -1142,12 +1133,11 @@ class QueueTest(BoxLockCase):
 
     NONE = "ok box lock queue: no job in line (budget 10 min)"
 
-    def queue(self, later: float = 0) -> list[str]:
-        """The lines the queue read writes, each a doctor line, read later
-        seconds from now; it exits 0 saying nothing else."""
+    def queue(self) -> list[str]:
+        """The lines the queue read writes, each a doctor line, read as the
+        clock stands (clock); it exits 0 saying nothing else."""
         env = {k: v for k, v in self.env.items() if k != "XDG_STATE_HOME"}
-        lock = [sys.executable, "-B", "-c", LATER, str(LOCK), str(later)] if later else [str(LOCK)]
-        done = subprocess.run([*lock, "--queue", str(self.tmp / "state")], env=env,
+        done = subprocess.run(self.lock("--queue", str(self.tmp / "state")), env=env,
                               capture_output=True, text=True, timeout=30)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         lines = done.stdout.splitlines()
@@ -1207,7 +1197,8 @@ class QueueTest(BoxLockCase):
         self.wait_ran("full")
         self.start("next", "--cores", "4", cpus=4)
         self.wait_on("next", "heavy-line.lock")
-        self.assert_lines(self.queue(later=660), [
+        self.clock(660)
+        self.assert_lines(self.queue(), [
             r"slow box lock queue: 1 job in line, 0 merge-path, the longest waiting 11m \d\ds \(budget 10 min\); "
             r"fix: stop a job no lane still needs: kill the process its line names, the lock command running it",
             rf"ok box lock job running: {self.job('full')}, on 4 CPUs for 11m \d\ds, process {self.jobs['full'].pid}",

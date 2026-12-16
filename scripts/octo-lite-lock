@@ -231,9 +231,10 @@ def hold(box: Path, want: int, merge: bool, job: dict, state: dict) -> tuple[lis
     into each one's file, until want of them, at most every one, are held and
     the box has the job's share of memory free or no other job holds a CPU;
     then hold heavy.lock shared, leave the line, and return the CPUs held and
-    that share. Not merge, while a merge-path job waits it gives back the line
-    and its CPUs, keeping its place on heavy-wait.lock. While in line its
-    record is in a file of IN_LINE, which state names."""
+    that share, the job's memory limit (#lock-limit). Not merge, while a
+    merge-path job waits it gives back the line and its CPUs, keeping its
+    place on heavy-wait.lock. While in line its record is in a file of
+    IN_LINE, which state names."""
     count = cpus()
     want = min(want, count)
     share = memory()[0] * want // count
@@ -284,8 +285,8 @@ def beside(box: Path, want: int, job: dict, state: dict) -> tuple[list[int], int
     CPUs, at most every one, the fewest other jobs run on, and write them with
     job into the place; then wait until the box has the job's share of memory
     free or runs no other heavy job, and hold heavy.lock shared; return the CPUs
-    and that share. It takes no file of the line nor any CPU's, so it holds no
-    job in line from its turn."""
+    and that share, the job's memory limit (#lock-limit). It takes no file of
+    the line nor any CPU's, so it holds no job in line from its turn."""
     count = cpus()
     share = memory()[0] // count
     heavy = os.open(box / "heavy.lock", os.O_RDONLY | os.O_CREAT, 0o666)
@@ -484,7 +485,7 @@ def main(argv: list[str]) -> int:
     lined = head()
     box = box_of()
     if TOLD in os.environ or old(box):  # under a heavy job already: on its CPUs, at once, under its limit
-        held, share = sorted(os.sched_getaffinity(0))[:int(want[0])], None
+        held, limit = sorted(os.sched_getaffinity(0))[:int(want[0])], None
     else:
         box.mkdir(parents=True, exist_ok=True)
         state: dict = {"line": None, "wait": None}
@@ -499,9 +500,9 @@ def main(argv: list[str]) -> int:
         # the folder as /proc names it, "<path> (deleted)" once it is gone
         job = {"pid": os.getpid(), "command": argv, "folder": os.readlink("/proc/self/cwd")}
         if "--short" in asks or want[0] == "1":
-            held, share = beside(box, int(want[0]), job, state)
+            held, limit = beside(box, int(want[0]), job, state)
         else:
-            held, share = hold(box, int(want[0]), "--merge" in asks, job, state)
+            held, limit = hold(box, int(want[0]), "--merge" in asks, job, state)
         done.set()
         teller.join()
     os.sched_setaffinity(0, held)
@@ -512,7 +513,6 @@ def main(argv: list[str]) -> int:
         print(f"octo-lite-lock: runs on commit {started}"
               + (f", lined up on commit {lined}" if lined not in (None, started) else ""),
               file=sys.stderr, flush=True)
-    limit = share  # whatever the box has free as it starts (#lock-limit)
     if limit is not None and (why := unheld(limit)) is not None:
         print(f"octo-lite-lock: the job runs with no memory limit, as the box cannot hold it to one: {why}",
               file=sys.stderr, flush=True)
