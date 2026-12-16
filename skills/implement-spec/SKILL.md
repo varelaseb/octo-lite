@@ -216,8 +216,8 @@ the lock, since it would hold its CPUs until it stopped and stall the heavy jobs
 behind it on the box.
 Every worker brief carries that recipe line, naming the jobs that take the lock,
 that the ticket's own tests, the tests its change affects, run outside it, and
-that the full suite runs once, on the final candidate, CI's on the PR, never
-the worker's (spec `#roles-load`), and links the every-role part for how each
+that the full suite runs once, on the final candidate, never the worker's
+(spec `#roles-load`), and links the every-role part for how each
 run goes (spec `#roles-test-run`).
 On topology failures, stop the owned invalid run and diagnose before retrying.
 Reuse passing evidence only for unchanged code and compatible environment

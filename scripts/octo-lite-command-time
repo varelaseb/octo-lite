@@ -184,8 +184,8 @@ def post(event: dict, command: str, store: Path, session: Path) -> str | None:
     if run >= SLOW and mark and last["mark"] and mark != last["mark"]:
         line += (f" Slow iteration loop: you have run this command {now['runs']} times"
                  f" this session, {span(now['total'])} in all."
-                 " Run only the tests for what you touched,"
-                 " and the full suite once, on the final head.")
+                 " Run only the tests your change affects, those of the code you touched"
+                 " and of its direct callers, and the full suite once, on the final head.")
     seen[key] = now
     tmp = session.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(seen))
