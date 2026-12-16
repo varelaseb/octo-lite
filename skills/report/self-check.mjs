@@ -45,7 +45,8 @@ const page = await browser.newPage()
 for (const file of walk(dir).filter(f => f.endsWith('.html'))) {
   await page.goto(pathToFileURL(file).href)
   const p = await page.evaluate(trust => ({
-    links: [...document.querySelectorAll('a[href]')].map(a => a.href),
+    links: [...document.querySelectorAll('a[href], img[src]')].map(e => e.href ?? e.src),
+    pictures: [...document.querySelectorAll('svg, img')].filter(e => !e.closest('a[href]')).map(e => e.closest('[data-anchor]')?.id ?? '?'),
     title: document.title, scripts: document.querySelectorAll('script, form, iframe, frame, object, embed').length,
     dark: [...document.querySelectorAll('style')].some(e => e.textContent.includes('prefers-color-scheme')),
     comment: [...document.querySelectorAll('*')].some(e => [...e.attributes].some(a => a.name.startsWith('data-comment-'))),
@@ -58,6 +59,7 @@ for (const file of walk(dir).filter(f => f.endsWith('.html'))) {
   p.ids.filter((id, i) => id.startsWith('!') || p.ids.indexOf(id) !== i).forEach(id => bad.push(`${at}: anchor ${id} not unique or not its id`))
   if (p.loose) bad.push(`${at}: ${p.loose} blocks without data-anchor`)
   p.findings.forEach(id => bad.push(`${at}: finding ${id} lacks a source link, a date read, or a trust label`))
+  if (at === 'summary.html') p.pictures.forEach(id => bad.push(`${at}: picture in ${id} links no finding`))
   for (const link of p.links) {
     const [target, hash] = link.split('#')
     if (target.startsWith('file:')) {

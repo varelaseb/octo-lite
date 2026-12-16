@@ -1,15 +1,18 @@
 """The report skill's self-check passes a report folder that keeps the folder and
-page rules and names each fault of one that does not. Spec:
-spec/domains/octo-lite.spec.html#roles-report-folder; criterion
-#acceptance-report-folder. It runs the skill's own self-check.mjs by the command
-its SKILL.md gives, through the installed skill link, in a browser: run
-`npm ci && npx playwright-core install chromium` at the clone root once per
-clone. Only the GitHub fixture links outside the folder, into repos no one
-can fetch anonymously, which a stand-in `gh` on PATH answers as the box's
-authenticated gh would."""
+page rules and names each fault of one that does not, and its capture writes a
+screen whole into the folder. Spec:
+spec/domains/octo-lite.spec.html#roles-report-folder, #roles-report-visual;
+criteria #acceptance-report-folder, #acceptance-research-visual-source,
+#acceptance-research-gallery-screen. It runs the skill's own self-check.mjs and
+capture.mjs by the commands its SKILL.md gives, through the installed skill
+link, in a browser: run `npm ci && npx playwright-core install chromium` at the
+clone root once per clone. Only the GitHub fixture links outside the folder,
+into repos no one can fetch anonymously, which a stand-in `gh` on PATH answers
+as the box's authenticated gh would."""
 
 from __future__ import annotations
 
+import base64
 import os
 import subprocess
 import tempfile
@@ -19,8 +22,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/report/SKILL.md"
 COMMAND = "node ~/.claude/skills/report/self-check.mjs <report folder>"
+CAPTURE = "node ~/.claude/skills/report/capture.mjs <url> <report folder>/screens/<name>.png [--width 1280] [--dark]"
 STYLE = "body{font:16px system-ui;margin:1rem}@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}"
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
 SUMMARY = """<header data-anchor="top" id="top"><h1>Teams ship weekly</h1><p>62% of teams, against 30% a year ago.</p></header>
+<figure data-anchor="chart" id="chart"><a href="findings.html#f1"><svg viewBox="0 0 358 40"><rect width="222" height="16"/>
+<text x="4" y="32" fill="currentColor">62% of teams</text></svg></a><figcaption>Teams shipping weekly.</figcaption></figure>
+<figure data-anchor="screen-docs" id="screen-docs"><a href="findings.html#f2"><img src="screens/docs-ship.png" alt="Docs: ships weekly"></a>
+<figcaption>Docs: ships weekly.</figcaption></figure>
 <section data-anchor="pick" id="pick" data-answers="Weekly, Monthly">
 <h2 data-anchor="pick-q" id="pick-q">Ship weekly?</h2>
 <p data-anchor="pick-why" id="pick-why">Weekly: <a href="findings.html#f1">most teams do</a>.</p>
@@ -28,7 +37,10 @@ SUMMARY = """<header data-anchor="top" id="top"><h1>Teams ship weekly</h1><p>62%
 <footer data-anchor="how" id="how"><p>Read public posts without changing anything.</p></footer>"""
 FINDING = """<article class="finding" data-anchor="{id}" id="{id}"><p>Most teams ship weekly.</p>
 <a href="query-a.txt">query</a> <time datetime="2026-11-20">2026-11-20</time> <span class="trust">{trust}</span></article>"""
-FINDINGS = '<h1 data-anchor="title" id="title">Findings</h1>\n' + FINDING.format(id="f1", trust="primary")
+SCREEN = """<article class="finding" data-anchor="f2" id="f2"><p>Docs ships weekly.</p><img src="screens/docs-ship.png" alt="Docs, whole">
+<a href="query-a.txt">Docs</a> <time datetime="2026-11-20">2026-11-20</time> <span class="trust">primary</span></article>"""
+FINDINGS = '<h1 data-anchor="title" id="title">Findings</h1>\n' + FINDING.format(id="f1", trust="primary") + "\n" + SCREEN
+FILES = {"query-a.txt": "query=ship weekly\n", "screens/docs-ship.png": PNG}
 
 
 def page(body: str, title: str = "Teams ship weekly") -> str:
@@ -37,17 +49,18 @@ def page(body: str, title: str = "Teams ship weekly") -> str:
             f"<title>{title}</title>\n<style>{STYLE}</style>\n<body>\n{body}\n</body>\n</html>\n")
 
 
-def write(folder: Path, files: dict[str, str]) -> Path:
+def write(folder: Path, files: dict[str, str | bytes]) -> Path:
     for name, text in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_text(text)
+        (folder / name).write_bytes(text if isinstance(text, bytes) else text.encode())
     return folder
 
 
 class ReportSelfCheckTest(unittest.TestCase):
     def setUp(self) -> None:
-        text = SKILL.read_text(encoding="utf-8").split("\n## Self-check\n", 1)[1]
-        self.assertIn(f"```sh\n{COMMAND}\n```", text)
+        text = SKILL.read_text(encoding="utf-8")
+        self.assertIn(f"```sh\n{COMMAND}\n```", text.split("\n## Self-check\n", 1)[1])
+        self.assertIn(f"```sh\n  {CAPTURE}\n  ```", text.split("\n## Pictures\n", 1)[1].split("\n## ", 1)[0])
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
@@ -68,8 +81,7 @@ class ReportSelfCheckTest(unittest.TestCase):
         return r.stdout.splitlines()
 
     def test_a_folder_keeping_the_rules_is_ok(self) -> None:
-        folder = write(self.tmp / "good", {"summary.html": page(SUMMARY), "findings.html": page(FINDINGS),
-                                           "query-a.txt": "query=ship weekly\n"})
+        folder = write(self.tmp / "good", {"summary.html": page(SUMMARY), "findings.html": page(FINDINGS), **FILES})
         self.assertEqual(self.self_check(folder), ["ok"])
         for shot in ("summary-390-light.png", "summary-390-dark.png", "summary-1280-light.png"):
             self.assertTrue((self.tmp / "scratch" / shot).is_file(), shot)
@@ -79,12 +91,14 @@ class ReportSelfCheckTest(unittest.TestCase):
         write(folder, {
             "summary.html": page(SUMMARY + '\n<div data-anchor="wide" id="wide" style="width:1000px">wide</div>'
                                  '\n<p data-anchor="more" id="more"><a href="gone.html">gone</a>'
-                                 ' <a href="findings.html#nowhere">nowhere</a></p>'),
+                                 ' <a href="findings.html#nowhere">nowhere</a></p>'
+                                 '\n<figure data-anchor="loose-chart" id="loose-chart"><svg viewBox="0 0 10 10"></svg></figure>'
+                                 '\n<figure data-anchor="lost" id="lost"><a href="findings.html#f2"><img src="screens/gone.png" alt="gone"></a></figure>'),
             "findings.html": page(FINDINGS + "\n<script></script>\n" + FINDING.format(id="f1", trust="primary")
-                                  + "\n<p>loose</p>\n" + FINDING.format(id="f2", trust="blog")),
+                                  + "\n<p>loose</p>\n" + FINDING.format(id="f3", trust="blog")),
             "round-1/summary.html": page('<p data-anchor="r" id="s" data-comment-thread="1">old</p>', title=""),
-            "query-a.txt": "query=ship weekly\n",
             "Notes.txt": "mine\n",
+            **FILES,
         })
         rules = "needs a title and a dark scheme, no script, form, frame, plugin, or data-comment-*"
         self.assertEqual(set(self.self_check(folder)), {
@@ -92,13 +106,32 @@ class ReportSelfCheckTest(unittest.TestCase):
             "Notes.txt: name not [a-z0-9-]+",
             f"summary.html: {(folder / 'gone.html').as_uri()} not found",
             f"summary.html: {(folder / 'findings.html').as_uri()}#nowhere has no such anchor",
+            "summary.html: picture in loose-chart links no finding",
+            f"summary.html: {(folder / 'screens/gone.png').as_uri()} not found",
             f"findings.html: {rules}",
             "findings.html: anchor f1 not unique or not its id",
             "findings.html: 1 blocks without data-anchor",
-            "findings.html: finding f2 lacks a source link, a date read, or a trust label",
+            "findings.html: finding f3 lacks a source link, a date read, or a trust label",
             f"round-1/summary.html: {rules}",
             "round-1/summary.html: anchor !r not unique or not its id",
         })
+
+    def test_capture_writes_a_screen_whole_into_the_folder(self) -> None:
+        # spec #roles-report-visual: a screen is captured whole, top to bottom.
+        site = write(self.tmp / "site", {"index.html": page('<p data-anchor="p" id="p" style="height:3000px">tall</p>')})
+        folder = self.tmp / "report"
+        folder.mkdir()
+        (folder / "screens").mkdir()
+        command = CAPTURE.replace("<url>", '"$1"').replace("<report folder>", '"$2"').replace("<name>", "site-tall")
+        command = command.replace(" [--width 1280] [--dark]", " --width 800")
+        r = subprocess.run(["bash", "-c", command, "bash", (site / "index.html").as_uri(), str(folder)],
+                           env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        shot = (folder / "screens/site-tall.png").read_bytes()
+        self.assertEqual(shot[:8], b"\x89PNG\r\n\x1a\n")
+        # A PNG's IHDR holds its width and height after the 16-byte header; the full page is taller than a viewport.
+        self.assertEqual(int.from_bytes(shot[16:20], "big"), 800)
+        self.assertGreater(int.from_bytes(shot[20:24], "big"), 3000)
 
     def test_a_link_into_a_private_github_repo_reads_through_gh(self) -> None:
         repo, sha = "varelaseb/report-fixture-private", "0123456789abcdef0123456789abcdef01234567"
@@ -118,7 +151,7 @@ class ReportSelfCheckTest(unittest.TestCase):
         unread = [f"https://github.com/{repo}/blob/{sha}/docs/gone.md", f"https://github.com/{repo}/blob/main/docs/a.md",
                   f"https://github.com/{repo}/pull/8", "https://github.com/varelaseb/report-fixture-unread"]
         links = " ".join(f'<a href="{u}">{i}</a>' for i, u in enumerate(reads + unread))
-        folder = write(self.tmp / "gh", {"summary.html": page(SUMMARY), "query-a.txt": "query=ship weekly\n",
+        folder = write(self.tmp / "gh", {"summary.html": page(SUMMARY), **FILES,
                                          "findings.html": page(FINDINGS + f'\n<p data-anchor="gh" id="gh">{links}</p>')})
         self.assertEqual(set(self.self_check(folder)), {f"findings.html: {u} answers gh: Not Found (HTTP 404)" for u in unread})
 
