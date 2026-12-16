@@ -359,11 +359,13 @@ async function record(browser, url, steps, viewport, file, signIn) {
 // too, as one that hides what overflows it, which no person scrolls. The body is such a box only while html hides what
 // overflows it, else CSS hands the body's overflow to the frame. It names, as a selector does, the part over that
 // middle (`over`) when another lies there: the outermost box there not holding the part. With nothing of it showing,
-// that middle lies off it, so none lies over it. With `ms`, when it lies not whole, the page first scrolls it smoothly
-// to the middle of each of those scrollers it does not lie whole in once those inside have moved it, or of each, so of
-// the frame, when it lies whole under another part, as far as each scrolls, the innermost first, moving no other box,
-// then tells what shows; the scroll ends as each that moves ends, at once when none moves, as for a part larger than
-// the frame already at its middle, and at the latest in `ms`.
+// that middle lies off it, so none lies over it. A part inside an open shadow root reads as one in the document: the
+// root's host holds what the root holds, and what lies at a point is read as the part's own root reads it (actsOn).
+// With `ms`, when it lies not whole, the page first scrolls it smoothly to the middle of each of those scrollers it does
+// not lie whole in once those inside have moved it, or of each, so of the frame, when it lies whole under another part,
+// as far as each scrolls, the innermost first, moving no other box, then tells what shows; the scroll ends as each that
+// moves ends, at once when none moves, as for a part larger than the frame already at its middle, and at the latest in
+// `ms`.
 async function sight(part, ms) {
   const box = part.getBoundingClientRect()
   if (!box.width || !box.height) return null
@@ -376,7 +378,11 @@ async function sight(part, ms) {
   const scrollers = []
   const root = document.documentElement
   const end = getComputedStyle(root).overflow === 'visible' ? document.body : root
-  for (let el = part.parentElement; el && el !== end; el = el.parentElement) {
+  const up = el => el.parentElement ?? el.getRootNode().host
+  const holders = []
+  for (let el = up(part); el; el = up(el)) holders.push(el)
+  for (const el of holders) {
+    if (el === end) break
     const style = getComputedStyle(el)
     const { left, top } = el.getBoundingClientRect()
     const sides = { left: left + el.clientLeft, top: top + el.clientTop }
@@ -397,9 +403,9 @@ async function sight(part, ms) {
     top: Math.max(box.top, shows.top), bottom: Math.min(box.bottom, shows.bottom) }
   const x = Math.round((seen.left + seen.right) / 2)
   const y = Math.round((seen.top + seen.bottom) / 2)
-  let over = seen.left < seen.right && seen.top < seen.bottom ? document.elementFromPoint(x, y) : null
-  if (over?.contains(part) || part.contains(over)) over = null
-  while (over && !over.parentElement?.contains(part)) over = over.parentElement
+  let over = seen.left < seen.right && seen.top < seen.bottom ? part.getRootNode().elementFromPoint(x, y) : null
+  if (over && (part.contains(over) || holders.includes(over))) over = null
+  while (over && !holders.includes(up(over))) over = up(over)
   if (ms && (!whole || over)) {
     const moved = { left: 0, top: 0 } // how far the scrollers inside one move the part
     const ends = []
@@ -435,9 +441,11 @@ function lands(target, point, hover) {
 }
 
 // Whether the pointer at x, y acts on the part as Spec Chat's click on it does: what lies there is the part or inside
-// it, with nothing between that acts of its own, unless `acts` is none, as for a hover, which presses nothing.
+// it, with nothing between that acts of its own, unless `acts` is none, as for a hover, which presses nothing. What
+// lies there is read as the part's own root reads it, the document or the open shadow root holding the part, as the
+// document reads a part in it: a shadow root inside that root reads as its host.
 function actsOn(part, { x, y, acts }) {
-  const hit = document.elementFromPoint(x, y)
+  const hit = part.getRootNode().elementFromPoint(x, y)
   const own = acts && hit?.closest(acts)
   return Boolean(hit && part.contains(hit) && (!own || own === part || !part.contains(own)))
 }
