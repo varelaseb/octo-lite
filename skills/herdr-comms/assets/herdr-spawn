@@ -27,7 +27,7 @@ usage() {
   cat <<'EOF'
 usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
-    [--operating-model FILE] [--resume SESSION] -- claude|codex|pi
+    [--operating-model FILE] [--resume SESSION] -- claude|codex|pi|agy
   herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
   herdr-spawn [--cwd DIR] [--operating-model FILE] --reload [--now] PANE LAST FIRST
 
@@ -77,8 +77,8 @@ fi
 
 runtime="$(basename "$1")"
 case "$runtime" in
-  claude|codex|pi) kind="$runtime" ;;
-  *) echo "herdr-spawn: persistent tabs require claude, codex, or pi, got $runtime" >&2; exit 65 ;;
+  claude|codex|pi|agy) kind="$runtime" ;;
+  *) echo "herdr-spawn: persistent tabs require claude, codex, pi, or agy, got $runtime" >&2; exit 65 ;;
 esac
 # An inline prompt makes herdr agent start wait for a readiness it never sees and
 # time out, so the runtime takes no arguments.
@@ -106,8 +106,19 @@ fi
 # the old session ran under. Run by that agent on itself, it returns at once
 # and goes on in a session of its own, so it outlives the Claude it ends.
 if [[ -n "$reload" ]]; then
+  reload_agent="$(herdr agent get "$pane" 2>/dev/null | jq -r '.result.agent.agent // empty' || :)"
   if [[ -z "${HERDR_SPAWN_RELOADING:-}" ]]; then
-    # Only Claude keeps a session to end and a goal to carry.
+    if [[ "$reload_agent" == agy ]]; then
+      agypid="$(for e in /proc/[0-9]*/environ; do
+        ours "$e" "HERDR_PANE_ID=$pane" && tr '\0' '\n' <"${e%/environ}/cmdline" 2>/dev/null | head -1 | grep -qE '(^|/)agy$' &&
+          { p="${e#/proc/}"; echo "${p%/environ}"; break; }
+      done)"
+      [[ -n "$agypid" ]] || { echo "herdr-spawn: no Claude or AGY session in $pane" >&2; exit 65; }
+      HERDR_SPAWN_RELOADING=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
+        </dev/null >/dev/null 2>"/proc/$agypid/fd/0"
+      exit
+    fi
+    # Only Claude or AGY keeps a session in-pane to reload.
     session="$("$here/herdr-claude-session" "$pane")" ||
       { echo "herdr-spawn: no Claude session in $pane; reload is Claude only" >&2; exit 65; }
     # Its stderr is the pane's terminal, Claude's stdin, so a failure once that
@@ -139,6 +150,28 @@ if [[ -n "$reload" ]]; then
       sleep 60
     done
   }
+  if [[ "$reload_agent" == agy ]]; then
+    kind=agy
+    agypid="$(for e in /proc/[0-9]*/environ; do
+      ours "$e" "HERDR_PANE_ID=$pane" && tr '\0' '\n' <"${e%/environ}/cmdline" 2>/dev/null | head -1 | grep -qE '(^|/)agy$' &&
+        { p="${e#/proc/}"; echo "${p%/environ}"; break; }
+    done)"
+    unset OCTO_LITE_OPERATING_MODEL OCTO_LITE_OPERATING_MODEL_HANDED
+    if [[ -n "$agypid" && -r "/proc/$agypid/environ" ]]; then
+      while IFS= read -r -d '' v; do
+        [[ "$v" != OCTO_LITE_OPERATING_MODEL?(_HANDED)=* ]] || export "$v"
+      done <"/proc/$agypid/environ"
+    fi
+    info="$(herdr agent get "$pane" 2>/dev/null || :)"
+    name="$(jq -r '.result.agent.name // "operator"' <<<"$info")"
+    role="meta-operator"
+    goal=""
+    quiet "$minutes"
+    "$here/herdr-say" "$pane" "$last" >/dev/null
+    quiet 0
+    [[ -z "$agypid" ]] || kill -TERM "$agypid" 2>/dev/null || :
+    freed "$pane"
+  else
   # A conversation the pane's Claude sent to a background session, as one
   # started before background sessions were off could, comes home first, so
   # the hand-over comes from the conversation that ran: that session's record,
@@ -183,6 +216,7 @@ if [[ -n "$reload" ]]; then
   # pane fails at its sender, and a failure prints at the shell prompt the
   # agent left.
   freed "$pane"
+  fi
 fi
 
 # The box comes current before the agent starts, its contract included: when
@@ -264,6 +298,7 @@ done
 # repository resolves without this script knowing which one.
 contract_file="$HOME/.claude/agents/$role.md"
 contract="not-found"
+agy_agent="" agy_agent_file=""
 # `agent start --kind` supplies the executable.
 if [[ "$kind" == claude ]]; then
   contract="loaded-by-agent-flag"
@@ -280,6 +315,16 @@ if [[ "$kind" == claude ]]; then
   # (octo-lite.spec.html#roles-contract-change). Claude's snapshot, on by
   # default, would send the first launch's prompt again.
   [[ -z "$resume" ]] || launch_argv+=(--resume "$resume" --system-prompt-snapshot off)
+elif [[ "$kind" == agy ]]; then
+  agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
+  agy_agent="octo-lite-${agy_session}-${name}"
+  agy_agent_file="$HOME/.gemini/config/agents/$agy_agent.md"
+  launch_argv=(--dangerously-skip-permissions --agent "$agy_agent")
+  if [[ -f "$contract_file" ]]; then
+    contract="loaded-by-agy-agent"
+  else
+    echo "herdr-spawn: no $role contract at $contract_file; the agent does not know its bounds" >&2
+  fi
 elif [[ "$kind" == pi ]]; then
   launch_argv=()
   if [[ -f "$contract_file" ]]; then
@@ -314,8 +359,10 @@ scratch="$("$octo_state" --scratch "$name")"
 # text. Claude keeps only the last appended file, and a new pane's terminal cuts
 # the launch line Herdr types into it at 4096 bytes until its shell is reading,
 # so Claude gets them in one temporary file, which it reads once at its start
-# and the spawn removes as it ends. Codex takes them ahead of the contract in
-# the one developer_instructions string.
+# and the spawn removes as it ends. AGY loads them ahead of the contract body
+# (stripped of Claude frontmatter) through one generated custom mainAgent file
+# in ~/.gemini/config/agents/. Codex takes them ahead of the contract in the
+# one developer_instructions string.
 part="$(readlink -f "$here/../../../agents/parts/every-role.md")"
 line="$(printf 'Your scratch folder, `$TMPDIR`, is `%s`.' "$scratch")"
 handed() { cat "$part"; echo; echo "$line"; [[ -z "$model" ]] || { echo; cat "$model"; }; }
@@ -324,6 +371,17 @@ if [[ "$kind" == claude ]]; then
   trap 'rm -f -- "$prompt"' EXIT
   handed >"$prompt"
   launch_argv=(--append-system-prompt-file "$prompt" "${launch_argv[@]}")
+elif [[ "$kind" == agy ]]; then
+  mkdir -p -- "$(dirname "$agy_agent_file")"
+  {
+    printf -- '---\nname: %s\ndescription: "octo-lite %s agent"\nmainAgent: true\ntools: ["read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web", "invoke_subagent", "define_subagent", "manage_subagents", "send_message", "run_workflow", "update_steps", "ask_question", "schedule"]\n---\n\n' \
+      "$agy_agent" "${role:-agent}"
+    handed
+    if [[ -f "$contract_file" ]]; then
+      echo
+      awk 'NR==1 && /^---$/ { fm=1; next } fm && /^---$/ { fm=0; next } !fm { print }' "$contract_file"
+    fi
+  } >"$agy_agent_file"
 elif [[ "$kind" == pi ]]; then
   [[ -z "$model" ]] || launch_argv=(--append-system-prompt "$model" "${launch_argv[@]}")
   launch_argv=(--append-system-prompt "$part" --append-system-prompt "$line" "${launch_argv[@]}")
@@ -364,7 +422,10 @@ fi
 
 # A failed spawn closes the tab it created; one into a pane created none, so the
 # pane stays, and its failures name no tab.
-close_orphan_tab() { [[ -z "$tab" ]] || herdr tab close "$tab" >/dev/null 2>&1 || true; }
+close_orphan_tab() {
+  [[ -z "$agy_agent_file" ]] || rm -f -- "$agy_agent_file"
+  [[ -z "$tab" ]] || herdr tab close "$tab" >/dev/null 2>&1 || true
+}
 
 # The agent, which the pane's shell starts, and every process it starts inherit
 # the shell's out-of-memory score adjustment, and a box that protects its Herdr
@@ -430,7 +491,7 @@ pane_text() { herdr pane read "$pane" --source visible --lines 60 2>/dev/null; }
 screen=""
 dialog_state() {
   screen="$(pane_text)" || return 2
-  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Press t to trust' <<<"$screen" && return 0
+  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Trust folders in|Press t to trust' <<<"$screen" && return 0
   is_auto_mode_offer <<<"$screen" && return 0
   is_appearance_wizard <<<"$screen" && return 0
   return 1

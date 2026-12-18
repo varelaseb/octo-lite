@@ -1421,6 +1421,19 @@ class LaneRecordTests(unittest.TestCase):
         self.assertNotIn("—", part)
         self.assertNotIn("–", part)
 
+    def test_pre_ping_video_rule_and_agy_runtime_stay_linked_and_dash_free(self) -> None:
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="delivery-pre-ping-video"', spec)
+        self.assertIn("&lt;12s", spec)
+        transport = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
+        self.assertIn("<code>agy</code>", transport)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "agents/operating-models/burst-first.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-pre-ping-video", text, rel)
+            self.assertIn("`<12s`", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+
     def test_operator_launch_example_writes_started_at(self) -> None:
         text = OPERATOR.read_text(encoding="utf-8")
         match = re.search(r"```toml\n(# herdr-spawn printed: .*?)```", text, flags=re.DOTALL)

@@ -22,6 +22,8 @@ Every wrapper acts only in the caller's Herdr session,
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- claude    # default
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
+  -- agy       # Antigravity Carbon runtime
+herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- codex     # non-default alternative
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- pi        # non-default alternative
@@ -37,9 +39,10 @@ Spawn bare, then send the brief, then its `/goal`
 (`spec/domains/herdr-transport.spec.html#transport-spawn-bare`): the brief with
 `herdr-say`, then `/goal GOAL` with `herdr-await` when you wait on the agent
 (below), else `herdr-say`. Claude takes the goal in while it works on the
-brief, so it never acts on its goal before it has read its brief, and your wait
-starts with the goal. An agent given no `/goal`, as a Codex or pi agent with
-none, gets its brief with `herdr-await` when you wait on it, else `herdr-say`.
+brief, as AGY does with its `/goal` command, so it never acts on its goal
+before it has read its brief, and your wait starts with the goal. An agent
+given no `/goal`, as a Codex or pi agent with none, gets its brief with
+`herdr-await` when you wait on it, else `herdr-say`.
 Nothing follows the runtime: with an inline prompt, `herdr agent start` times
 out waiting for readiness.
 
@@ -62,12 +65,16 @@ pins no model, effort, or service tier.
 
 `--role` is not just a label. A Claude agent loads its own contract through
 `--agent ROLE`, which `herdr-spawn` passes with `--name NAME`, so Claude's own
-session list names it as Herdr does. Codex has no custom-agent file, so
-the contract at `~/.claude/agents/ROLE.md` is passed as `-c developer_instructions=...`. It
-binds at the developer layer and the agent waits for its brief; a contract sent
-as a prompt is worked as a task. Pi has neither, so it gets the contract file
-through `--append-system-prompt FILE`. The output reports `contract=` so a
-silent miss is visible.
+session list names it as Herdr does. An AGY agent loads a generated custom
+main-agent file in `~/.gemini/config/agents/` carrying `every-role.md`, its
+scratch path, any operating model, and the role contract body stripped of
+Claude frontmatter, launched with `--dangerously-skip-permissions --agent`.
+Codex has no custom-agent file, so the contract at `~/.claude/agents/ROLE.md`
+is passed as `-c developer_instructions=...`. It binds at the developer layer
+and the agent waits for its brief; a contract sent as a prompt is worked as a
+task. Pi has neither, so it gets the contract file through
+`--append-system-prompt FILE`. The output reports `contract=` so a silent miss
+is visible.
 
 Every start, resume, and reload, under any role or none, also hands the agent
 octo-lite's every-role part, `agents/parts/every-role.md` in the clone

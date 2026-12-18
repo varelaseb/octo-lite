@@ -99,10 +99,11 @@ Spawn every worker into the owner's space, `--workspace "$HERDR_WORKSPACE_ID"`,
 named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
-before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief, then `/goal` ending with the wait
-clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
-explicitly selects it. Keep the worker-specific nuance: every writer still
+before reusing its name. Herdr owns session selection. Spawn workers on the session's active runtime
+(`runtime` in `$(octo-lite-state)/operator.toml` when set, such as `-- agy` or
+`-- claude`, else `-- claude`, at its CLI default model; brief, then `/goal`
+ending with the wait clause on Claude or AGY, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent));
+Codex or pi when the operator explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and one writer at a time writes the integration branch:
 the integrator where writers run side by side, else the lane's one writer
 itself (spec `#delivery-one-writer`).
@@ -112,9 +113,9 @@ For each ready ticket:
 1. Create a dedicated worktree and branch from the current integration branch,
    provisioning tracked `package-lock.json` packages in `<1s` with
    `fast-worktree <worktree-path> <branch> <integration-branch>`
-   (`~/.cache/octo-lite/nm-cas/<rel>/<sha256>` lockfile-SHA256 `cp -al` CAS
-   cache, falling back to clean `npm ci` only when `package-lock.json` SHA256
-   changes; spec `#roles-burst-offload`).
+   (`fast-worktree`'s lockfile-SHA256 `cp -al` CAS cache, falling back to clean
+   `npm ci` only when `package-lock.json` SHA256 changes; spec
+   `#roles-burst-offload`).
 2. Mark the Linear ticket In Progress only when its worker starts.
 3. Spawn a Herdr implementer in that worktree, under the `implementer` role
    contract. Prompt it with pointers to the ticket, spec, target `AGENTS.md`,
@@ -132,8 +133,9 @@ For each ready ticket:
    pointer to it. The brief of the ticket that owns the changelog entry names
    the convention's file, so its implementer writes the entry in the same PR.
 4. The contract declares the skills available to it and the bounds it works in.
-   A Claude worker loads it with `--agent implementer`; a Codex worker gets it
-   as developer instructions from `herdr-spawn --role implementer`.
+   A Claude worker loads it with `--agent implementer`; an AGY worker loads its
+   generated `--agent` definition; a Codex worker gets it as developer
+   instructions from `herdr-spawn --role implementer`.
 
 The worker owns only that ticket, validates it, commits it, and returns the
 commit plus terse evidence. It does not update unrelated tickets, and merges
