@@ -72,7 +72,9 @@ The lane owner keeps its lane record current as the lane-record hook in `agents/
    (spec `#delivery-notes`). Its deliverable is concise Markdown notes there,
    linked from the relevant tickets.
 4. Continue the draft PR the orchestrator opened while shaping, else create the
-   integration branch from the target base and open one draft PR.
+   integration branch from the target base and open one draft PR early, before
+   worker waves push checkpoints, so cloud runners offload static gates, builds,
+   and affected tests from the coordinator box (spec `#roles-burst-offload`).
    Push, open PRs, and file issues as the target's instructions allow
    (spec `#delivery-publish`); otherwise the lane stays on local branches and
    ends at a local integration head.
@@ -204,11 +206,15 @@ Do not end delivery at startup, dispatch, worker completion or review forwarding
 Read target `AGENTS.md` and applicable CI commands before broad validation,
 including DB isolation, shard/file concurrency, schema and dependencies.
 Do not run parallel destructive suites on one shared DB when CI isolates them.
-Every heavy job (full suite, QA capture, build, recording), yours or a
+Every heavy job that executes on the box itself (an on-box full suite, on-box
+QA capture, build, recording), yours or a
 worker's, runs under the box lock whatever the box's load
 (`spec/domains/box-lock.spec.html`): `octo-lite-lock [--cores N] CMD`, which
 waits for N CPUs (4 by default), prints its wait, names the commit it starts
-on, runs the job on them, and ends as the job did. A short job, such as one
+on, runs the job on them, and ends as the job did; off-box burst runs (remote
+test runners, cloud Draft PR checks, and QA captures backed by
+`~/.config/annotateanything/qa-runner.toml` or a target burst runner) execute on
+scale-to-zero burst VMs and take no box lock (spec `#roles-burst-offload`). A short job, such as one
 test file, a browser check, a recording, an install, or a build of one
 package, asks `--short`, so it runs at once beside the full suites and
 captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
