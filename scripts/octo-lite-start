@@ -105,9 +105,9 @@ if [[ "${1:-}" == --reload-operator ]]; then
   # The latest record of type $2 in transcript $1, read from its end, or nothing.
   latest() { tac "$1" 2>/dev/null | grep -m1 -F "\"type\":\"$2\"" || :; }
 
-  live_agent="$(herdr agent get "$pane" 2>/dev/null || :)"
-  live_kind="$(jq -r '.result.agent.agent // empty' <<<"$live_agent" 2>/dev/null || :)"
-  if [[ "$live_kind" == agy || ( -z "$live_kind" && "$op_runtime" == agy ) ]]; then
+  if [[ "$op_runtime" == agy ]]; then
+    live_agent="$(herdr agent get "$pane" 2>/dev/null || :)"
+    live_kind="$(jq -r '.result.agent.agent // empty' <<<"$live_agent" 2>/dev/null || :)"
     if [[ "$live_kind" == agy ]]; then
       agy_cwd="$(jq -r '.result.agent.cwd // empty' <<<"$live_agent")"
       agy_name="$(jq -r '.result.agent.name // empty' <<<"$live_agent")"

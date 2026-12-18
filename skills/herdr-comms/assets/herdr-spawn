@@ -106,28 +106,32 @@ fi
 # the old session ran under. Run by that agent on itself, it returns at once
 # and goes on in a session of its own, so it outlives the Claude it ends.
 if [[ -n "$reload" ]]; then
-  reload_agent="$(herdr agent get "$pane" 2>/dev/null | jq -r '.result.agent.agent // empty' || :)"
+  find_agy_pid() {
+    for e in /proc/[0-9]*/environ; do
+      ours "$e" "HERDR_PANE_ID=$pane" && tr '\0' '\n' <"${e%/environ}/cmdline" 2>/dev/null | head -1 | grep -qE '(^|/)agy$' &&
+        { p="${e#/proc/}"; echo "${p%/environ}"; return 0; }
+    done
+    return 1
+  }
   if [[ -z "${HERDR_SPAWN_RELOADING:-}" ]]; then
-    if [[ "$reload_agent" == agy ]]; then
-      agypid="$(for e in /proc/[0-9]*/environ; do
-        ours "$e" "HERDR_PANE_ID=$pane" && tr '\0' '\n' <"${e%/environ}/cmdline" 2>/dev/null | head -1 | grep -qE '(^|/)agy$' &&
-          { p="${e#/proc/}"; echo "${p%/environ}"; break; }
-      done)"
-      [[ -n "$agypid" ]] || { echo "herdr-spawn: no Claude or AGY session in $pane" >&2; exit 65; }
+    if session="$("$here/herdr-claude-session" "$pane" 2>/dev/null)"; then
+      # Its stderr is the pane's terminal, Claude's stdin, so a failure once that
+      # Claude has ended prints at the shell prompt it leaves in the pane.
       HERDR_SPAWN_RELOADING=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
+        </dev/null >/dev/null 2>"/proc/$(jq -r .pid <<<"$session")/fd/0"
+      exit
+    fi
+    if agypid="$(find_agy_pid)"; then
+      HERDR_SPAWN_RELOADING=1 HERDR_SPAWN_RELOAD_AGY=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
         </dev/null >/dev/null 2>"/proc/$agypid/fd/0"
       exit
     fi
-    # Only Claude or AGY keeps a session in-pane to reload.
-    session="$("$here/herdr-claude-session" "$pane")" ||
-      { echo "herdr-spawn: no Claude session in $pane; reload is Claude only" >&2; exit 65; }
-    # Its stderr is the pane's terminal, Claude's stdin, so a failure once that
-    # Claude has ended prints at the shell prompt it leaves in the pane.
-    HERDR_SPAWN_RELOADING=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
-      </dev/null >/dev/null 2>"/proc/$(jq -r .pid <<<"$session")/fd/0"
-    exit
+    echo "herdr-spawn: no Claude session in $pane; reload is Claude only" >&2
+    exit 65
   fi
-  unset HERDR_SPAWN_RELOADING
+  reload_agent=""
+  [[ "${HERDR_SPAWN_RELOAD_AGY:-}" != 1 ]] || reload_agent=agy
+  unset HERDR_SPAWN_RELOADING HERDR_SPAWN_RELOAD_AGY
   # True when a human has typed into the agent's prompt. Its input line is the
   # last one opening on U+276F and a no-break space; Claude draws its own
   # suggestion there dim, which is nothing typed.
