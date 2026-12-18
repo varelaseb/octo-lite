@@ -1413,7 +1413,8 @@ class LaneRecordTests(unittest.TestCase):
         self.assertTrue(model.is_file())
         self.assertNotIn(model, list(ROOT.glob("agents/*.md")))
         model_text = model.read_text(encoding="utf-8")
-        for token in ("#roles-burst-offload", "cp -al", "qa-runner.toml", "Draft PR", "outlier", "climbing"):
+        for token in ("#roles-burst-offload", "fast-worktree", "nm-cas", "cp -al", "qa-runner.toml", "Draft PR",
+                      "Progressive Disclosure", "Zero-Repetition UI", "outlier", "climbing"):
             self.assertIn(token, model_text)
         self.assertNotIn("—", model_text)
         self.assertNotIn("–", model_text)

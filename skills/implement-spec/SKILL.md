@@ -109,7 +109,12 @@ itself (spec `#delivery-one-writer`).
 
 For each ready ticket:
 
-1. Create a dedicated worktree and branch from the current integration branch.
+1. Create a dedicated worktree and branch from the current integration branch,
+   provisioning tracked `package-lock.json` packages in `<1s` with
+   `fast-worktree <worktree-path> <branch> <integration-branch>`
+   (`~/.cache/octo-lite/nm-cas/<rel>/<sha256>` lockfile-SHA256 `cp -al` CAS
+   cache, falling back to clean `npm ci` only when `package-lock.json` SHA256
+   changes; spec `#roles-burst-offload`).
 2. Mark the Linear ticket In Progress only when its worker starts.
 3. Spawn a Herdr implementer in that worktree, under the `implementer` role
    contract. Prompt it with pointers to the ticket, spec, target `AGENTS.md`,

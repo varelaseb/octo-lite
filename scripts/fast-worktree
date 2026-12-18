@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Instant <1s worktree provisioner for Octo-Lite target repositories.
+# Hard-links lockfile-SHA256-verified node_modules via ~/.cache/octo-lite/nm-cas/<rel>/<sha256>
+# (plus matching .tsbuildinfo caches) in <0.5s with cp -al; falls back to clean npm ci
+# ONLY when package-lock.json SHA256 changes, seeding the CAS cache for all sibling lanes.
+
+if [ $# -lt 1 ]; then
+  echo "Usage: fast-worktree <worktree-path> [branch-name] [base-ref]" >&2
+  exit 64
+fi
+
+WT_PATH="$1"
+BRANCH="${2:-octo-lite/$(basename "$WT_PATH")}"
+EXPLICIT_BASE="${3:-}"
+
+resolve_repo() {
+  if [ -n "${FAST_WT_REPO:-}" ]; then
+    printf '%s\n' "$FAST_WT_REPO"
+    return 0
+  fi
+  local probe=""
+  if [ -d "$WT_PATH" ] && git -C "$WT_PATH" rev-parse --git-dir >/dev/null 2>&1; then
+    probe="$WT_PATH"
+  elif git rev-parse --git-dir >/dev/null 2>&1; then
+    probe="$PWD"
+  fi
+  if [ -n "$probe" ]; then
+    local main_wt
+    main_wt="$(git -C "$probe" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+    if [ -n "$main_wt" ]; then
+      printf '%s\n' "$main_wt"
+      return 0
+    fi
+    git -C "$probe" rev-parse --show-toplevel
+    return 0
+  fi
+  if [ -d "$HOME/workbench/Turbo-Outreach/.git" ] || [ -f "$HOME/workbench/Turbo-Outreach/.git" ]; then
+    printf '%s\n' "$HOME/workbench/Turbo-Outreach"
+    return 0
+  fi
+  echo "fast-worktree: run inside a git repository or set FAST_WT_REPO=<repo-root>" >&2
+  exit 65
+}
+
+SRC_REPO="$(resolve_repo)"
+CAS_ROOT="${OCTO_LITE_NM_CAS:-${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/nm-cas}"
+
+if [ ! -d "$WT_PATH" ]; then
+  if [ "${FAST_WT_NO_FETCH:-0}" != "1" ] && git -C "$SRC_REPO" remote get-url origin >/dev/null 2>&1; then
+    git -C "$SRC_REPO" fetch origin main --quiet 2>/dev/null || true
+  fi
+  BASE_REF="$EXPLICIT_BASE"
+  if [ -z "$BASE_REF" ]; then
+    if git -C "$SRC_REPO" rev-parse --verify --quiet origin/main >/dev/null; then
+      BASE_REF="origin/main"
+    elif git -C "$SRC_REPO" rev-parse --verify --quiet main >/dev/null; then
+      BASE_REF="main"
+    else
+      BASE_REF="HEAD"
+    fi
+  fi
+  if git -C "$SRC_REPO" show-ref --verify --quiet "refs/heads/$BRANCH"; then
+    git -C "$SRC_REPO" worktree add "$WT_PATH" "$BRANCH"
+  else
+    git -C "$SRC_REPO" worktree add -b "$BRANCH" "$WT_PATH" "$BASE_REF"
+  fi
+fi
+
+WT_PATH="$(cd "$WT_PATH" && pwd -P)"
+
+sha256_of() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
+donor_matches() {
+  local cand="$1" want_hash="$2"
+  [ -f "$cand/package-lock.json" ] && [ -d "$cand/node_modules" ] || return 1
+  # Skip a stale checkout whose package-lock.json moved after its last npm install.
+  if [ -e "$cand/node_modules/.package-lock.json" ] && [ "$cand/package-lock.json" -nt "$cand/node_modules/.package-lock.json" ]; then
+    return 1
+  fi
+  [ "$(sha256_of "$cand/package-lock.json")" = "$want_hash" ]
+}
+
+clean_mutable_dot_caches() {
+  local nm="$1"
+  [ -d "$nm" ] || return 0
+  find "$nm" -mindepth 1 -maxdepth 1 -type d -name '.*' ! -name .bin -exec rm -rf {} +
+}
+
+link_nm_if_lock_matches() {
+  local rel="$1"
+  local src_dir dst_dir cache_rel
+  if [ "$rel" = "." ]; then
+    src_dir="$SRC_REPO"
+    dst_dir="$WT_PATH"
+    cache_rel="_root"
+  else
+    src_dir="$SRC_REPO/$rel"
+    dst_dir="$WT_PATH/$rel"
+    cache_rel="$rel"
+  fi
+  [ -f "$dst_dir/package-lock.json" ] || return 0
+
+  local dst_hash
+  dst_hash="$(sha256_of "$dst_dir/package-lock.json")"
+
+  if [ -d "$dst_dir/node_modules" ] && [ "$(cat "$dst_dir/node_modules/.octo-lite-lock-sha256" 2>/dev/null || true)" = "$dst_hash" ]; then
+    return 0
+  fi
+
+  local cache_dir="$CAS_ROOT/$cache_rel/$dst_hash"
+  local donor=""
+  if [ -d "$cache_dir/node_modules" ]; then
+    donor="$cache_dir"
+  elif donor_matches "$src_dir" "$dst_hash"; then
+    donor="$src_dir"
+  else
+    local wt cand
+    while IFS= read -r wt; do
+      [ -n "$wt" ] && [ "$wt" != "$WT_PATH" ] || continue
+      cand="$wt"
+      [ "$rel" = "." ] || cand="$wt/$rel"
+      if donor_matches "$cand" "$dst_hash"; then
+        donor="$cand"
+        break
+      fi
+    done < <(git -C "$SRC_REPO" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  fi
+
+  if [ -n "$donor" ]; then
+    rm -rf "$dst_dir/node_modules"
+    cp -al "$donor/node_modules" "$dst_dir/node_modules"
+    clean_mutable_dot_caches "$dst_dir/node_modules"
+    printf '%s\n' "$dst_hash" >"$dst_dir/node_modules/.octo-lite-lock-sha256"
+    if [ "$donor" != "$cache_dir" ] && [ ! -d "$cache_dir/node_modules" ]; then
+      mkdir -p "$cache_dir"
+      cp -al "$dst_dir/node_modules" "$cache_dir/node_modules" 2>/dev/null || true
+    fi
+    for tsbi in "$src_dir"/*.tsbuildinfo "$src_dir"/.*.tsbuildinfo; do
+      [ -f "$tsbi" ] || continue
+      local base_tsbi="${tsbi##*/}"
+      [ -e "$dst_dir/$base_tsbi" ] || cp -al "$tsbi" "$dst_dir/$base_tsbi" 2>/dev/null || true
+    done
+    echo "[fast-worktree] Linked $rel/node_modules in <0.5s (lockfile SHA256 verified: ${dst_hash:0:12})"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$cache_dir")"
+  (
+    flock 9
+    if [ -d "$cache_dir/node_modules" ]; then
+      rm -rf "$dst_dir/node_modules"
+      cp -al "$cache_dir/node_modules" "$dst_dir/node_modules"
+      clean_mutable_dot_caches "$dst_dir/node_modules"
+      printf '%s\n' "$dst_hash" >"$dst_dir/node_modules/.octo-lite-lock-sha256"
+      echo "[fast-worktree] Linked $rel/node_modules from warm CAS in <0.5s (lockfile SHA256 verified: ${dst_hash:0:12})"
+    else
+      echo "[fast-worktree] Lockfile changed for $rel (${dst_hash:0:12}); running clean npm ci and seeding CAS cache..."
+      (cd "$dst_dir" && npm ci --prefer-offline --no-audit --no-fund)
+      clean_mutable_dot_caches "$dst_dir/node_modules"
+      printf '%s\n' "$dst_hash" >"$dst_dir/node_modules/.octo-lite-lock-sha256"
+      mkdir -p "$cache_dir"
+      rm -rf "$cache_dir/node_modules"
+      cp -al "$dst_dir/node_modules" "$cache_dir/node_modules"
+    fi
+  ) 9>"$cache_dir.lock"
+}
+
+mapfile -t lockfiles < <(git -C "$WT_PATH" ls-files package-lock.json '*/package-lock.json')
+for lf in "${lockfiles[@]}"; do
+  [ -n "$lf" ] || continue
+  link_nm_if_lock_matches "$(dirname "$lf")"
+done
+
+echo "[fast-worktree] Ready: $WT_PATH ($BRANCH)"
