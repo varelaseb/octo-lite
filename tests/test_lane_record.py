@@ -1446,6 +1446,47 @@ class LaneRecordTests(unittest.TestCase):
         self.assertRegex(record["started_at"], UTC)
         self.assertIn("operator.toml", text)
 
+    def test_production_reality_check_and_live_readback_stay_linked_and_dash_free(self) -> None:
+        # spec #delivery-production-reality, #delivery-live-readback:
+        # parallel 5-question production-reality check during Draft CI with zero
+        # nitpicking, and live post-promote readback gate before closing prod fixes.
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="delivery-production-reality"', spec)
+        self.assertIn('data-anchor="delivery-live-readback"', spec)
+        for rel in (
+            "agents/code-reviewer.md",
+            "agents/implementer.md",
+            "agents/orchestrator.md",
+            "agents/parts/every-role.md",
+        ):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-production-reality", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+        reviewer = (ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8")
+        for token in (
+            "new Map()",
+            "pg_advisory_lock",
+            "SET LOCAL",
+            ":6432",
+            "unmocked default wiring",
+            "100% surface coverage",
+            "promote/WIF",
+            "Repo-wide invariants",
+        ):
+            self.assertIn(token, reviewer)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "agents/meta-operator.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-live-readback", text, rel)
+            self.assertIn("merged, awaiting live promote readback", text, rel)
+            self.assertIn("/api/health", text, rel)
+            self.assertIn("usage_events", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+        self.assertTrue((ROOT / "scripts/octo-canary-drift-sweep").is_file())
+        self.assertTrue((ROOT / "systemd/octo-canary-drift-sweep.service").is_file())
+        self.assertTrue((ROOT / "systemd/octo-canary-drift-sweep.timer").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

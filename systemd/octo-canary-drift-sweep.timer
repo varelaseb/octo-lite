@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Octo-Lite read-only canary, drift, and split-revision sweep daily at 07:30 local (14:30 UTC)
+
+[Timer]
+OnCalendar=*-*-* 14:30:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
