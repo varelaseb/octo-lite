@@ -1487,6 +1487,89 @@ class LaneRecordTests(unittest.TestCase):
         self.assertTrue((ROOT / "systemd/octo-canary-drift-sweep.service").is_file())
         self.assertTrue((ROOT / "systemd/octo-canary-drift-sweep.timer").is_file())
 
+    def test_operator_laws_model_tiering_spaces_hygiene_and_prototype_fidelity_stay_linked(self) -> None:
+        spec = SPEC.read_text(encoding="utf-8")
+        transport = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
+        self.assertIn('data-anchor="roles-operator-turn"', spec)
+        self.assertIn("pure swarm coordinator", spec)
+        self.assertIn("never flat hand-rolled HTML", spec)
+        self.assertIn("Notes Triage Desk", spec)
+        self.assertIn('data-anchor="transport-model-tiering"', transport)
+        self.assertIn("gemini-4-neon-high", transport)
+        self.assertIn("gemini-4-carbon-high", transport)
+        self.assertIn("1 Lane = 1 Space", transport)
+        self.assertIn("trustedWorkspaces", transport)
+
+        operator = OPERATOR.read_text(encoding="utf-8")
+        for token in (
+            "pure swarm coordinator",
+            "Never execute hands-on work yourself",
+            "strictly 1 pane",
+            "gemini-4-neon-high",
+            "gemini-4-carbon-high",
+            "herdr workspace create",
+        ):
+            self.assertIn(token, operator)
+        self.assertNotIn('--role helper` in `--workspace "$HERDR_WORKSPACE_ID"`', operator)
+
+        orchestrator = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        for token in (
+            "1 Lane = 1 Space",
+            "Tab 2",
+            "real shipped app shell and design system",
+            "never flat hand-rolled HTML",
+            "Notes Triage Desk",
+        ):
+            self.assertIn(token, orchestrator)
+
+        reviewer = (ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("Notes Triage Desk", reviewer)
+        self.assertIn("keep PRs unblocked on architectural/cleanliness nits", reviewer)
+        self.assertIn("total peak concurrency", reviewer)
+
+        implementer = (ROOT / "agents/implementer.md").read_text(encoding="utf-8")
+        self.assertIn("real shipped app shell and design system", implementer)
+        self.assertIn("never flat hand-rolled HTML", implementer)
+
+        part = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8")
+        for token in (
+            "#roles-operator-turn",
+            "#transport-model-tiering",
+            "gemini-4-neon-high",
+            "gemini-4-carbon-high",
+            "#delivery-prototype",
+            "never flat hand-rolled HTML",
+            "Notes Triage Desk",
+            "#roles-complaint",
+            "Annoyed:",
+        ):
+            self.assertIn(token, part)
+
+        for rel in ("agents/implementer.md", "agents/scientist.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("Annoyed: <what, in one sentence>", text, rel)
+            self.assertIn("never a form", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+
+        comms = (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8")
+        for token in ("1 Lane = 1 Space", "gemini-4-neon-high", "gemini-4-carbon-high", "trustedWorkspaces"):
+            self.assertIn(token, comms)
+
+        for rel in (
+            "agents/code-reviewer.md",
+            "agents/meta-operator.md",
+            "agents/orchestrator.md",
+            "agents/implementer.md",
+            "agents/parts/every-role.md",
+            "skills/herdr-comms/SKILL.md",
+            "spec/domains/octo-lite.spec.html",
+            "spec/domains/herdr-transport.spec.html",
+        ):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+
 
 if __name__ == "__main__":
     unittest.main()
