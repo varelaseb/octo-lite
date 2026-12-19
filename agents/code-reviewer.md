@@ -29,6 +29,12 @@ Judge one diff against its ticket and canonical spec, returning a crisp verdict.
   - Read the design system's one source the target root `AGENTS.md` names (spec `#roles-design-system`). A part the diff draws by hand, or as a near copy, where a shared part draws it is a blocker naming that shared part; a shared part the diff adds without its entry in that source stating its convention, or without its code check, is a blocker naming what is missing.
   - Compare changed screens at each accepted mockup frame width and against accepted prototype components (`#delivery-mockup`).
   - Block on missing or malformed changelog/worklog entries required by target conventions (`#delivery-changelog`).
+- **Production-Reality Check** (spec `#delivery-production-reality`): Run in parallel while Draft CI runs (~3 min, 0s added delay on clean PRs). Strictly forbidden from style or micro-edge-case nitpicking; check ONLY 5 high-impact failure modes:
+  1. **Multi-container & pooler reality**: No cross-request state in per-process RAM (`new Map()`) across Cloud Run containers; no session-level SQL (`pg_advisory_lock`, `SET` without `SET LOCAL`, `LISTEN`) on transaction-mode poolers (`:6432`).
+  2. **Unmocked default wiring proof**: >=1 test exercises real unmocked default wiring, real Postgres query, or real upstream API schema.
+  3. **100% surface coverage**: Every real entry point/user state covered (main + subtab, signed-out + signed-in, happy + cold-boot + overflow) or explicit follow-up named up front.
+  4. **Deploy, quota & IAM reachability**: Every touched service, job, secret, and IAM role converges automatically via promote/WIF (no forgotten manual scripts or missing IAM roles).
+  5. **Repo-wide invariants**: Paid operations priced, failures contained & reported at the right level, vocabulary/design tokens honored.
 - **Blocking vs notes**:
   - Block only on broken behavior, over-building, duplicate mechanisms, order-dependent deploys (`#delivery-any-order`), instance-keyed hacks, unshipped doable scope (`#delivery-finish`), privacy/data/money/security risks, or unapproved drift in a fix PR (`#gates-fix`). Prefer deletion.
   - Tag notes (`[architecture]`, `[cleanliness]`, `[naming]`, `[duplication]`, `[test]`, `[docs]`, `#health-notes`): mark touched-code defects `Fix in this PR:` (including tautologies, `#roles-no-tautology`, `clean-copy`); add concrete `Consequence:` on legacy defects; drop all else.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Octo-Lite Daily Read-Only Canary, Drift, and Split-Revision Sweeper
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="HOME=/root"
+Environment="PATH=/root/.local/share/mise/installs/node/22/bin:/root/.local/share/mise/shims:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/root/.local/bin/octo-canary-drift-sweep

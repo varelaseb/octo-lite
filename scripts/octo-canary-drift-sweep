@@ -1,0 +1,730 @@
+#!/usr/bin/env python3
+"""Read-only daily canary, drift, and split-revision sweeper for Octo-Lite.
+
+Runs strictly read-only checks (0 mutations, exits 0 cleanly):
+1. GitHub variable RELEASES_PAUSED=true for >1h.
+2. Cloud Run prod services split across mismatched image digests / traffic.
+3. Non-Spot qa-* VMs in topicfinder-ci living >12h.
+4. Production DB (prod-psql --ro) checks on app_settings & usage_events:
+   (a) rollouts stuck >48h past hold/canary or graduated with winner: null,
+   (b) waiting_for_go / needed=true background trim/drain stuck at 0 rows,
+   (c) Vertex/canary pipeline moves with 0 live calls over 24h.
+
+Writes canary-drift-latest.json and canary-drift-latest.md to the octo-lite
+state directory and pings the live operator pane via herdr-say ONLY when
+actionable drift is detected (quiet when clean).
+"""
+
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import tomllib
+from typing import Any
+
+DEFAULT_REPO = os.environ.get("OCTO_SWEEP_REPO", "Turbo-Video/Turbo-Outreach")
+DEFAULT_GCP_ACCOUNT = os.environ.get(
+    "OCTO_SWEEP_GCP_ACCOUNT",
+    "turbo-video-ops-machine@turbo-video-489407.iam.gserviceaccount.com",
+)
+DEFAULT_GCP_PROJECT = os.environ.get("OCTO_SWEEP_GCP_PROJECT", "turbo-video-489407")
+DEFAULT_CI_PROJECT = os.environ.get("OCTO_SWEEP_CI_PROJECT", "topicfinder-ci")
+
+PROD_DB_SQL = """
+WITH rollouts AS (
+  SELECT key, updated_at, value_jsonb
+  FROM app_settings
+  WHERE key LIKE 'rollout_stage:%'
+  ORDER BY key
+),
+trim_drain AS (
+  SELECT key, updated_at, value_jsonb
+  FROM app_settings
+  WHERE key ~* '(trim|drain|backfill|catch_up|retention)'
+     OR value_jsonb::text ILIKE '%waiting_for_go%'
+  ORDER BY key
+),
+move_settings AS (
+  SELECT key, updated_at, value_jsonb
+  FROM app_settings
+  WHERE key ~* '(vertex|canary|pipeline_move|model_move)'
+  ORDER BY key
+),
+active_pipelines AS (
+  SELECT a.pipeline_key,
+         v.model,
+         a.activated_at,
+         (SELECT count(*)
+          FROM usage_events u
+          WHERE u.created_at > now() - interval '24 hours'
+            AND u.pipeline_key = a.pipeline_key
+            AND u.model = v.model) AS calls_24h
+  FROM ai_pipeline_setup_active a
+  JOIN ai_pipeline_setup_versions v ON v.id = a.setup_version_id
+  WHERE v.model ~* '(vertex|gemini)'
+     OR a.pipeline_key ~* '(vertex|canary)'
+  ORDER BY a.pipeline_key
+),
+vertex_usage AS (
+  SELECT service, coalesce(model, '') AS model, count(*) AS calls_24h
+  FROM usage_events
+  WHERE created_at > now() - interval '24 hours'
+    AND (service ~* '(vertex|gemini|google)' OR coalesce(model, '') ~* '(vertex|gemini)')
+  GROUP BY 1, 2
+)
+SELECT json_build_object(
+  'rollouts', coalesce((SELECT json_agg(row_to_json(r)) FROM rollouts r), '[]'::json),
+  'trim_drain', coalesce((SELECT json_agg(row_to_json(t)) FROM trim_drain t), '[]'::json),
+  'move_settings', coalesce((SELECT json_agg(row_to_json(m)) FROM move_settings m), '[]'::json),
+  'active_pipelines', coalesce((SELECT json_agg(row_to_json(p)) FROM active_pipelines p), '[]'::json),
+  'vertex_usage', coalesce((SELECT json_agg(row_to_json(u)) FROM vertex_usage u), '[]'::json)
+)::text;
+""".strip()
+
+
+def parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    if " " in text and "T" not in text:
+        text = text.replace(" ", "T", 1)
+    if text.endswith("+00"):
+        text = text + ":00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def fmt_age(delta: timedelta) -> str:
+    total_mins = max(0, int(delta.total_seconds() // 60))
+    hours, mins = divmod(total_mins, 60)
+    if hours >= 48:
+        days, rem_h = divmod(hours, 24)
+        return f"{days}d {rem_h}h"
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{mins}m"
+
+
+def run_cmd(cmd: list[str], timeout: float = 14.0) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError as exc:
+        return 127, "", str(exc)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timed out after {timeout:.0f}s: {' '.join(cmd[:4])}"
+
+
+def resolve_state_dir(override: str | None) -> Path:
+    if override:
+        return Path(override)
+    env_override = os.environ.get("OCTO_SWEEP_STATE_DIR")
+    if env_override:
+        return Path(env_override)
+    xdg = os.environ.get("XDG_STATE_HOME")
+    if xdg:
+        return Path(xdg) / "octo-lite"
+    return Path.home() / ".local" / "state" / "octo-lite"
+
+
+def read_operator_pane(state_dir: Path) -> str | None:
+    toml_path = state_dir / "operator.toml"
+    if not toml_path.is_file():
+        return None
+    try:
+        data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    pane = data.get("pane")
+    return pane.strip() if isinstance(pane, str) and pane.strip() else None
+
+
+def evaluate_releases_paused(
+    variables: list[dict[str, Any]],
+    repo: str,
+    now: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    meta: dict[str, Any] = {"repo": repo, "releases_paused": None, "updated_at": None}
+    for var in variables:
+        if var.get("name") != "RELEASES_PAUSED":
+            continue
+        val = str(var.get("value", "")).strip()
+        updated_raw = var.get("updatedAt")
+        meta["releases_paused"] = val
+        meta["updated_at"] = updated_raw
+        if val.lower() == "true":
+            updated_dt = parse_iso_utc(updated_raw)
+            age = (now - updated_dt) if updated_dt else None
+            if age is None or age > timedelta(hours=1):
+                age_str = fmt_age(age) if age is not None else "unknown duration"
+                findings.append(
+                    {
+                        "category": "releases_paused",
+                        "summary": f"RELEASES_PAUSED=true in {repo} for {age_str} (since {updated_raw})",
+                    }
+                )
+        break
+    return findings, meta
+
+
+def split_image_ref(image: str) -> tuple[str, str]:
+    if "@sha256:" in image:
+        repo, digest = image.split("@sha256:", 1)
+        return repo, f"sha256:{digest[:12]}"
+    if ":" in image.rsplit("/", 1)[-1]:
+        repo, tag = image.rsplit(":", 1)
+        return repo, f":{tag}"
+    return image, "unpinned"
+
+
+def evaluate_cloud_run_services(
+    services: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    by_repo: dict[str, list[dict[str, str]]] = {}
+    checked = 0
+
+    for svc in services:
+        meta = svc.get("metadata") or {}
+        name = meta.get("name") or "unknown"
+        region = (meta.get("labels") or {}).get("cloud.googleapis.com/location", "unknown")
+        containers = (
+            (svc.get("spec") or {})
+            .get("template", {})
+            .get("spec", {})
+            .get("containers", [])
+        )
+        image = containers[0].get("image", "") if containers else ""
+        status = svc.get("status") or {}
+        latest_ready = status.get("latestReadyRevisionName") or ""
+        traffic = status.get("traffic") or []
+        checked += 1
+
+        if image:
+            img_repo, img_id = split_image_ref(image)
+            by_repo.setdefault(img_repo, []).append(
+                {
+                    "service": f"{name}({region})",
+                    "digest": img_id,
+                    "revision": latest_ready,
+                }
+            )
+
+        active_traffic = [t for t in traffic if int(t.get("percent") or 0) > 0]
+        if len(active_traffic) > 1:
+            parts = ", ".join(
+                f"{t.get('revisionName', '?')}={t.get('percent')}%"
+                for t in active_traffic
+            )
+            findings.append(
+                {
+                    "category": "cloud_run_split_traffic",
+                    "summary": f"{name}({region}) has split traffic: {parts}",
+                }
+            )
+        elif len(active_traffic) == 1 and latest_ready:
+            serving_rev = active_traffic[0].get("revisionName") or ""
+            if serving_rev and serving_rev != latest_ready:
+                findings.append(
+                    {
+                        "category": "cloud_run_unpromoted_revision",
+                        "summary": (
+                            f"{name}({region}) serves {serving_rev} (100%) "
+                            f"but latestReady is {latest_ready}"
+                        ),
+                    }
+                )
+
+    for img_repo, entries in sorted(by_repo.items()):
+        digests = sorted({e["digest"] for e in entries})
+        if len(digests) > 1:
+            repo_short = img_repo.rsplit("/", 1)[-1]
+            detail = ", ".join(
+                f"{e['service']}={e['digest']}" for e in entries
+            )
+            findings.append(
+                {
+                    "category": "cloud_run_split_revision",
+                    "summary": (
+                        f"Prod Cloud Run image {repo_short} split across "
+                        f"{len(digests)} digests: {detail}"
+                    ),
+                }
+            )
+
+    return findings, {
+        "services_checked": checked,
+        "shared_image_groups": {
+            k.rsplit("/", 1)[-1]: len({e["digest"] for e in v})
+            for k, v in by_repo.items()
+            if len(v) > 1
+        },
+    }
+
+
+def evaluate_ci_vms(
+    instances: list[dict[str, Any]],
+    now: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    qa_count = 0
+    for inst in instances:
+        name = str(inst.get("name") or "")
+        if not name.startswith("qa-"):
+            continue
+        qa_count += 1
+        status = str(inst.get("status") or "").upper()
+        if status == "TERMINATED":
+            continue
+        sched = inst.get("scheduling") or {}
+        prov_model = str(sched.get("provisioningModel") or "STANDARD").upper()
+        is_spot = prov_model == "SPOT" or bool(sched.get("preemptible"))
+        if is_spot:
+            continue
+        created_dt = parse_iso_utc(inst.get("creationTimestamp"))
+        if created_dt is None:
+            continue
+        age = now - created_dt
+        if age > timedelta(hours=12):
+            zone = str(inst.get("zone") or "").rsplit("/", 1)[-1] or "unknown"
+            findings.append(
+                {
+                    "category": "stale_non_spot_qa_vm",
+                    "summary": (
+                        f"Non-Spot VM {name} ({zone}, {status}, {prov_model}) "
+                        f"alive {fmt_age(age)} (>12h)"
+                    ),
+                }
+            )
+    return findings, {"total_vms": len(instances), "qa_vms": qa_count}
+
+
+def _extract_hold_timestamp(hold: Any) -> datetime | None:
+    if isinstance(hold, str):
+        return parse_iso_utc(hold)
+    if isinstance(hold, dict):
+        for field in ("until", "at", "expires_at", "since"):
+            dt = parse_iso_utc(hold.get(field))
+            if dt is not None:
+                return dt
+    return None
+
+
+def _report_needs_work(report: Any) -> tuple[bool, int]:
+    if not isinstance(report, dict):
+        return False, 0
+    needed = False
+    est_rows = 0
+    if report.get("needed") is True:
+        needed = True
+        est_rows += int(report.get("rows") or 0)
+    for val in report.values():
+        if isinstance(val, dict) and val.get("needed") is True:
+            needed = True
+            est_rows += int(val.get("rows") or 0)
+    return needed, est_rows
+
+
+def evaluate_prod_db(
+    payload: dict[str, Any],
+    now: datetime,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+
+    rollouts = payload.get("rollouts") or []
+    for row in rollouts:
+        key = str(row.get("key") or "")
+        val = row.get("value_jsonb") or {}
+        if not isinstance(val, dict):
+            continue
+        stage = str(val.get("stage") or "")
+        auto = val.get("auto") is True
+        has_winner = "winner" in val
+        winner = val.get("winner")
+
+        if stage == "full":
+            if has_winner and winner is None:
+                findings.append(
+                    {
+                        "category": "rollout_graduated_no_winner",
+                        "summary": f"{key} graduated to stage=full with winner=null",
+                    }
+                )
+            continue
+
+        hold_dt = _extract_hold_timestamp(val.get("hold"))
+        if hold_dt is not None and (now - hold_dt) > timedelta(hours=48):
+            findings.append(
+                {
+                    "category": "rollout_past_hold",
+                    "summary": (
+                        f"{key} ({stage}) stuck {fmt_age(now - hold_dt)} "
+                        f"past hold ({hold_dt.strftime('%Y-%m-%dT%H:%MZ')})"
+                    ),
+                }
+            )
+            continue
+
+        since_dt = parse_iso_utc(val.get("since")) or parse_iso_utc(row.get("updated_at"))
+        if auto and stage not in ("full", "admins_only", "") and since_dt is not None:
+            age = now - since_dt
+            if age > timedelta(hours=48):
+                winner_note = ", winner=null" if (has_winner and winner is None) else ""
+                findings.append(
+                    {
+                        "category": "rollout_stuck",
+                        "summary": (
+                            f"{key} (auto=true, stage={stage}{winner_note}) "
+                            f"stuck {fmt_age(age)} (>48h)"
+                        ),
+                    }
+                )
+
+    trim_rows = payload.get("trim_drain") or []
+    for row in trim_rows:
+        key = str(row.get("key") or "")
+        val = row.get("value_jsonb") or {}
+        if not isinstance(val, dict):
+            continue
+        if val.get("done") is True or val.get("done_at") or val.get("trim_done_at"):
+            continue
+        progress = sum(
+            int(val.get(k) or 0)
+            for k in (
+                "trimmed_rows",
+                "processed_rows",
+                "moved_rows",
+                "drained_rows",
+                "removed",
+                "wakes_removed",
+            )
+            if isinstance(val.get(k), (int, float))
+        )
+        if progress > 0:
+            continue
+
+        status_str = str(val.get("status") or val.get("state") or "").lower()
+        explicit_wait = status_str == "waiting_for_go" or "waiting_for_go" in json.dumps(val).lower()
+        needed, est_rows = _report_needs_work(val.get("report"))
+        has_go = bool(val.get("go"))
+        started_dt = parse_iso_utc(val.get("started_at"))
+        since_dt = (
+            parse_iso_utc(val.get("first_seen_at"))
+            or parse_iso_utc(val.get("report_at"))
+            or parse_iso_utc(row.get("updated_at"))
+        )
+
+        if explicit_wait or (needed and not has_go) or (needed and started_dt is not None and (now - started_dt) > timedelta(hours=24)):
+            age_str = fmt_age(now - since_dt) if since_dt else "unknown age"
+            rows_note = f", est {est_rows:,} rows pending" if est_rows > 0 else ""
+            reason = "waiting_for_go" if (explicit_wait or not has_go) else "started >24h ago"
+            findings.append(
+                {
+                    "category": "trim_drain_stuck_zero",
+                    "summary": f"{key} stuck at 0 rows ({reason}, {age_str}{rows_note})",
+                }
+            )
+
+    active_pipelines = payload.get("active_pipelines") or []
+    for pipe in active_pipelines:
+        pkey = str(pipe.get("pipeline_key") or "")
+        model = str(pipe.get("model") or "")
+        calls = int(pipe.get("calls_24h") or 0)
+        activated_dt = parse_iso_utc(pipe.get("activated_at"))
+        if calls == 0 and (activated_dt is None or (now - activated_dt) > timedelta(hours=1)):
+            findings.append(
+                {
+                    "category": "canary_pipeline_zero_calls",
+                    "summary": (
+                        f"Active pipeline {pkey} ({model}) recorded 0 live "
+                        f"usage_events calls in last 24h"
+                    ),
+                }
+            )
+
+    vertex_usage = payload.get("vertex_usage") or []
+    total_vertex_calls = sum(int(u.get("calls_24h") or 0) for u in vertex_usage)
+    move_settings = payload.get("move_settings") or []
+    for row in move_settings:
+        key = str(row.get("key") or "")
+        val = row.get("value_jsonb") or {}
+        if not isinstance(val, dict):
+            continue
+        state = str(val.get("state") or val.get("status") or val.get("stage") or "").lower()
+        if state in ("active", "canary", "serving", "moved", "enabled", "live") and total_vertex_calls == 0:
+            findings.append(
+                {
+                    "category": "canary_move_zero_calls",
+                    "summary": (
+                        f"{key} (state={state}) has 0 live Vertex/Gemini "
+                        f"usage_events calls in last 24h"
+                    ),
+                }
+            )
+
+    return findings, {
+        "rollouts_checked": len(rollouts),
+        "trim_drain_checked": len(trim_rows),
+        "vertex_canary_pipelines_checked": len(active_pipelines),
+        "vertex_calls_24h": total_vertex_calls,
+    }
+
+
+def probe_releases_paused(repo: str, now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    rc, out, err = run_cmd(
+        ["gh", "variable", "list", "-R", repo, "--json", "name,value,updatedAt"],
+        timeout=12.0,
+    )
+    if rc != 0:
+        return [], {"repo": repo}, f"gh variable list failed (rc={rc}): {err.strip()}"
+    try:
+        variables = json.loads(out or "[]")
+    except json.JSONDecodeError as exc:
+        return [], {"repo": repo}, f"gh variable list invalid JSON: {exc}"
+    findings, meta = evaluate_releases_paused(variables, repo, now)
+    return findings, meta, None
+
+
+def probe_cloud_run(account: str, project: str) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    rc, out, err = run_cmd(
+        [
+            "gcloud",
+            f"--account={account}",
+            f"--project={project}",
+            "--quiet",
+            "run",
+            "services",
+            "list",
+            "--format=json",
+        ],
+        timeout=14.0,
+    )
+    if rc != 0:
+        return [], {"project": project}, f"gcloud run services list failed (rc={rc}): {err.strip()}"
+    try:
+        services = json.loads(out or "[]")
+    except json.JSONDecodeError as exc:
+        return [], {"project": project}, f"gcloud run services invalid JSON: {exc}"
+    findings, meta = evaluate_cloud_run_services(services)
+    return findings, meta, None
+
+
+def probe_ci_vms(account: str, ci_project: str, now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    rc, out, err = run_cmd(
+        [
+            "gcloud",
+            f"--account={account}",
+            f"--project={ci_project}",
+            "--quiet",
+            "compute",
+            "instances",
+            "list",
+            "--format=json(name,zone,status,creationTimestamp,scheduling.provisioningModel,scheduling.preemptible)",
+        ],
+        timeout=14.0,
+    )
+    if rc != 0:
+        return [], {"ci_project": ci_project}, f"gcloud compute instances list failed (rc={rc}): {err.strip()}"
+    try:
+        instances = json.loads(out or "[]")
+    except json.JSONDecodeError as exc:
+        return [], {"ci_project": ci_project}, f"gcloud compute instances invalid JSON: {exc}"
+    findings, meta = evaluate_ci_vms(instances, now)
+    return findings, meta, None
+
+
+def probe_prod_db(now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    rc, out, err = run_cmd(
+        ["prod-psql", "--ro", "-At", "-v", "ON_ERROR_STOP=1", "-c", PROD_DB_SQL],
+        timeout=14.0,
+    )
+    if rc != 0:
+        return [], {}, f"prod-psql --ro failed (rc={rc}): {err.strip()}"
+    raw = out.strip()
+    if not raw:
+        return [], {}, "prod-psql --ro returned empty output"
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return [], {}, f"prod-psql --ro invalid JSON: {exc}"
+    findings, meta = evaluate_prod_db(payload, now)
+    return findings, meta, None
+
+
+def format_markdown(report: dict[str, Any]) -> str:
+    findings = report["findings"]
+    errors = report["probe_errors"]
+    status = "DRIFT DETECTED" if findings else ("PROBE ERROR" if errors else "CLEAN")
+    lines = [
+        f"# Daily Canary & Drift Sweep ({report['checked_at']})",
+        "",
+        f"- Status: **{status}** ({len(findings)} actionable finding(s), {len(errors)} probe error(s), {report['duration_s']:.1f}s)",
+        f"- Repo: `{report['checks']['github'].get('repo', DEFAULT_REPO)}` (RELEASES_PAUSED=`{report['checks']['github'].get('releases_paused')}`)",
+        f"- Cloud Run: {report['checks']['cloud_run'].get('services_checked', 0)} prod services checked",
+        f"- CI VMs ({report['config']['ci_project']}): {report['checks']['ci_vms'].get('qa_vms', 0)} qa-* VMs ({report['checks']['ci_vms'].get('total_vms', 0)} total)",
+        (
+            f"- Prod DB: {report['checks']['prod_db'].get('rollouts_checked', 0)} rollouts, "
+            f"{report['checks']['prod_db'].get('trim_drain_checked', 0)} trim/drain keys, "
+            f"{report['checks']['prod_db'].get('vertex_canary_pipelines_checked', 0)} vertex/canary pipelines "
+            f"({report['checks']['prod_db'].get('vertex_calls_24h', 0)} vertex calls/24h)"
+        ),
+        "",
+    ]
+    if findings:
+        lines.append("## Actionable Drift")
+        for item in findings:
+            lines.append(f"- `[{item['category']}]` {item['summary']}")
+        lines.append("")
+    if errors:
+        lines.append("## Probe Errors")
+        for err in errors:
+            lines.append(f"- {err}")
+        lines.append("")
+    if not findings and not errors:
+        lines.append("All canary, revision, VM, release-pause, and drain checks are clean.")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def notify_operator(state_dir: Path, md_path: Path, findings: list[dict[str, Any]]) -> dict[str, Any]:
+    pane = read_operator_pane(state_dir)
+    if not pane:
+        return {"sent": False, "reason": "no operator pane in operator.toml"}
+    preview = "; ".join(f"[{f['category']}] {f['summary']}" for f in findings[:4])
+    extra = f" (+{len(findings) - 4} more)" if len(findings) > 4 else ""
+    msg = (
+        f"Daily canary/drift sweep found {len(findings)} actionable item(s): "
+        f"{preview}{extra}. Full report: {md_path}"
+    )
+    rc, _, err = run_cmd(["herdr-say", pane, msg], timeout=30.0)
+    return {"sent": rc == 0, "pane": pane, "rc": rc, "error": err.strip() if rc != 0 else None}
+
+
+def run_sweep(
+    *,
+    repo: str,
+    gcp_account: str,
+    gcp_project: str,
+    ci_project: str,
+    state_dir: Path,
+    dry_run: bool,
+    now: datetime | None = None,
+) -> tuple[dict[str, Any], str]:
+    started = time.monotonic()
+    now_dt = now or datetime.now(timezone.utc)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_gh = pool.submit(probe_releases_paused, repo, now_dt)
+        f_run = pool.submit(probe_cloud_run, gcp_account, gcp_project)
+        f_vm = pool.submit(probe_ci_vms, gcp_account, ci_project, now_dt)
+        f_db = pool.submit(probe_prod_db, now_dt)
+
+        gh_find, gh_meta, gh_err = f_gh.result()
+        run_find, run_meta, run_err = f_run.result()
+        vm_find, vm_meta, vm_err = f_vm.result()
+        db_find, db_meta, db_err = f_db.result()
+
+    findings = [*gh_find, *run_find, *vm_find, *db_find]
+    errors = [e for e in (gh_err, run_err, vm_err, db_err) if e]
+    duration_s = time.monotonic() - started
+
+    report: dict[str, Any] = {
+        "checked_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "duration_s": round(duration_s, 2),
+        "dry_run": dry_run,
+        "status": "drift" if findings else ("probe_error" if errors else "clean"),
+        "config": {
+            "repo": repo,
+            "gcp_project": gcp_project,
+            "ci_project": ci_project,
+        },
+        "checks": {
+            "github": gh_meta,
+            "cloud_run": run_meta,
+            "ci_vms": vm_meta,
+            "prod_db": db_meta,
+        },
+        "findings": findings,
+        "probe_errors": errors,
+        "notification": {"sent": False, "reason": "clean"},
+    }
+
+    md_path = state_dir / "canary-drift-latest.md"
+    json_path = state_dir / "canary-drift-latest.json"
+
+    if findings:
+        if dry_run:
+            report["notification"] = {"sent": False, "reason": "dry-run"}
+        else:
+            report["notification"] = notify_operator(state_dir, md_path, findings)
+
+    markdown = format_markdown(report)
+    write_atomic(json_path, json.dumps(report, indent=2) + "\n")
+    write_atomic(md_path, markdown)
+    return report, markdown
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Read-only daily canary, drift, and split-revision sweeper."
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run all live read-only probes, write summary files, print output, and skip herdr-say.",
+    )
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON report to stdout.")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repo for RELEASES_PAUSED check.")
+    parser.add_argument("--gcp-account", default=DEFAULT_GCP_ACCOUNT, help="GCP service account email.")
+    parser.add_argument("--gcp-project", default=DEFAULT_GCP_PROJECT, help="GCP prod project for Cloud Run.")
+    parser.add_argument("--ci-project", default=DEFAULT_CI_PROJECT, help="GCP CI project for qa-* VMs.")
+    parser.add_argument("--state-dir", default=None, help="Override octo-lite state directory.")
+    args = parser.parse_args(argv)
+
+    state_dir = resolve_state_dir(args.state_dir)
+    report, markdown = run_sweep(
+        repo=args.repo,
+        gcp_account=args.gcp_account,
+        gcp_project=args.gcp_project,
+        ci_project=args.ci_project,
+        state_dir=state_dir,
+        dry_run=args.dry_run,
+    )
+
+    if args.as_json:
+        print(json.dumps(report, indent=2))
+    elif args.dry_run:
+        print(markdown, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
