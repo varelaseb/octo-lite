@@ -10,8 +10,9 @@
 set -euo pipefail
 
 cwd="$PWD"; name=""; label="orchestrator"; runtime=""; model=(); agy_model=(); resume=()
+issue=""; issue_set=0; repo=""; repo_set=0; goal=""; goal_set=0
 usage() {
-  echo "usage: octo-lite-start [--cwd DIR] [--name LANE] [--label LABEL]" \
+  echo "usage: octo-lite-start [--cwd DIR] [--name LANE] [--label LABEL] [--issue ISSUE] [--repo REPO] [--goal GOAL]" \
        "[--runtime claude|codex|pi|agy] [--operating-model FILE] [--agy-model MODEL] [--resume SESSION]" >&2
   echo "       octo-lite-start --reload-operator [--now] [--operating-model FILE] [--agy-model MODEL] [CHANGE]" >&2
   echo "       octo-lite-start --restore" >&2
@@ -41,9 +42,10 @@ if [[ "${1:-}" == --restore ]]; then
   # operating model the record names, none as none (#transport-restart), and
   # sends it message $2, then its goal.
   restore() {
-    local pane name role cwd session model err goal
-    { read -r pane; read -r name; read -r role; read -r cwd; read -r session; read -r model; } < <(
-      jq -r '.pane, .name, .role // "", .cwd, .session, .operating_model // ""' "$1")
+    local pane name role cwd session model rkind err goal
+    { read -r rkind; read -r pane; read -r name; read -r role; read -r cwd; read -r session; read -r model; } < <(
+      jq -r '.kind // "claude", .pane, .name, .role // "", .cwd, .session, .operating_model // ""' "$1")
+    [[ "$rkind" == claude ]] || return 0
     if ! err="$(herdr pane get "$pane" 2>&1)"; then
       [[ "$(jq -r '.error.code // empty' <<<"$err" 2>/dev/null)" != pane_not_found ]] || rm -f -- "$1"
       return 0
@@ -210,6 +212,9 @@ while (($#)); do
     --cwd) cwd="${2:?}"; shift 2 ;;
     --name) name="${2:?}"; shift 2 ;;
     --label) label="${2:?}"; shift 2 ;;
+    --issue) (($# >= 2)) || usage; issue="$2"; issue_set=1; shift 2 ;;
+    --repo) (($# >= 2)) || usage; repo="$2"; repo_set=1; shift 2 ;;
+    --goal) (($# >= 2)) || usage; goal="$2"; goal_set=1; shift 2 ;;
     --runtime) runtime="${2:?}"; shift 2 ;;
     --operating-model) model=(--operating-model "${2:?}"); shift 2 ;;
     --agy-model) agy_model=(--agy-model "${2:?}"); shift 2 ;;
@@ -241,4 +246,57 @@ spawned="$("$comms/herdr-spawn" --workspace "$workspace" --name "$name" \
   rc=$?; herdr workspace close "$workspace" >/dev/null 2>&1 || true; exit "$rc"; }
 # The space's seed tab is a bare shell; the owner's tab is the only one left.
 herdr tab close "$seed" >/dev/null
+state="${state:-$("$root/scripts/octo-lite-state")}"
+owner_pane="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$spawned")"
+((repo_set)) || repo="$("$root/scripts/octo-lite-state" --repo "$cwd" || :)"
+((issue_set)) || issue="$name"
+if [[ -n "$owner_pane" ]]; then
+  python3 - "$state/lanes/$name.toml" "$owner_pane" "$issue" "$issue_set" "$repo" "$repo_set" "$goal" "$goal_set" "$(date -u +%FT%TZ)" <<'PY'
+import json, os, sys, tomllib
+
+path, owner, issue, issue_set, repo, repo_set, goal, goal_set, now = sys.argv[1:]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+existing = {}
+if os.path.isfile(path):
+    try:
+        with open(path, "rb") as fh:
+            existing = tomllib.load(fh)
+    except Exception:
+        existing = {}
+if existing:
+    data = dict(existing)
+    data["owner"] = owner
+    if issue_set == "1":
+        data["issue"] = issue
+    if repo_set == "1":
+        data["repository"] = repo
+    if goal_set == "1":
+        data["goal"] = goal
+    data.setdefault("started_at", now)
+    data.setdefault("waiting_on", "")
+else:
+    data = {
+        "owner": owner,
+        "issue": issue,
+        "repository": repo,
+        "goal": goal,
+        "started_at": now,
+        "waiting_on": "",
+    }
+lines = []
+for k, v in data.items():
+    if isinstance(v, bool):
+        lines.append(f"{k} = {'true' if v else 'false'}")
+    elif isinstance(v, int):
+        lines.append(f"{k} = {v}")
+    elif isinstance(v, str):
+        lines.append(f"{k} = {json.dumps(v)}")
+    elif isinstance(v, list) and all(isinstance(x, str) for x in v):
+        lines.append(f"{k} = [{', '.join(json.dumps(x) for x in v)}]")
+tmp = f"{path}.{os.getpid()}.tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+os.replace(tmp, path)
+PY
+fi
 echo "workspace=$workspace $spawned"

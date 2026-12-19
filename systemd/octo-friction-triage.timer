@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Octo-Lite friction and complaints triage sweep every 48h
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=48h
+Persistent=true
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

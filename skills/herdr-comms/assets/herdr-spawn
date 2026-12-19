@@ -632,6 +632,13 @@ if [[ "$kind" == claude ]]; then
     '{pane: $pane, name: $name, role: (if $role == "" then null else $role end), cwd, session: .sessionId,
       operating_model: (if $model == "" then null else $model end)}' \
     <<<"$session" >"$running/$pane"
+elif [[ "$kind" == agy ]]; then
+  running="$("$octo_state")/running"
+  mkdir -p "$running"
+  jq -cn --arg pane "$pane" --arg name "$name" --arg role "$role" --arg cwd "$cwd" \
+    --arg session "$provider_session_id" --arg model "$model" \
+    '{pane: $pane, name: $name, kind: "agy", role: (if $role == "" then null else $role end), cwd: $cwd,
+      session: $session, operating_model: (if $model == "" then null else $model end)}' >"$running/$pane"
 fi
 
 # The fresh session opens on FIRST, then takes up the old one's goal.

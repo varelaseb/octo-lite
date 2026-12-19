@@ -1,0 +1,10 @@
+[Unit]
+Description=Octo-Lite Every-48h Friction and Complaints Triage Sweep
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment="HOME=/root"
+Environment="PATH=/root/.local/share/mise/installs/node/22/bin:/root/.local/share/mise/shims:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/root/.local/bin/octo-friction-triage --dry-run

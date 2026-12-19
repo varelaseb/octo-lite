@@ -1530,6 +1530,12 @@ class LaneRecordTests(unittest.TestCase):
         implementer = (ROOT / "agents/implementer.md").read_text(encoding="utf-8")
         self.assertIn("real shipped app shell and design system", implementer)
         self.assertIn("never flat hand-rolled HTML", implementer)
+        self.assertIn("<=700", implementer)
+        self.assertIn("<3s", implementer)
+        self.assertIn("gh pr merge --auto", implementer)
+        self.assertTrue((ROOT / "scripts/octo-friction-triage").is_file())
+        self.assertTrue((ROOT / "systemd/octo-friction-triage.service").is_file())
+        self.assertTrue((ROOT / "systemd/octo-friction-triage.timer").is_file())
 
         part = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8")
         for token in (

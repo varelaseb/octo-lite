@@ -3675,6 +3675,42 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn('"edit_file"', body)
         self.assertIn("# Orchestrator", body)
         self.assertNotIn("tools: Read, Bash", body)
+        running_file = Path(self.session_dir()) / "running/w1:p1"
+        self.assertTrue(running_file.is_file())
+        running_rec = json.loads(running_file.read_text())
+        self.assertEqual(running_rec["kind"], "agy")
+        self.assertEqual(running_rec["pane"], "w1:p1")
+        self.assertEqual(running_rec["name"], "n1")
+        self.assertTrue(running_rec["session"])
+
+    def test_start_writes_lane_toml_with_defaults_and_explicit_overrides(self):
+        self.dialog.write_text("none\n")
+        repo_dir = self.clone("fleet-repo", "git@github.com:Turbo-Video/Turbo-Outreach.git")
+        r1 = subprocess.run(
+            [str(ROOT / "scripts/octo-lite-start"), "--cwd", str(repo_dir), "--name", "tur9630-fast"],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        lane1 = tomllib.loads((Path(self.session_dir()) / "lanes/tur9630-fast.toml").read_text())
+        self.assertEqual(lane1["owner"], "w1:p1")
+        self.assertEqual(lane1["issue"], "tur9630-fast")
+        self.assertEqual(lane1["repository"], "turbo-video/turbo-outreach")
+        self.assertEqual(lane1["goal"], "")
+        self.assertRegex(lane1["started_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+        r2 = subprocess.run(
+            [
+                str(ROOT / "scripts/octo-lite-start"), "--cwd", str(repo_dir), "--name", "sentry-triage-desk",
+                "--issue", "", "--repo", "Turbo-Video/Turbo-Outreach", "--goal", "Standing triage desk",
+            ],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        lane2 = tomllib.loads((Path(self.session_dir()) / "lanes/sentry-triage-desk.toml").read_text())
+        self.assertEqual(lane2["owner"], "w1:p1")
+        self.assertEqual(lane2["issue"], "")
+        self.assertEqual(lane2["repository"], "Turbo-Video/Turbo-Outreach")
+        self.assertEqual(lane2["goal"], "Standing triage desk")
 
     def test_spawn_agy_enforces_neon_high_for_operator_and_carbon_high_for_all_peers(self):
         self.dialog.write_text("none\n")
