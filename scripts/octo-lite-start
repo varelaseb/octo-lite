@@ -9,11 +9,11 @@
 # keeps a record of (#transport-restart); octo-lite's Herdr plugin runs it.
 set -euo pipefail
 
-cwd="$PWD"; name=""; label="orchestrator"; runtime=""; model=(); resume=()
+cwd="$PWD"; name=""; label="orchestrator"; runtime=""; model=(); agy_model=(); resume=()
 usage() {
   echo "usage: octo-lite-start [--cwd DIR] [--name LANE] [--label LABEL]" \
-       "[--runtime claude|codex|pi|agy] [--operating-model FILE] [--resume SESSION]" >&2
-  echo "       octo-lite-start --reload-operator [--now] [--operating-model FILE] [CHANGE]" >&2
+       "[--runtime claude|codex|pi|agy] [--operating-model FILE] [--agy-model MODEL] [--resume SESSION]" >&2
+  echo "       octo-lite-start --reload-operator [--now] [--operating-model FILE] [--agy-model MODEL] [CHANGE]" >&2
   echo "       octo-lite-start --restore" >&2
   exit 64
 }
@@ -85,6 +85,7 @@ if [[ "${1:-}" == --reload-operator ]]; then
     case "$1" in
       --now) now=(--now); shift ;;
       --operating-model) model=(--operating-model "${2:?}"); shift 2 ;;
+      --agy-model) agy_model=(--agy-model "${2:?}"); shift 2 ;;
       *) break ;;
     esac
   done
@@ -106,12 +107,13 @@ if [[ "${1:-}" == --reload-operator ]]; then
   latest() { tac "$1" 2>/dev/null | grep -m1 -F "\"type\":\"$2\"" || :; }
 
   if [[ "$op_runtime" == agy ]]; then
+    ((${#agy_model[@]})) || agy_model=(--agy-model gemini-4-neon-high)
     live_agent="$(herdr agent get "$pane" 2>/dev/null || :)"
     live_kind="$(jq -r '.result.agent.agent // empty' <<<"$live_agent" 2>/dev/null || :)"
     if [[ "$live_kind" == agy ]]; then
       agy_cwd="$(jq -r '.result.agent.cwd // empty' <<<"$live_agent")"
       agy_name="$(jq -r '.result.agent.name // empty' <<<"$live_agent")"
-      "$comms/herdr-spawn" --cwd "${agy_cwd:-${op_cwd:-$PWD}}" "${model[@]}" --reload "${now[@]}" "$pane" \
+      "$comms/herdr-spawn" --cwd "${agy_cwd:-${op_cwd:-$PWD}}" "${model[@]}" "${agy_model[@]}" --reload "${now[@]}" "$pane" \
         "Reload for $change: write $brief, your brief, and answer the annoyance question (Write surface), then end your turn." \
         "Reloaded for $change: read $brief first."
       echo "reload name=${agy_name:-${op_name:-operator}} pane=$pane"
@@ -120,7 +122,7 @@ if [[ "${1:-}" == --reload-operator ]]; then
     name="${op_name:-operator}"
     if herdr pane get "$pane" >/dev/null 2>&1; then place=(--pane "$pane")
     else place=(--workspace "${pane%%:*}" --label "$name"); fi
-    spawned="$("$comms/herdr-spawn" "${place[@]}" --name "$name" --role meta-operator --cwd "${op_cwd:-$PWD}" "${model[@]}" -- agy)"
+    spawned="$("$comms/herdr-spawn" "${place[@]}" --name "$name" --role meta-operator --cwd "${op_cwd:-$PWD}" "${model[@]}" "${agy_model[@]}" -- agy)"
     at="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$spawned")"
     "$comms/herdr-say" "$at" "Reloaded for $change after your last session exited: read $brief first; it may be older than $state/operator.handoffs.jsonl." >/dev/null
     echo "$spawned"
@@ -210,6 +212,7 @@ while (($#)); do
     --label) label="${2:?}"; shift 2 ;;
     --runtime) runtime="${2:?}"; shift 2 ;;
     --operating-model) model=(--operating-model "${2:?}"); shift 2 ;;
+    --agy-model) agy_model=(--agy-model "${2:?}"); shift 2 ;;
     --resume) resume=(--resume "${2:?}"); shift 2 ;;
     *) usage ;;
   esac
@@ -226,12 +229,15 @@ esac
 # Herdr rejects '/' and the like in agent names.
 [[ -n "$name" ]] || name="orchestrator-$(basename "$(cd "$cwd" && pwd -P)" | tr -c 'A-Za-z0-9_\n-' -)"
 
+if [[ "$runtime" == agy ]] && ((!${#agy_model[@]})); then
+  agy_model=(--agy-model gemini-4-carbon-high)
+fi
 out="$(herdr workspace create --label "$name" --cwd "$cwd" --no-focus)"
 workspace="$(jq -r '.result.workspace.workspace_id // empty' <<<"$out")"
 seed="$(jq -r '.result.tab.tab_id // empty' <<<"$out")"
 [[ -n "$workspace" && -n "$seed" ]] || { echo "octo-lite-start: workspace create returned no space or tab" >&2; exit 1; }
 spawned="$("$comms/herdr-spawn" --workspace "$workspace" --name "$name" \
-  --label "$label" --cwd "$cwd" --role orchestrator "${model[@]}" "${resume[@]}" -- "$runtime")" || {
+  --label "$label" --cwd "$cwd" --role orchestrator "${model[@]}" "${agy_model[@]}" "${resume[@]}" -- "$runtime")" || {
   rc=$?; herdr workspace close "$workspace" >/dev/null 2>&1 || true; exit "$rc"; }
 # The space's seed tab is a bare shell; the owner's tab is the only one left.
 herdr tab close "$seed" >/dev/null

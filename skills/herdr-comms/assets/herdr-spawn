@@ -8,8 +8,10 @@
 # freshly created pane is not yet at a shell prompt, and the agent may open a
 # trusted-folder dialog that traps the session. Both are handled and verified.
 #
-# The runtime (model, effort, skills) comes from the agent definition and the
-# CLI's own defaults. This script pins none of it.
+# The runtime comes from the agent definition and each CLI's own defaults,
+# except on agy where strict model tiering pins gemini-4-neon-high for
+# meta-operator and gemini-4-carbon-high for all spawned peers unless
+# --agy-model overrides it (herdr-transport.spec.html#transport-model-tiering).
 #
 # --pane PANE starts the agent in that existing pane instead of a new tab, as a
 # parked agent resumes in the pane it was parked from
@@ -21,15 +23,15 @@ set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 . "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE
 
-argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" minutes=10
+argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" agy_model="" minutes=10
 
 usage() {
   cat <<'EOF'
 usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
-    [--operating-model FILE] [--resume SESSION] -- claude|codex|pi|agy
-  herdr-spawn --pane PANE --name NAME [--role ROLE] --resume SESSION -- claude
-  herdr-spawn [--cwd DIR] [--operating-model FILE] --reload [--now] PANE LAST FIRST
+    [--operating-model FILE] [--agy-model MODEL] [--resume SESSION] -- claude|codex|pi|agy
+  herdr-spawn --pane PANE --name NAME [--role ROLE] [--agy-model MODEL] --resume SESSION -- claude
+  herdr-spawn [--cwd DIR] [--operating-model FILE] [--agy-model MODEL] --reload [--now] PANE LAST FIRST
 
 Spawn bare, then send the brief, then any /goal, in the order herdr-comms
 SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
@@ -56,6 +58,7 @@ while (($#)); do
     --cwd) cwd="${2:?}"; shift 2 ;;
     --role) role="${2:?}"; shift 2 ;;
     --operating-model) model="${2:?}"; shift 2 ;;
+    --agy-model) agy_model="${2:?}"; shift 2 ;;
     --resume) resume="${2:?}"; shift 2 ;;
     --pane) pane="${2:?}"; shift 2 ;;
     --reload)
@@ -168,7 +171,9 @@ if [[ -n "$reload" ]]; then
     fi
     info="$(herdr agent get "$pane" 2>/dev/null || :)"
     name="$(jq -r '.result.agent.name // "operator"' <<<"$info")"
-    role="meta-operator"
+    agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
+    prev_role="$(sed -n 's/^description: "octo-lite \(.*\) agent"$/\1/p' "$HOME/.gemini/config/agents/octo-lite-${agy_session}-${name}.md" 2>/dev/null || :)"
+    role="${prev_role:-meta-operator}"
     goal=""
     quiet "$minutes"
     "$here/herdr-say" "$pane" "$last" >/dev/null
@@ -323,7 +328,28 @@ elif [[ "$kind" == agy ]]; then
   agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
   agy_agent="octo-lite-${agy_session}-${name}"
   agy_agent_file="$HOME/.gemini/config/agents/$agy_agent.md"
-  launch_argv=(--dangerously-skip-permissions --agent "$agy_agent")
+  agy_dir="$HOME/.gemini/antigravity-cli"
+  agy_settings="$agy_dir/settings.json"
+  mkdir -p -- "$agy_dir"
+  (
+    exec 8>"$agy_dir/.settings.lock"
+    flock 8
+    tmp_settings="$(mktemp "$agy_dir/.settings.json.XXXXXX")"
+    if [[ -f "$agy_settings" ]]; then
+      jq --arg cwd "$cwd" '.trustedWorkspaces = ((.trustedWorkspaces // []) | if index($cwd) then . else . + [$cwd] end)' \
+        "$agy_settings" >"$tmp_settings" 2>/dev/null && mv -f -- "$tmp_settings" "$agy_settings" || rm -f -- "$tmp_settings"
+    else
+      jq -n --arg cwd "$cwd" '{trustedWorkspaces: [$cwd]}' >"$tmp_settings" && mv -f -- "$tmp_settings" "$agy_settings" || rm -f -- "$tmp_settings"
+    fi
+  )
+  if [[ -n "$agy_model" ]]; then
+    resolved_agy_model="$agy_model"
+  elif [[ "$role" == meta-operator ]]; then
+    resolved_agy_model="gemini-4-neon-high"
+  else
+    resolved_agy_model="gemini-4-carbon-high"
+  fi
+  launch_argv=(--dangerously-skip-permissions --model "$resolved_agy_model" --agent "$agy_agent")
   if [[ -f "$contract_file" ]]; then
     contract="loaded-by-agy-agent"
   else
@@ -473,11 +499,11 @@ done
 
 # Answer the startup dialogs at the pane, until the agent is ready for prompts.
 #
-# Two agents, two shapes. Claude marks the selected row with U+276F and offers
-# "Yes, I trust this folder"; Codex marks it with U+203A and offers
-# "1. Yes, continue" or, since 2026-09, "1. Trust and continue". Codex also
-# asks, separately, to trust each hook before it will run, which is a single
-# keypress rather than a menu.
+# Three agents, three shapes. Claude marks the selected row with U+276F and
+# offers "Yes, I trust this folder"; Codex marks it with U+203A and offers
+# "1. Yes, continue" or, since 2026-09, "1. Trust and continue" (plus single-key
+# hook trust); AGY marks the selected row with ASCII ">" and asks "Do you trust
+# the contents of this project?" offering "Yes, I trust this folder".
 #
 # Never confirm blindly. The highlighted row is whatever the CLI last left
 # selected, and for a previously declined directory it is the refusal, so a bare
@@ -495,7 +521,7 @@ pane_text() { herdr pane read "$pane" --source visible --lines 60 2>/dev/null; }
 screen=""
 dialog_state() {
   screen="$(pane_text)" || return 2
-  grep -qiE 'Quick safety check|trust this folder|trust the contents of this directory|Trust and continue|Trust folders in|Press t to trust' <<<"$screen" && return 0
+  grep -qiE 'Quick safety check|trust this folder|trust the contents of this (directory|project)|Trust and continue|Trust folders in|Press t to trust' <<<"$screen" && return 0
   is_auto_mode_offer <<<"$screen" && return 0
   is_appearance_wizard <<<"$screen" && return 0
   return 1
@@ -515,8 +541,8 @@ is_appearance_wizard() {
   grep -qiE 'Dark mode' <<<"$text" && grep -qiE 'Light mode' <<<"$text"
 }
 
-# The row the CLI has highlighted, for either marker.
-selected_row() { grep -m1 -E '^[[:space:]]*(❯|›)' <<<"$screen"; }
+# The row the CLI has highlighted, for Claude (U+276F), Codex (U+203A), or AGY (>).
+selected_row() { grep -m1 -E '^[[:space:]]*(❯|›|>[[:space:]])' <<<"$screen"; }
 
 send_key() {
   herdr pane send-keys "$pane" "$1" >/dev/null 2>&1 || {
