@@ -356,6 +356,9 @@ def stall(event: dict) -> None:
     told = operator()
     if told in (None, pane):
         return
+    # Box operator can quiet repeat provider cooldown reports during an outage.
+    if event.get("error") == "rate_limit" and (state() / "rate-limit-alerts-muted").is_file():
+        return
     said = str(event.get("last_assistant_message") or "").strip().splitlines()
     error = ": ".join([str(event.get("error")), *said[:1]])
     detach(SAY, told,
@@ -375,7 +378,8 @@ def notice(event: dict, since: int | None) -> str | None:
     if not pane or pane not in (state() / "operator.toml").read_text() or operator() != pane:
         return None
     if since is None:
-        since = claude_session(event.get("session_id"))["startedAt"] * 10**6
+        started = claude_session(event.get("session_id")).get("startedAt")
+        since = started * 10**6 if started else time.time_ns()
     import tomllib
     kept = tomllib.loads((top() / "onboarding.toml").read_text())
     files = {HERE.parent / path: label for path, label in LOADED.items()}

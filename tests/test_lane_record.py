@@ -1391,6 +1391,49 @@ class LaneRecordTests(unittest.TestCase):
         for path in [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/*/SKILL.md")]:
             self.assertNotIn(gates, path.read_text(encoding="utf-8"), path)
 
+    def test_burst_offload_rule_and_tracked_operating_model_stay_lean_and_linked(self) -> None:
+        # spec #roles-burst-offload, #acceptance-burst-offload-every-role:
+        # every-role part, implementer, orchestrator, implement-spec, and the
+        # repo-tracked burst-first operating model carry the burst offload
+        # rules, link the owning anchor, sit outside agents/*.md role contracts,
+        # and contain no em or en dashes.
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="roles-burst-offload"', spec)
+        part = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8")
+        self.assertIn("`#roles-burst-offload`", part)
+        self.assertIn("`cp -al`", part)
+        self.assertIn("0.75 * c", part)
+        self.assertIn("`~/.config/annotateanything/qa-runner.toml`", part)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("`#roles-burst-offload`", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+        model = ROOT / "agents/operating-models/burst-first.md"
+        self.assertTrue(model.is_file())
+        self.assertNotIn(model, list(ROOT.glob("agents/*.md")))
+        model_text = model.read_text(encoding="utf-8")
+        for token in ("#roles-burst-offload", "fast-worktree", "nm-cas", "cp -al", "qa-runner.toml", "Draft PR",
+                      "Progressive Disclosure", "Zero-Repetition UI", "outlier", "climbing"):
+            self.assertIn(token, model_text)
+        self.assertNotIn("—", model_text)
+        self.assertNotIn("–", model_text)
+        self.assertNotIn("—", part)
+        self.assertNotIn("–", part)
+
+    def test_pre_ping_video_rule_and_agy_runtime_stay_linked_and_dash_free(self) -> None:
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="delivery-pre-ping-video"', spec)
+        self.assertIn("&lt;12s", spec)
+        transport = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
+        self.assertIn("<code>agy</code>", transport)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "agents/operating-models/burst-first.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-pre-ping-video", text, rel)
+            self.assertIn("`<12s`", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+
     def test_operator_launch_example_writes_started_at(self) -> None:
         text = OPERATOR.read_text(encoding="utf-8")
         match = re.search(r"```toml\n(# herdr-spawn printed: .*?)```", text, flags=re.DOTALL)

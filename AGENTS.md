@@ -29,6 +29,10 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
   follows, which `herdr-spawn` hands every agent
   (`spec/domains/herdr-transport.spec.html#roles-every-role`). It sits outside
   `agents/*.md`, which the installer links as agents.
+- `agents/operating-models/burst-first.md` is octo-lite's repo-tracked
+  burst-first operating model (`spec/domains/octo-lite.spec.html#roles-burst-offload`),
+  sitting outside `agents/*.md` and registered for a repository with
+  `scripts/install-octo-lite --operating-model` (`spec/domains/install.spec.html#install-operating-model`).
 - `skills/implement-spec/` owns post-shaping delivery. Its Herdr workers run
   under the `implementer`, `integrator`, and `code-reviewer` contracts, which
   declare the skills available to them, so no prose list has to be kept in

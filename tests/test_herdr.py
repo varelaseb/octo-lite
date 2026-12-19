@@ -3639,6 +3639,32 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn("contract=appended-system-prompt", r.stdout)
         self.assertEqual(self.start_argv()[-2:], ["--append-system-prompt", str(contract)])
 
+    def test_start_agy_materializes_custom_agent_and_honors_operator_toml_runtime(self):
+        self.dialog.write_text("none\n")
+        contract = Path(self.env["HOME"]) / ".claude/agents/orchestrator.md"
+        contract.parent.mkdir(parents=True)
+        contract.write_text("---\nname: orchestrator\ndescription: Lane owner\ntools: Read, Bash\n---\n# Orchestrator\n")
+        op_toml = Path(self.session_dir()) / "operator.toml"
+        op_toml.parent.mkdir(parents=True, exist_ok=True)
+        op_toml.write_text('pane = "w-op:p1"\nruntime = "agy"\n')
+        r = self.start("--name", "n1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        session = self.env.get("HERDR_SESSION", "default")
+        agent_name = f"octo-lite-{session}-n1"
+        self.assertIn("contract=loaded-by-agy-agent", r.stdout)
+        argv = self.start_argv()
+        self.assertIn("--kind", argv)
+        self.assertEqual(argv[argv.index("--kind") + 1], "agy")
+        self.assertEqual(argv[-3:], ["--dangerously-skip-permissions", "--agent", agent_name])
+        agent_file = Path(self.env["HOME"]) / f".gemini/config/agents/{agent_name}.md"
+        self.assertTrue(agent_file.is_file())
+        body = agent_file.read_text()
+        self.assertIn("mainAgent: true", body)
+        self.assertIn('"run_command"', body)
+        self.assertIn('"edit_file"', body)
+        self.assertIn("# Orchestrator", body)
+        self.assertNotIn("tools: Read, Bash", body)
+
     # --- operator reset (herdr-transport.spec.html#transport-operator-reset)
 
     def transcript(self, sid, role="meta-operator", name="ops-10", goal="keep every lane advancing"):

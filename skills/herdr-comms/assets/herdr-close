@@ -304,6 +304,10 @@ rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
 sweep "$tag=$id" tagged
 jq -r '.[]?.pane_id' <<<"$panes" 2>/dev/null | while IFS= read -r p; do unrecord "$p"; done
+agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
+while IFS= read -r a; do
+  [[ -z "$a" || "$a" == *:* ]] || rm -f -- "$HOME/.gemini/config/agents/octo-lite-${agy_session}-${a}.md"
+done <<<"$agents"
 exited
 # Each, unless a live process outside what it closed still uses it: one inside
 # it still running at 5s keeps none.

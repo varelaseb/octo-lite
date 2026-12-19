@@ -72,7 +72,9 @@ The lane owner keeps its lane record current as the lane-record hook in `agents/
    (spec `#delivery-notes`). Its deliverable is concise Markdown notes there,
    linked from the relevant tickets.
 4. Continue the draft PR the orchestrator opened while shaping, else create the
-   integration branch from the target base and open one draft PR.
+   integration branch from the target base and open one draft PR early, before
+   worker waves push checkpoints, so cloud runners offload static gates, builds,
+   and affected tests from the coordinator box (spec `#roles-burst-offload`).
    Push, open PRs, and file issues as the target's instructions allow
    (spec `#delivery-publish`); otherwise the lane stays on local branches and
    ends at a local integration head.
@@ -97,17 +99,23 @@ Spawn every worker into the owner's space, `--workspace "$HERDR_WORKSPACE_ID"`,
 named `<role>-<ticket>` lowercase (`implementer-ann-64`; a lane-wide worker such
 as the integrator carries the primary issue key), per
 `spec/domains/herdr-transport.spec.html#transport-spawn-name`. Close a worker
-before reusing its name. Herdr owns session selection. Spawn Claude workers
-(`-- claude`, CLI default model; brief, then `/goal` ending with the wait
-clause, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent)); Codex only when the operator
-explicitly selects it. Keep the worker-specific nuance: every writer still
+before reusing its name. Herdr owns session selection. Spawn workers on the session's active runtime
+(`runtime` in `$(octo-lite-state)/operator.toml` when set, such as `-- agy` or
+`-- claude`, else `-- claude`, at its CLI default model; brief, then `/goal`
+ending with the wait clause on Claude or AGY, in the [spawn order](../herdr-comms/SKILL.md#spawn-an-agent));
+Codex or pi when the operator explicitly selects it. Keep the worker-specific nuance: every writer still
 gets its own worktree, and one writer at a time writes the integration branch:
 the integrator where writers run side by side, else the lane's one writer
 itself (spec `#delivery-one-writer`).
 
 For each ready ticket:
 
-1. Create a dedicated worktree and branch from the current integration branch.
+1. Create a dedicated worktree and branch from the current integration branch,
+   provisioning tracked `package-lock.json` packages in `<1s` with
+   `fast-worktree <worktree-path> <branch> <integration-branch>`
+   (`fast-worktree`'s lockfile-SHA256 `cp -al` CAS cache, falling back to clean
+   `npm ci` only when `package-lock.json` SHA256 changes; spec
+   `#roles-burst-offload`).
 2. Mark the Linear ticket In Progress only when its worker starts.
 3. Spawn a Herdr implementer in that worktree, under the `implementer` role
    contract. Prompt it with pointers to the ticket, spec, target `AGENTS.md`,
@@ -125,8 +133,9 @@ For each ready ticket:
    pointer to it. The brief of the ticket that owns the changelog entry names
    the convention's file, so its implementer writes the entry in the same PR.
 4. The contract declares the skills available to it and the bounds it works in.
-   A Claude worker loads it with `--agent implementer`; a Codex worker gets it
-   as developer instructions from `herdr-spawn --role implementer`.
+   A Claude worker loads it with `--agent implementer`; an AGY worker loads its
+   generated `--agent` definition; a Codex worker gets it as developer
+   instructions from `herdr-spawn --role implementer`.
 
 The worker owns only that ticket, validates it, commits it, and returns the
 commit plus terse evidence. It does not update unrelated tickets, and merges
@@ -204,11 +213,15 @@ Do not end delivery at startup, dispatch, worker completion or review forwarding
 Read target `AGENTS.md` and applicable CI commands before broad validation,
 including DB isolation, shard/file concurrency, schema and dependencies.
 Do not run parallel destructive suites on one shared DB when CI isolates them.
-Every heavy job (full suite, QA capture, build, recording), yours or a
+Every heavy job that executes on the box itself (an on-box full suite, on-box
+QA capture, build, recording), yours or a
 worker's, runs under the box lock whatever the box's load
 (`spec/domains/box-lock.spec.html`): `octo-lite-lock [--cores N] CMD`, which
 waits for N CPUs (4 by default), prints its wait, names the commit it starts
-on, runs the job on them, and ends as the job did. A short job, such as one
+on, runs the job on them, and ends as the job did; off-box burst runs (remote
+test runners, cloud Draft PR checks, and QA captures backed by
+`~/.config/annotateanything/qa-runner.toml` or a target burst runner) execute on
+scale-to-zero burst VMs and take no box lock (spec `#roles-burst-offload`). A short job, such as one
 test file, a browser check, a recording, an install, or a build of one
 package, asks `--short`, so it runs at once beside the full suites and
 captures holding the box (spec `#roles-load`; box-lock `#lock-light`).
