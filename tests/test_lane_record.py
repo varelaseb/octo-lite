@@ -517,13 +517,14 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("[Review and finish](../skills/implement-spec/SKILL.md#review-and-finish) step 2",
                       (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
 
-    def test_operator_sends_the_human_three_kinds_one_ask_at_a_time(self) -> None:
+    def test_operator_sends_the_human_three_kinds_and_supports_grouped_asks(self) -> None:
         # spec #roles-operator-writes, #roles-operator-asks, #store-operator-asks,
         # #acceptance-operator-quiet, #acceptance-operator-one-ask,
         # #acceptance-operator-next-ask, #acceptance-operator-asks-order,
         # #roles-box-problem, #roles-eta, #acceptance-eta-relay: three kinds of
-        # message, the rest kept until asked; one standalone ask at a time from
-        # the queue, most unblocking first.
+        # message, the rest kept until asked; standalone or grouped executive
+        # decision asks from the queue, most unblocking first, with zero
+        # artificial lane-load throttling.
         raw = OPERATOR.read_text(encoding="utf-8")
         text = " ".join(raw.split())
         for phrase in (
@@ -531,14 +532,17 @@ class LaneRecordTests(unittest.TestCase):
             "a live confirmation the human asked for",
             "a blocker only the human can clear",
             "stays with you until the human asks, such as what is happening",
-            "Ask one thing at a time: each ask stands alone, saying what it is, why it matters now, the choice in "
-            "plain words, and your pick, refers to no earlier message, fits on one screen, and links no diff or PR",
-            "The next goes only once the human answers the one out; the rest wait in your asks queue, ordered by "
-            "what unblocks the most work",
+            "ordered by what unblocks the most work",
+            "Send asks singly or grouped as a concise numbered executive decision batch when multiple independent "
+            "picks are ready or the human prefers fast batched picks: each ask stands alone, saying what it is, why "
+            "it matters now, the choice in plain words, and your pick, fits on one screen, and links no diff or PR",
+            "never throttle active parallel lanes for load",
             "when the human asks what is happening, your line on a lane carries it",
             "it reaches the human only as a blocker only the human can clear",
         ):
             self.assertIn(phrase, text)
+        self.assertNotIn("held back for load", text)
+        self.assertNotIn("Ask one thing at a time", text)
         self.assertNotIn("recommendations", text)
         # The queue is the file, with the fields and kinds, the spec names.
         html = unescape(SPEC.read_text(encoding="utf-8"))
