@@ -517,13 +517,14 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("[Review and finish](../skills/implement-spec/SKILL.md#review-and-finish) step 2",
                       (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
 
-    def test_operator_sends_the_human_three_kinds_one_ask_at_a_time(self) -> None:
+    def test_operator_sends_the_human_three_kinds_and_supports_grouped_asks(self) -> None:
         # spec #roles-operator-writes, #roles-operator-asks, #store-operator-asks,
         # #acceptance-operator-quiet, #acceptance-operator-one-ask,
         # #acceptance-operator-next-ask, #acceptance-operator-asks-order,
         # #roles-box-problem, #roles-eta, #acceptance-eta-relay: three kinds of
-        # message, the rest kept until asked; one standalone ask at a time from
-        # the queue, most unblocking first.
+        # message, the rest kept until asked; standalone or grouped executive
+        # decision asks from the queue, most unblocking first, with zero
+        # artificial lane-load throttling.
         raw = OPERATOR.read_text(encoding="utf-8")
         text = " ".join(raw.split())
         for phrase in (
@@ -531,14 +532,17 @@ class LaneRecordTests(unittest.TestCase):
             "a live confirmation the human asked for",
             "a blocker only the human can clear",
             "stays with you until the human asks, such as what is happening",
-            "Ask one thing at a time: each ask stands alone, saying what it is, why it matters now, the choice in "
-            "plain words, and your pick, refers to no earlier message, fits on one screen, and links no diff or PR",
-            "The next goes only once the human answers the one out; the rest wait in your asks queue, ordered by "
-            "what unblocks the most work",
+            "ordered by what unblocks the most work",
+            "Send asks singly or grouped as a concise numbered executive decision batch when multiple independent "
+            "picks are ready or the human prefers fast batched picks: each ask stands alone, saying what it is, why "
+            "it matters now, the choice in plain words, and your pick, fits on one screen, and links no diff or PR",
+            "never throttle active parallel lanes for load",
             "when the human asks what is happening, your line on a lane carries it",
             "it reaches the human only as a blocker only the human can clear",
         ):
             self.assertIn(phrase, text)
+        self.assertNotIn("held back for load", text)
+        self.assertNotIn("Ask one thing at a time", text)
         self.assertNotIn("recommendations", text)
         # The queue is the file, with the fields and kinds, the spec names.
         html = unescape(SPEC.read_text(encoding="utf-8"))
@@ -1391,6 +1395,49 @@ class LaneRecordTests(unittest.TestCase):
         for path in [*ROOT.glob("agents/*.md"), *ROOT.glob("skills/*/SKILL.md")]:
             self.assertNotIn(gates, path.read_text(encoding="utf-8"), path)
 
+    def test_burst_offload_rule_and_tracked_operating_model_stay_lean_and_linked(self) -> None:
+        # spec #roles-burst-offload, #acceptance-burst-offload-every-role:
+        # every-role part, implementer, orchestrator, implement-spec, and the
+        # repo-tracked burst-first operating model carry the burst offload
+        # rules, link the owning anchor, sit outside agents/*.md role contracts,
+        # and contain no em or en dashes.
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="roles-burst-offload"', spec)
+        part = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8")
+        self.assertIn("`#roles-burst-offload`", part)
+        self.assertIn("`cp -al`", part)
+        self.assertIn("0.75 * c", part)
+        self.assertIn("`~/.config/annotateanything/qa-runner.toml`", part)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "skills/implement-spec/SKILL.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("`#roles-burst-offload`", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+        model = ROOT / "agents/operating-models/burst-first.md"
+        self.assertTrue(model.is_file())
+        self.assertNotIn(model, list(ROOT.glob("agents/*.md")))
+        model_text = model.read_text(encoding="utf-8")
+        for token in ("#roles-burst-offload", "fast-worktree", "nm-cas", "cp -al", "qa-runner.toml", "Draft PR",
+                      "Progressive Disclosure", "Zero-Repetition UI", "outlier", "climbing"):
+            self.assertIn(token, model_text)
+        self.assertNotIn("—", model_text)
+        self.assertNotIn("–", model_text)
+        self.assertNotIn("—", part)
+        self.assertNotIn("–", part)
+
+    def test_pre_ping_video_rule_and_agy_runtime_stay_linked_and_dash_free(self) -> None:
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="delivery-pre-ping-video"', spec)
+        self.assertIn("&lt;12s", spec)
+        transport = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
+        self.assertIn("<code>agy</code>", transport)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "agents/operating-models/burst-first.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-pre-ping-video", text, rel)
+            self.assertIn("`<12s`", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+
     def test_operator_launch_example_writes_started_at(self) -> None:
         text = OPERATOR.read_text(encoding="utf-8")
         match = re.search(r"```toml\n(# herdr-spawn printed: .*?)```", text, flags=re.DOTALL)
@@ -1398,6 +1445,136 @@ class LaneRecordTests(unittest.TestCase):
         record = tomllib.loads(match.group(1))
         self.assertRegex(record["started_at"], UTC)
         self.assertIn("operator.toml", text)
+
+    def test_production_reality_check_and_live_readback_stay_linked_and_dash_free(self) -> None:
+        # spec #delivery-production-reality, #delivery-live-readback:
+        # parallel 5-question production-reality check during Draft CI with zero
+        # nitpicking, and live post-promote readback gate before closing prod fixes.
+        spec = SPEC.read_text(encoding="utf-8")
+        self.assertIn('data-anchor="delivery-production-reality"', spec)
+        self.assertIn('data-anchor="delivery-live-readback"', spec)
+        for rel in (
+            "agents/code-reviewer.md",
+            "agents/implementer.md",
+            "agents/orchestrator.md",
+            "agents/parts/every-role.md",
+        ):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-production-reality", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+        reviewer = (ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8")
+        for token in (
+            "new Map()",
+            "pg_advisory_lock",
+            "SET LOCAL",
+            ":6432",
+            "unmocked default wiring",
+            "100% surface coverage",
+            "promote/WIF",
+            "Repo-wide invariants",
+        ):
+            self.assertIn(token, reviewer)
+        for rel in ("agents/implementer.md", "agents/orchestrator.md", "agents/meta-operator.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("#delivery-live-readback", text, rel)
+            self.assertIn("merged, awaiting live promote readback", text, rel)
+            self.assertIn("/api/health", text, rel)
+            self.assertIn("usage_events", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+        self.assertTrue((ROOT / "scripts/octo-canary-drift-sweep").is_file())
+        self.assertTrue((ROOT / "systemd/octo-canary-drift-sweep.service").is_file())
+        self.assertTrue((ROOT / "systemd/octo-canary-drift-sweep.timer").is_file())
+
+    def test_operator_laws_model_tiering_spaces_hygiene_and_prototype_fidelity_stay_linked(self) -> None:
+        spec = SPEC.read_text(encoding="utf-8")
+        transport = (ROOT / "spec/domains/herdr-transport.spec.html").read_text(encoding="utf-8")
+        self.assertIn('data-anchor="roles-operator-turn"', spec)
+        self.assertIn("pure swarm coordinator", spec)
+        self.assertIn("never flat hand-rolled HTML", spec)
+        self.assertIn("Notes Triage Desk", spec)
+        self.assertIn('data-anchor="transport-model-tiering"', transport)
+        self.assertIn("gemini-4-neon-high", transport)
+        self.assertIn("gemini-4-carbon-high", transport)
+        self.assertIn("1 Lane = 1 Space", transport)
+        self.assertIn("trustedWorkspaces", transport)
+
+        operator = OPERATOR.read_text(encoding="utf-8")
+        for token in (
+            "pure swarm coordinator",
+            "Never execute hands-on work yourself",
+            "strictly 1 pane",
+            "gemini-4-neon-high",
+            "gemini-4-carbon-high",
+            "herdr workspace create",
+        ):
+            self.assertIn(token, operator)
+        self.assertNotIn('--role helper` in `--workspace "$HERDR_WORKSPACE_ID"`', operator)
+
+        orchestrator = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        for token in (
+            "1 Lane = 1 Space",
+            "Tab 2",
+            "real shipped app shell and design system",
+            "never flat hand-rolled HTML",
+            "Notes Triage Desk",
+        ):
+            self.assertIn(token, orchestrator)
+
+        reviewer = (ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("Notes Triage Desk", reviewer)
+        self.assertIn("keep PRs unblocked on architectural/cleanliness nits", reviewer)
+        self.assertIn("total peak concurrency", reviewer)
+
+        implementer = (ROOT / "agents/implementer.md").read_text(encoding="utf-8")
+        self.assertIn("real shipped app shell and design system", implementer)
+        self.assertIn("never flat hand-rolled HTML", implementer)
+        self.assertIn("<=700", implementer)
+        self.assertIn("<3s", implementer)
+        self.assertIn("gh pr merge --auto", implementer)
+        self.assertTrue((ROOT / "scripts/octo-friction-triage").is_file())
+        self.assertTrue((ROOT / "systemd/octo-friction-triage.service").is_file())
+        self.assertTrue((ROOT / "systemd/octo-friction-triage.timer").is_file())
+
+        part = (ROOT / "agents/parts/every-role.md").read_text(encoding="utf-8")
+        for token in (
+            "#roles-operator-turn",
+            "#transport-model-tiering",
+            "gemini-4-neon-high",
+            "gemini-4-carbon-high",
+            "#delivery-prototype",
+            "never flat hand-rolled HTML",
+            "Notes Triage Desk",
+            "#roles-complaint",
+            "Annoyed:",
+        ):
+            self.assertIn(token, part)
+
+        for rel in ("agents/implementer.md", "agents/scientist.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("Annoyed: <what, in one sentence>", text, rel)
+            self.assertIn("never a form", text, rel)
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
+
+        comms = (ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8")
+        for token in ("1 Lane = 1 Space", "gemini-4-neon-high", "gemini-4-carbon-high", "trustedWorkspaces"):
+            self.assertIn(token, comms)
+
+        for rel in (
+            "agents/code-reviewer.md",
+            "agents/meta-operator.md",
+            "agents/orchestrator.md",
+            "agents/implementer.md",
+            "agents/parts/every-role.md",
+            "skills/herdr-comms/SKILL.md",
+            "spec/domains/octo-lite.spec.html",
+            "spec/domains/herdr-transport.spec.html",
+        ):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotIn("—", text, rel)
+            self.assertNotIn("–", text, rel)
 
 
 if __name__ == "__main__":

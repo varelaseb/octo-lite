@@ -301,6 +301,8 @@ case "$sub" in
       codexyes) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Yes, continue\n   2. No, quit\n' ;;
       codexquit)  printf ' Do you trust the contents of this directory?\n   1. Trust and continue\n \xe2\x80\xba 2. Quit\n' ;;
       codextrust) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Trust and continue\n   2. Quit\n' ;;
+      agyyes)     printf 'Accessing workspace:\n/root/workbench/wt/new-lane\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  \xe2\x86\x91/\xe2\x86\x93 Navigate \xc2\xb7 enter Confirm\n' ;;
+      agyno)      printf 'Accessing workspace:\n/root/workbench/wt/new-lane\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n  Yes, I trust this folder\n> No, exit\n  \xe2\x86\x91/\xe2\x86\x93 Navigate \xc2\xb7 enter Confirm\n' ;;
       theme)    printf ' Choose the text style\n   1. Auto\n \xe2\x9d\xaf 2. Dark mode\n   3. Light mode\n' ;;
       # Written a line at a time, as Herdr may write a read, the pause letting
       # a reader that quits at the offer's first line always cut the read off.
@@ -325,6 +327,12 @@ case "$sub" in
         [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG" ;;
       codexyes)
         [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG" ;;
+      agyyes)
+        [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG"
+        [[ "$key" == Down || "$key" == Up ]] && echo agyno >"$FAKE_DIALOG" ;;
+      agyno)
+        [[ "$key" == Enter ]] && echo "CONFIRMED_NO_EXIT" >>"$FAKE_WRONG"
+        [[ "$key" == Down || "$key" == Up ]] && echo agyyes >"$FAKE_DIALOG" ;;
       theme)
         [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG" ;;
       automode)
@@ -3785,6 +3793,173 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("contract=appended-system-prompt", r.stdout)
         self.assertEqual(self.start_argv()[-2:], ["--append-system-prompt", str(contract)])
+
+    def test_start_agy_materializes_custom_agent_and_honors_operator_toml_runtime(self):
+        self.dialog.write_text("none\n")
+        contract = Path(self.env["HOME"]) / ".claude/agents/orchestrator.md"
+        contract.parent.mkdir(parents=True)
+        contract.write_text("---\nname: orchestrator\ndescription: Lane owner\ntools: Read, Bash\n---\n# Orchestrator\n")
+        op_toml = Path(self.session_dir()) / "operator.toml"
+        op_toml.parent.mkdir(parents=True, exist_ok=True)
+        op_toml.write_text('pane = "w-op:p1"\nruntime = "agy"\n')
+        r = self.start("--name", "n1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        session = self.env.get("HERDR_SESSION", "default")
+        agent_name = f"octo-lite-{session}-n1"
+        self.assertIn("contract=loaded-by-agy-agent", r.stdout)
+        argv = self.start_argv()
+        self.assertIn("--kind", argv)
+        self.assertEqual(argv[argv.index("--kind") + 1], "agy")
+        self.assertEqual(
+            argv[-5:],
+            ["--dangerously-skip-permissions", "--model", "gemini-4-carbon-high", "--agent", agent_name],
+        )
+        agent_file = Path(self.env["HOME"]) / f".gemini/config/agents/{agent_name}.md"
+        self.assertTrue(agent_file.is_file())
+        body = agent_file.read_text()
+        self.assertIn("mainAgent: true", body)
+        self.assertIn('"run_command"', body)
+        self.assertIn('"edit_file"', body)
+        self.assertIn("# Orchestrator", body)
+        self.assertNotIn("tools: Read, Bash", body)
+        running_file = Path(self.session_dir()) / "running/w1:p1"
+        self.assertTrue(running_file.is_file())
+        running_rec = json.loads(running_file.read_text())
+        self.assertEqual(running_rec["kind"], "agy")
+        self.assertEqual(running_rec["pane"], "w1:p1")
+        self.assertEqual(running_rec["name"], "n1")
+        self.assertTrue(running_rec["session"])
+
+    def test_start_writes_lane_toml_with_defaults_and_explicit_overrides(self):
+        self.dialog.write_text("none\n")
+        repo_dir = self.clone("fleet-repo", "git@github.com:Turbo-Video/Turbo-Outreach.git")
+        r1 = subprocess.run(
+            [str(ROOT / "scripts/octo-lite-start"), "--cwd", str(repo_dir), "--name", "tur9630-fast"],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        lane1 = tomllib.loads((Path(self.session_dir()) / "lanes/tur9630-fast.toml").read_text())
+        self.assertEqual(lane1["owner"], "w1:p1")
+        self.assertEqual(lane1["issue"], "tur9630-fast")
+        self.assertEqual(lane1["repository"], "turbo-video/turbo-outreach")
+        self.assertEqual(lane1["goal"], "")
+        self.assertRegex(lane1["started_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+        r2 = subprocess.run(
+            [
+                str(ROOT / "scripts/octo-lite-start"), "--cwd", str(repo_dir), "--name", "sentry-triage-desk",
+                "--issue", "", "--repo", "Turbo-Video/Turbo-Outreach", "--goal", "Standing triage desk",
+            ],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        lane2 = tomllib.loads((Path(self.session_dir()) / "lanes/sentry-triage-desk.toml").read_text())
+        self.assertEqual(lane2["owner"], "w1:p1")
+        self.assertEqual(lane2["issue"], "")
+        self.assertEqual(lane2["repository"], "Turbo-Video/Turbo-Outreach")
+        self.assertEqual(lane2["goal"], "Standing triage desk")
+
+    def test_spawn_agy_enforces_neon_high_for_operator_and_carbon_high_for_all_peers(self):
+        self.dialog.write_text("none\n")
+        agents_dir = Path(self.env["HOME"]) / ".claude/agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        for role in ("meta-operator", "implementer", "scientist", "code-reviewer", "researcher", "helper"):
+            (agents_dir / f"{role}.md").write_text(f"# {role}\n")
+
+        op = subprocess.run(
+            [str(SPAWN), "--workspace", "w1", "--name", "operator", "--label", "operator",
+             "--cwd", str(self.cwd), "--role", "meta-operator", "--", "agy"],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(op.returncode, 0, op.stderr)
+        op_argv = self.start_argv()
+        self.assertEqual(op_argv[op_argv.index("--model") + 1], "gemini-4-neon-high")
+
+        for role in ("implementer", "scientist", "code-reviewer", "researcher", "helper"):
+            peer = subprocess.run(
+                [str(SPAWN), "--workspace", "w1", "--name", f"{role}-t1", "--label", role,
+                 "--cwd", str(self.cwd), "--role", role, "--", "agy"],
+                capture_output=True, text=True, env=self.env,
+            )
+            self.assertEqual(peer.returncode, 0, peer.stderr)
+            peer_argv = self.start_argv()
+            self.assertEqual(peer_argv[peer_argv.index("--model") + 1], "gemini-4-carbon-high", role)
+
+        override = subprocess.run(
+            [str(SPAWN), "--workspace", "w1", "--name", "implementer-custom", "--label", "impl",
+             "--cwd", str(self.cwd), "--role", "implementer", "--agy-model", "gemini-4-hydrogen-high", "--", "agy"],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(override.returncode, 0, override.stderr)
+        override_argv = self.start_argv()
+        self.assertEqual(override_argv[override_argv.index("--model") + 1], "gemini-4-hydrogen-high")
+
+    def test_reset_exited_agy_operator_pins_gemini_4_neon_high(self):
+        self.dialog.write_text("none\n")
+        contract = Path(self.env["HOME"]) / ".claude/agents/meta-operator.md"
+        contract.parent.mkdir(parents=True, exist_ok=True)
+        contract.write_text("# Meta-operator\n")
+        op_toml = Path(self.session_dir()) / "operator.toml"
+        op_toml.parent.mkdir(parents=True, exist_ok=True)
+        op_toml.write_text(f'pane = "w-op:p1"\nruntime = "agy"\nname = "operator"\ncwd = "{self.cwd}"\n')
+        self.panes.write_text("w-op:p1\n")
+        r, _ = self.reset("--now")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.start_argv()
+        self.assertEqual(argv[argv.index("--kind") + 1], "agy")
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-neon-high")
+
+    def test_spawn_agy_preregisters_cwd_in_trusted_workspaces_preserving_existing_settings(self):
+        self.dialog.write_text("none\n")
+        contract = Path(self.env["HOME"]) / ".claude/agents/implementer.md"
+        contract.parent.mkdir(parents=True, exist_ok=True)
+        contract.write_text("# Implementer\n")
+        settings_path = Path(self.env["HOME"]) / ".gemini/antigravity-cli/settings.json"
+
+        # 1. Missing settings.json is created with canonical cwd in trustedWorkspaces.
+        r1 = subprocess.run(
+            [str(SPAWN), "--workspace", "w1", "--name", "impl-1", "--label", "impl-1",
+             "--cwd", str(self.cwd), "--role", "implementer", "--", "agy"],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertTrue(settings_path.is_file())
+        self.assertEqual(json.loads(settings_path.read_text()), {"trustedWorkspaces": [str(self.cwd.resolve())]})
+
+        # 2. Existing settings keys are preserved and duplicate worktrees are not added twice.
+        wt2 = Path(self.tmp.name) / "wt-new-lane"
+        wt2.mkdir()
+        settings_path.write_text(json.dumps({
+            "colorScheme": "colorblind-friendly dark",
+            "allowNonWorkspaceAccess": True,
+            "trustedWorkspaces": [str(self.cwd.resolve())],
+        }))
+        for _ in range(2):
+            r2 = subprocess.run(
+                [str(SPAWN), "--workspace", "w1", "--name", "impl-2", "--label", "impl-2",
+                 "--cwd", str(wt2), "--role", "implementer", "--", "agy"],
+                capture_output=True, text=True, env=self.env,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+        saved = json.loads(settings_path.read_text())
+        self.assertEqual(saved["colorScheme"], "colorblind-friendly dark")
+        self.assertTrue(saved["allowNonWorkspaceAccess"])
+        self.assertEqual(saved["trustedWorkspaces"], [str(self.cwd.resolve()), str(wt2.resolve())])
+
+    def test_spawn_agy_clears_project_trust_dialog_from_yes_or_no_row(self):
+        contract = Path(self.env["HOME"]) / ".claude/agents/implementer.md"
+        contract.parent.mkdir(parents=True, exist_ok=True)
+        contract.write_text("# Implementer\n")
+        for initial in ("agyyes", "agyno"):
+            self.dialog.write_text(f"{initial}\n")
+            r = subprocess.run(
+                [str(SPAWN), "--workspace", "w1", "--name", f"impl-{initial}", "--label", "impl",
+                 "--cwd", str(self.cwd), "--role", "implementer", "--", "agy"],
+                capture_output=True, text=True, env={**self.env, "FAKE_START_NOT_READY": "1"},
+            )
+            self.assertEqual(r.returncode, 0, f"{initial}: {r.stderr}")
+            self.assertEqual(self.dialog.read_text().strip(), "none", initial)
+            self.assertFalse(self.wrong.exists(), f"{initial} confirmed refusal")
 
     # --- operator reset (herdr-transport.spec.html#transport-operator-reset)
 

@@ -839,6 +839,7 @@ floor_tools=(
   "gh:2.0.0:https://cli.github.com/"
   "claude:1.0.0:https://docs.anthropic.com/en/docs/claude-code"
   "codex:0.1.0:https://openai.com/index/introducing-codex/"
+  "agy:1.0.0:https://antigravity.google/docs/install"
   "node:22.0.0:https://nodejs.org/en/download"
   "python3:3.12.0:https://www.python.org/downloads/"
 )
@@ -1005,7 +1006,7 @@ done
 # directory the installer links into or a legacy link lies in.
 prune() { rm -rf "$1"; echo "pruned: $1"; }
 links=()
-for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" \
+for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" "$prefix/.gemini/config/skills" \
          "$prefix/.claude/agents" "$prefix/.codex/agents" "$prefix/.local/bin" \
          "$prefix/.claude/octo-lite" "$prefix/.codex/octo-lite" "$prefix/.codex"; do
   for f in "$d"/*; do
@@ -1157,6 +1158,7 @@ if [[ -d "$root/agents/skills" ]]; then
     link_one "$source" "$prefix/.codex/skills/$name"
     link_one "$source" "$prefix/.agents/skills/$name"
     link_one "$source" "$prefix/.claude/skills/$name"
+    link_one "$source" "$prefix/.gemini/config/skills/$name"
   done
 fi
 
@@ -1166,6 +1168,7 @@ for source in "$root"/skills/*; do
   link_one "$source" "$prefix/.codex/skills/$name"
   link_one "$source" "$prefix/.agents/skills/$name"
   link_one "$source" "$prefix/.claude/skills/$name"
+  link_one "$source" "$prefix/.gemini/config/skills/$name"
 done
 
 # Each pin resolves to one folder from every agent CLI's skill directory
@@ -1217,7 +1220,7 @@ if [[ -n "$project" ]]; then
     [[ -e "$source" ]] || {
       problem "missing source: $source" "correct its path on the Repo skills line of $project/AGENTS.md, then run $fix"
       continue; }
-    for dir in .codex/skills .agents/skills .claude/skills; do
+    for dir in .codex/skills .agents/skills .claude/skills .gemini/config/skills; do
       target="$prefix/$dir/$(basename "$rel")"
       move_aside "$target"
       if [[ -L "$target" && ! "$target" -ef "$source" ]]; then
@@ -1263,16 +1266,17 @@ version_ge() {
 }
 
 check_floors() {
-  local entry cmd min_ver source status said found late agents=""
+  local entry cmd min_ver source status said found late agents="" agent_found=0
   for entry in "${floor_tools[@]}"; do
     IFS=: read -r cmd min_ver source <<< "$entry"
     if ! command -v "$cmd" >/dev/null 2>&1; then
-      # claude and codex: one is enough; both missing is one problem, below
-      if [[ "$cmd" == claude || "$cmd" == codex ]]; then agents+="${agents:+ or }$cmd >= $min_ver from $source"
+      # claude, codex, and agy: one is enough; all missing is one problem, below
+      if [[ "$cmd" == claude || "$cmd" == codex || "$cmd" == agy ]]; then agents+="${agents:+ or }$cmd >= $min_ver from $source"
       else problem "$cmd missing (need >= $min_ver)" "get it from $source"
       fi
       continue
     fi
+    [[ "$cmd" != claude && "$cmd" != codex && "$cmd" != agy ]] || agent_found=1
     # The first version its --version prints; one that fails, prints none, or
     # does not answer is installed all the same.
     answer "$cmd"
@@ -1290,7 +1294,7 @@ check_floors() {
       problem "$cmd too old ($found < $min_ver)" "get it from $source"
     fi
   done
-  [[ "$agents" != *" or "* ]] || problem "agent CLI missing (need claude or codex)" "get $agents"
+  ((agent_found)) || [[ -z "$agents" ]] || problem "agent CLI missing (need claude, codex, or agy)" "get $agents"
 }
 
 if [[ "$check" == true ]]; then

@@ -419,18 +419,27 @@ class OnboardingTest(unittest.TestCase):
 
     def test_check_names_a_tool_missing_or_too_old_with_where_to_get_it(self):
         # spec/domains/install.spec.html#acceptance-check-floor
-        self.with_floors(missing=("herdr", "claude", "codex"), found={"jq": "jq-1.5"})
+        self.with_floors(missing=("herdr", "claude", "codex", "agy"), found={"jq": "jq-1.5"})
         self.run_installer()
         r = self.check()
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(problems(r), [
             "herdr missing (need >= 0.9.0); fix: get it from https://github.com/herdrdev/herdr",
             "jq too old (1.5 < 1.6); fix: get it from https://jqlang.github.io/jq/download/",
-            "agent CLI missing (need claude or codex); fix: get claude >= 1.0.0 from"
+            "agent CLI missing (need claude, codex, or agy); fix: get claude >= 1.0.0 from"
             " https://docs.anthropic.com/en/docs/claude-code or codex >= 0.1.0 from"
-            " https://openai.com/index/introducing-codex/",
+            " https://openai.com/index/introducing-codex/ or agy >= 1.0.0 from"
+            " https://antigravity.google/docs/install",
         ])
         self.assertIn("  gh: ok (99.0.0)", r.stdout)
+
+    def test_check_accepts_agy_alone_as_the_agent_cli(self):
+        # spec/domains/install.spec.html#install-floors
+        self.with_floors(missing=("claude", "codex"))
+        self.run_installer()
+        r = self.check()
+        self.assertEqual(problems(r), [])
+        self.assertIn("  agy: ok (99.0.0)", r.stdout)
 
     def test_check_answers_within_its_hosts_limit_when_every_call_hangs(self):
         """Project rule spec/domains/install.spec.html#acceptance-check-time: on

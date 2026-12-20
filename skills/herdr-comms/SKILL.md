@@ -22,24 +22,23 @@ Every wrapper acts only in the caller's Herdr session,
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- claude    # default
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
+  -- agy       # Antigravity CLI (Neon High for meta-operator; Carbon High for all peers)
+herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- codex     # non-default alternative
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- pi        # non-default alternative
 ```
 
-A lane worker spawns into its lane space, `--workspace "$HERDR_WORKSPACE_ID"`,
-named `<role>-<ticket>` lowercase (`implementer-ann-64`); several of one role
-on one issue at once are numbered in it (`scientist1-ann-64`,
-`scientist2-ann-64`), the role being the name's with the number dropped. A
-pane never moves between spaces: Herdr rewrites its ids.
+Spaces follow `1 Lane = 1 Space` (`spec/domains/herdr-transport.spec.html#transport-lane-space`): the operator workspace (`wD`) holds strictly 1 pane, and every new lane gets its own dedicated workspace (`octo-lite-start` or `herdr workspace create --label "<short lane name>" --no-focus`, closing the empty seed tab and tearing down via `herdr-close <workspace>`). A lane worker spawns into `--workspace "$HERDR_WORKSPACE_ID"` named `<role>-<ticket>` lowercase (`implementer-ann-64`; Draft PR reviewer as Tab 2; numbered `scientist1-ann-64` when several share a role, dropping the number for `--role`). A pane never moves between spaces: Herdr rewrites its ids.
 
 Spawn bare, then send the brief, then its `/goal`
 (`spec/domains/herdr-transport.spec.html#transport-spawn-bare`): the brief with
 `herdr-say`, then `/goal GOAL` with `herdr-await` when you wait on the agent
 (below), else `herdr-say`. Claude takes the goal in while it works on the
-brief, so it never acts on its goal before it has read its brief, and your wait
-starts with the goal. An agent given no `/goal`, as a Codex or pi agent with
-none, gets its brief with `herdr-await` when you wait on it, else `herdr-say`.
+brief, as AGY does with its `/goal` command, so it never acts on its goal
+before it has read its brief, and your wait starts with the goal. An agent
+given no `/goal`, as a Codex or pi agent with none, gets its brief with
+`herdr-await` when you wait on it, else `herdr-say`.
 Nothing follows the runtime: with an inline prompt, `herdr agent start` times
 out waiting for readiness.
 
@@ -57,19 +56,24 @@ One tab, one pane, one agent, at an explicit worktree. Prints:
 name= role= tab= pane= cwd= contract= provider_session_id= operating_model= [model=]
 ```
 
-The runtime comes from the agent definition and each CLI's own defaults. This
-pins no model, effort, or service tier, but a resume's model: the box's model
-setting, given as `--model`, which `model=` names
-(`spec/domains/herdr-transport.spec.html#transport-resume`).
+The runtime comes from the agent definition and each CLI's own defaults, except on `agy` (`spec/domains/herdr-transport.spec.html#transport-model-tiering`), where `herdr-spawn` and `octo-lite-start` pin `--model gemini-4-neon-high` for `meta-operator` and `--model gemini-4-carbon-high` for every peer unless `--agy-model MODEL` overrides it on human request.
+A Claude resume runs on the box's model setting, given as `--model`, which
+`model=` names (`spec/domains/herdr-transport.spec.html#transport-resume`).
 
 `--role` is not just a label. A Claude agent loads its own contract through
 `--agent ROLE`, which `herdr-spawn` passes with `--name NAME`, so Claude's own
-session list names it as Herdr does. Codex has no custom-agent file, so
-the contract at `~/.claude/agents/ROLE.md` is passed as `-c developer_instructions=...`. It
-binds at the developer layer and the agent waits for its brief; a contract sent
-as a prompt is worked as a task. Pi has neither, so it gets the contract file
-through `--append-system-prompt FILE`. The output reports `contract=` so a
-silent miss is visible.
+session list names it as Herdr does. An AGY agent pre-registers `--cwd` in
+`~/.gemini/antigravity-cli/settings.json` (`trustedWorkspaces`) and loads a
+generated custom
+main-agent file in `~/.gemini/config/agents/` carrying `every-role.md`, its
+scratch path, any operating model, and the role contract body stripped of
+Claude frontmatter, launched with `--dangerously-skip-permissions --model ... --agent`.
+Codex has no custom-agent file, so the contract at `~/.claude/agents/ROLE.md`
+is passed as `-c developer_instructions=...`. It binds at the developer layer
+and the agent waits for its brief; a contract sent as a prompt is worked as a
+task. Pi has neither, so it gets the contract file through
+`--append-system-prompt FILE`. The output reports `contract=` so a silent miss
+is visible.
 
 Every start, resume, and reload, under any role or none, also hands the agent
 octo-lite's every-role part, `agents/parts/every-role.md` in the clone
