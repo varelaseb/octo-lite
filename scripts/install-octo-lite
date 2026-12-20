@@ -816,8 +816,29 @@ is_same_origin_clone() {
   [[ "$1" != "$root"/* || "$(git -C "${1%/*}/" rev-parse --show-toplevel 2>/dev/null)" != "$root" ]] && is_ours "$1"
 }
 
+# The standing-desk watchdog's timer (install.spec.html#install-desk-watchdog),
+# by MODE: install reloads the user manager and enables the timer, --check
+# names it not enabled, --undo disables it. Only the user manager whose home is
+# the prefix, so a run on another prefix leaves the box's own systemd alone.
+desk_timer() {
+  local unit=octo-desk-watchdog.timer
+  command -v systemctl >/dev/null || return 0
+  [[ "$(systemctl --user show-environment 2>/dev/null | sed -n 's/^HOME=//p')" == "$prefix" ]] || return 0
+  case "$1" in
+    check) systemctl --user is-enabled --quiet "$unit" || problem "standing-desk watchdog timer not enabled: $unit" "$fix" ;;
+    undo) systemctl --user disable --now "$unit" >/dev/null 2>&1 && echo "standing-desk watchdog timer disabled: $unit" ;;
+    install)
+      systemctl --user daemon-reload
+      systemctl --user is-enabled --quiet "$unit" && return 0
+      if systemctl --user enable --now "$unit" >/dev/null 2>&1; then echo "standing-desk watchdog timer enabled: $unit"
+      else problem "standing-desk watchdog timer not enabled: $unit" "resolve \`systemctl --user enable --now $unit\`'s error, then run $fix"
+      fi ;;
+  esac
+}
+
 if [[ "$undo" == true ]]; then
   hook_settings undo
+  desk_timer undo
   [[ -f "$wake_file" ]] && echo "kept wake provider: $wake_file (spec-chat depends on it)"
   each_key keep_key
   if route_ours; then rm -f "$route_link"; echo "Aside route removed: $route_link"; fi
@@ -1008,7 +1029,7 @@ prune() { rm -rf "$1"; echo "pruned: $1"; }
 links=()
 for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" "$prefix/.gemini/config/skills" \
          "$prefix/.claude/agents" "$prefix/.codex/agents" "$prefix/.local/bin" \
-         "$prefix/.claude/octo-lite" "$prefix/.codex/octo-lite" "$prefix/.codex"; do
+         "$prefix/.claude/octo-lite" "$prefix/.codex/octo-lite" "$prefix/.codex" "$prefix/.config/systemd/user"; do
   for f in "$d"/*; do
     [[ -L "$f" ]] || continue
     [[ ! -e "$f" ]] || { links+=("$f"); continue; }
@@ -1203,6 +1224,12 @@ for source in "$root"/skills/herdr-comms/assets/* "$recorder/prototype-video"; d
   [[ -x "$source" ]] || continue
   link_one "$source" "$prefix/.local/bin/${source##*/}"
 done
+# The standing-desk watchdog's systemd user units (install.spec.html
+# #install-desk-watchdog) link into the prefix's user unit folder.
+for source in "$root"/systemd/octo-desk-watchdog.*; do
+  [[ -f "$source" ]] || continue
+  link_one "$source" "$prefix/.config/systemd/user/${source##*/}"
+done
 
 # Project skills: the target's AGENTS.md declares them on one line,
 # `Repo skills: a/skill, b/skill`, and they link from the given live main
@@ -1316,6 +1343,7 @@ fi
 # of time the check has little left to do (install.spec.html#install-check-time).
 [[ "$check" != true ]] || { model_check; shell_check; aside_check; each_key check_key; }
 herdr_restore
+if [[ "$check" == true ]]; then desk_timer check; else desk_timer install; fi
 if [[ "$verify" == true ]]; then
   echo "version floors:"
   check_floors
