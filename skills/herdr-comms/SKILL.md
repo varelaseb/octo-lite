@@ -54,11 +54,13 @@ reads only the condition and the conversation.
 One tab, one pane, one agent, at an explicit worktree. Prints:
 
 ```
-name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
+name= role= tab= pane= cwd= contract= provider_session_id= operating_model= [model=]
 ```
 
 The runtime comes from the agent definition and each CLI's own defaults. This
-pins no model, effort, or service tier.
+pins no model, effort, or service tier, but a resume's model: the box's model
+setting, given as `--model`, which `model=` names
+(`spec/domains/herdr-transport.spec.html#transport-resume`).
 
 `--role` is not just a label. A Claude agent loads its own contract through
 `--agent ROLE`, which `herdr-spawn` passes with `--name NAME`, so Claude's own
@@ -120,7 +122,9 @@ herdr-spawn --pane PANE --name NAME [--role ROLE] [--operating-model FILE] --res
 `--pane PANE` starts the agent in that pane, at its shell prompt, in place of
 a new tab: no tab; it clears the pane's screen first and answers a dialog
 there only until the agent reports its status
-(`spec/domains/herdr-transport.spec.html#transport-spawn-fail`). The pane, its tab, and its space keep their ids, so
+(`spec/domains/herdr-transport.spec.html#transport-spawn-fail`). A pane still
+holding a Claude, running or stopped, is refused, naming that Claude's process
+and state (`#transport-resume`). The pane, its tab, and its space keep their ids, so
 the lane record, review rows, and briefs naming it still reach the agent. Only
 one whose pane Herdr no longer has, as when its tab was closed, resumes in a
 new place: an owner through `octo-lite-start --cwd WORKTREE --name LANE
@@ -351,10 +355,13 @@ names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
-`pane=`; then the agent gets its goal back
+`pane=` and the `model=` it came back on; then the agent gets its goal back
 (`spec/domains/herdr-transport.spec.html#transport-wake-parked`). A resume
 that fails exits 1, its error output naming the target and the failed
-resume, never 69, so its sender sends it again. Every re-send does
+resume, never 69, so its sender sends it again. A target whose Claude is
+stopped, which Herdr reports not ready or no longer finds, gets no message:
+the send exits 1 naming its pane, that Claude's process, that it is stopped,
+and the `kill -KILL` that ends it. Every re-send does
 the same, so a target parked during a wait is resumed. `herdr-say --parked
 TARGET` prints that line, or exits 1. A log line that is not one JSON object
 is skipped and named once on stderr by its log and line number (spec
