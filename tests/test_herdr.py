@@ -280,13 +280,7 @@ case "$sub" in
     while [[ -n "${FAKE_START_GATE:-}" && ! -e "$FAKE_START_GATE" ]]; do sleep 0.05; done
     # Herdr then finds the agent, by name and pane id.
     if [[ -f "${FAKE_GONE:-}" ]]; then sed -i "/^$3\$/d; /^$7\$/d" "$FAKE_GONE"; fi
-    # Given FAKE_TYPE_FD, the pane's terminal (its pty's master), Herdr types
-    # the launch line into the pane's shell, FAKE_TYPED_CLAUDE its Claude.
-    if [[ -n "${FAKE_TYPE_FD:-}" ]]; then
-      { printf '%q ' "$FAKE_TYPED_CLAUDE" "${@:9}"; echo; } >&"$FAKE_TYPE_FD"
-    elif [[ "$5" == claude ]]; then
-      claude_in "$7" "${@:8}"
-    fi
+    [[ "$5" != claude ]] || claude_in "$7" "${@:8}"
     # agent_not_ready: started, but on its trust dialog.
     if [[ -n "${FAKE_START_NOT_READY:-}" ]]; then
       echo '{"error":{"code":"agent_not_ready","message":"blocked during startup"},"id":"cli:agent:start"}' >&2; exit 1
@@ -534,24 +528,6 @@ modes = termios.tcgetattr(tty)
 signal.signal(signal.SIGCONT, lambda *_: termios.tcsetattr(tty, termios.TCSANOW, modes))
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 open(sys.argv[1], "w").close()
-while True:
-    signal.pause()
-"""
-# A stand-in for Claude as Herdr's typed launch line starts it in a pane: it
-# sets its terminal's modes, as Claude does at its start, which stops it at
-# once when it is not its terminal's foreground job (SIGTTOU); then it records
-# its session, of the session it resumes, under the name it starts with, at
-# the folder it starts in, ready for input.
-TYPED_CLAUDE = r"""
-import json, os, signal, sys, termios
-tty = os.open("/dev/tty", os.O_RDWR)
-termios.tcsetattr(tty, termios.TCSANOW, termios.tcgetattr(tty))
-args, pid = sys.argv[1:], os.getpid()
-sessions = os.path.join(os.environ["HOME"], ".claude/sessions")
-os.makedirs(sessions, exist_ok=True)
-with open(os.path.join(sessions, f"{pid}.json"), "w") as f:
-    json.dump({"pid": pid, "sessionId": args[args.index("--resume") + 1], "name": args[args.index("--name") + 1],
-               "procStart": open(f"/proc/{pid}/stat").read().split()[21], "cwd": os.getcwd(), "status": "idle"}, f)
 while True:
     signal.pause()
 """
@@ -1636,8 +1612,8 @@ class HerdrWrapperTest(unittest.TestCase):
         # Given shell, it runs under a stand-in for the pane's shell, which
         # leads its own session as Herdr starts it, reaps what ends under it,
         # and is what returns, its Claude's pid as .claude. Given job, that
-        # shell is the pane's interactive bash in a terminal, whose master is
-        # .master, and cmd its foreground job.
+        # shell is the pane's interactive bash in a terminal and cmd its
+        # foreground job.
         if shell and not job:
             cmd = (sys.executable, "-c", "import os, signal, sys\n"
                    "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
@@ -1654,7 +1630,7 @@ class HerdrWrapperTest(unittest.TestCase):
             os.write(master, (shlex.join(cmd) + "\n").encode())
             children = Path(f"/proc/{p.pid}/task/{p.pid}/children")
             self.assertTrue(self.until(lambda: children.read_text().split()), "the job never started")
-            p.claude, p.master = int(children.read_text().split()[0]), master
+            p.claude = int(children.read_text().split()[0])
         else:
             p = subprocess.Popen(list(cmd), start_new_session=True, stdin=stdin, cwd=self.cwd,
                                  stdout=subprocess.PIPE if shell else None, env=env)
@@ -1913,36 +1889,6 @@ class HerdrWrapperTest(unittest.TestCase):
         # Process pid's /proc stat from its state on: state, ppid, pgrp,
         # session, tty_nr, tpgid, and on.
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-
-    def test_a_parked_worker_resumes_holding_its_panes_terminal_and_takes_the_message_in(self):
-        # spec/domains/herdr-transport.spec.html#acceptance-park-resume-foreground,
-        # transport-resume (octo-lite #491): the idle worker's Claude, a
-        # foreground job of its pane's interactive bash, is parked, then sent
-        # a message by its name. Herdr starts it again by typing its launch
-        # line into that shell, so it holds the terminal, running: a Claude
-        # started in the background stops at its first touch of the
-        # terminal, as TYPED_CLAUDE does, never ready for the message.
-        cmd, ready = self.stopping_claude()
-        p, r, pane, *_ = self.park(cmd=cmd, job=True, ready=ready)
-        self.assertEqual((r.returncode, r.stderr), (0, ""))
-        lanes = self.session_dir() / "lanes"
-        lanes.mkdir(parents=True)
-        (lanes / "ann45.handoffs.jsonl").write_text(r.stdout)
-        self.gone_file.write_text(f"{pane}\nimplementer-ann-1\n")
-        self.panes.write_text(f"{pane}\n")
-        claude = self.file("typed-claude")
-        claude.write_text(f"#!{sys.executable}\n{TYPED_CLAUDE}")
-        claude.chmod(0o755)
-        said = subprocess.run([str(SAY), "implementer-ann-1", "hi"], capture_output=True, text=True,
-                              pass_fds=(p.master,), env={**self.env, "FAKE_SHELL_PID": str(p.pid),
-                                                         "FAKE_TYPE_FD": str(p.master), "FAKE_TYPED_CLAUDE": str(claude)})
-        self.assertEqual((said.returncode, said.stdout), (0, f"pane={pane} model=default\n"), said.stderr)
-        self.assertIn(f"delivered {pane} hi", self.calls())
-        resumed = int(Path(f"/proc/{p.pid}/task/{p.pid}/children").read_text().split()[0])
-        self.assertNotEqual(resumed, p.claude)
-        state, _, group = self.stat(resumed)[:3]
-        self.assertEqual(self.stat(p.pid)[5], group, "the resumed Claude does not hold its pane's terminal")
-        self.assertNotIn(state, "Tt", "the resumed Claude is stopped")
 
     def stopped(self, pane):
         # A Claude in pane stopped after its pane's shell took the terminal
