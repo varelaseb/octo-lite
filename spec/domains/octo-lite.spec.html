@@ -1208,6 +1208,10 @@ A <a href="./herdr-transport.spec.html#transport-park">park</a> keeps the owner'
 A key no listed lane has means that lane is done.
 A wait on a ticket, role, or outside issue is <code>"blocked"</code>.
 A human gate leaves it <code>""</code>: gate names such as <code>"spec review"</code> and <code>"merge"</code> are never set here.</td></tr>
+<tr data-anchor="octo-lane-record-key-runtime" id="octo-lane-record-key-runtime"><td><code>runtime</code></td><td>The owner's agent CLI, <code>"claude"</code>, <code>"codex"</code>, <code>"pi"</code>, or <code>"agy"</code>; absent means Claude.</td></tr>
+<tr data-anchor="octo-lane-record-key-standing" id="octo-lane-record-key-standing"><td><code>standing</code></td><td><code>true</code> for a standing desk, a lane that stays running between wakes, which the <a href="./herdr-transport.spec.html#transport-desk-watchdog">desk watchdog</a> keeps up; absent otherwise.</td></tr>
+<tr data-anchor="octo-lane-record-key-fallback" id="octo-lane-record-key-fallback"><td><code>fallback_runtimes</code></td><td>A standing desk's runtimes in the order the watchdog tries them, for example <code>["claude", "codex", "agy"]</code>, that order when absent.</td></tr>
+<tr data-anchor="octo-lane-record-key-standby-brief" id="octo-lane-record-key-standby-brief"><td><code>standby_brief</code></td><td>What a standing desk started again reads first, when its <code>&lt;lane&gt;.brief.md</code> beside the record is not it; absent otherwise.</td></tr>
 </tbody>
 </table>
 </div>
@@ -1301,6 +1305,7 @@ This is the lane hand-off mechanism with a different writer; readers follow this
 <tr data-anchor="handoff-operator-filed" id="handoff-operator-filed"><td><code>filed</code></td><td>The operator files the issue an action event asks for.</td><td><code>issue</code>, the new issue's key; <code>event</code>, the action event's id</td></tr>
 <tr data-anchor="handoff-operator-aside" id="handoff-operator-aside"><td><code>aside</code></td><td>A message from Aside reaches the operator through the box's <a href="./aside.spec.html#aside-door">door</a>.</td><td><code>text</code>, the message as the door handed it over; <code>signed</code>, true when it carries a decision whose signature checks</td></tr>
 <tr data-anchor="handoff-operator-complaint" id="handoff-operator-complaint"><td><code>complaint</code></td><td>The fleet operator, or an agent that reports to it, answers yes to the <a href="#roles-complaint">annoyance question</a> as it finishes.</td><td><code>text</code>, its one sentence; <code>name</code>, the agent's spawn name, absent for the fleet operator; <code>session</code>, its CLI session; <code>issue</code> when about one lane; <code>repository</code>, the project it worked in, when one</td></tr>
+<tr data-anchor="handoff-operator-failover" id="handoff-operator-failover"><td><code>failover</code></td><td>The <a href="./herdr-transport.spec.html#transport-desk-watchdog">desk watchdog</a> starts a standing desk again on another runtime.</td><td><code>lane</code>, the record's name; <code>name</code>, the desk's agent name; <code>from</code> and <code>to</code>, each a <code>runtime</code> and <code>pane</code>; <code>reason</code>, the outage or exit it read</td></tr>
 </tbody>
 </table>
 </div>

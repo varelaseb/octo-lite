@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Standing-desk watchdog (spec/domains/herdr-transport.spec.html#transport-desk-watchdog).
+
+One pass, run every 5 minutes by systemd/octo-desk-watchdog.timer, no LLM call:
+each lane record marked `standing = true` is checked against Herdr. A desk whose
+agent sits idle on a provider outage (429, model_cooldown, usage limit) or whose
+process exited, for --stall-minutes, is recovered: a short reset (< 30 min) gets
+one `continue` once it passes, at most 2; anything longer, or a crash, restarts
+the desk in a fresh lane space on the first runtime of `fallback_runtimes` whose
+CLIProxy accounts are not cooling down, at most once per desk per 30 minutes.
+With every runtime down the fleet operator is told once per outage.
+
+Side effects all go through Box, so --dry-run prints the plan and changes nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection, HTTPSConnection
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+from typing import Any
+from urllib.parse import urlsplit
+
+RUNTIMES = ("claude", "codex", "agy")
+PROVIDER = {"claude": "claude", "codex": "codex", "agy": "antigravity"}  # CLIProxyAPI's provider names
+SHORT = timedelta(minutes=30)  # a reset sooner than this is waited out, later fails over
+FLAP = timedelta(minutes=30)  # at most one failover per desk this often
+RETRIES = 2  # `continue` sends before a short window fails over
+TAIL = 40  # pane lines read
+# Matched on the pane tail with line wraps joined, so `\s*` stands where a wrap may fall.
+OUTAGE = re.compile(r"Error\s*429|model_cooldown|hit\s*your\s*(?:usage\s*)?limit|usage\s*limit\s*reached"
+                    r"|Exceeded\s*retry\s*limit|rate_limit_error", re.I)
+RESET_SECONDS = re.compile(r'"reset_seconds"\s*:\s*(\d+)')
+RESET_CLOCK = re.compile(r"(?:try\s*again\s*at|resets?\s*(?:at)?)\s*(\d{1,2})(?::(\d{2}))?\s*([ap]m)", re.I)
+
+
+def iso(at: datetime) -> str:
+    return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def when(text: str | None) -> datetime | None:
+    try:
+        return datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) if text else None
+    except ValueError:
+        return None
+
+
+def flat(tail: str) -> str:
+    return re.sub(r"[ \t]*\n[ \t]*", "", tail)
+
+
+def reset_at(tail: str, now: datetime) -> datetime | None:
+    """When the provider said it is back: the last reset_seconds, else the last clock time, read in now's zone
+    as the occurrence nearest now, so a time already passed reads as passed."""
+    text = flat(tail)
+    secs = RESET_SECONDS.findall(text)
+    if secs:
+        return now + timedelta(seconds=int(secs[-1]))
+    clocks = RESET_CLOCK.findall(text)
+    if not clocks:
+        return None
+    hour, minute, half = clocks[-1]
+    hour = int(hour) % 12 + (12 if half.lower() == "pm" else 0)
+    at = now.replace(hour=hour, minute=int(minute or 0), second=0, microsecond=0)
+    if at - now > timedelta(hours=12):
+        at -= timedelta(days=1)
+    elif now - at > timedelta(hours=12):
+        at += timedelta(days=1)
+    return at
+
+
+def assess(desk: dict, agent: dict | None, tail: str, mem: dict, now: datetime, stall: timedelta) -> tuple[str, str]:
+    """(health, why): HEALTHY, PARKED, COOLING (outage seen, not yet stalled), STALLED, or DEAD."""
+    if agent is None:
+        # A park drops the running record; Codex and pi cannot park, so their absence is an exit.
+        if not desk["recorded"] and desk["runtime"] not in ("codex", "pi"):
+            return "PARKED", "no agent, parked"
+        held = now - (when(mem.get("since")) or now)
+        return ("DEAD" if held >= stall else "COOLING"), "process exited"
+    if agent.get("agent_status") == "working":
+        return "HEALTHY", "working"
+    hit = OUTAGE.findall(flat(tail))
+    if not hit:
+        return "HEALTHY", agent.get("agent_status") or "idle"
+    held = now - (when(mem.get("since")) or now)
+    return ("STALLED" if held >= stall else "COOLING"), hit[-1]
+
+
+def plan(desk: dict, health: str, why: str, tail: str, mem: dict, now: datetime) -> tuple[str, str]:
+    """(action, detail): none, wait, continue, failover."""
+    if health == "STALLED":
+        reset = reset_at(tail, now)
+        hard = "model_cooldown" in flat(tail) or (reset is not None and reset - now >= SHORT) \
+            or mem.get("retries", 0) >= RETRIES
+        if not hard:
+            if reset is not None and now < reset:
+                return "wait", f"reset at {iso(reset)}"
+            return "continue", f"retry {mem.get('retries', 0) + 1} of {RETRIES}"
+        return "failover", why if reset is None else f"{why}, reset in {reset - now}"
+    if health == "DEAD":
+        return "failover", why
+    return "none", ""
+
+
+def pick(desk: dict, up: dict[str, bool] | None) -> str | None:
+    """The first fallback runtime other than the failed one whose provider is up; unknown health counts as up."""
+    for runtime in desk["fallback"]:
+        if runtime != desk["runtime"] and (up is None or up.get(runtime, False)):
+            return runtime
+    return None
+
+
+def toml_text(data: dict) -> str:
+    lines = []
+    for k, v in data.items():
+        if isinstance(v, bool):
+            lines.append(f"{k} = {'true' if v else 'false'}")
+        elif isinstance(v, int):
+            lines.append(f"{k} = {v}")
+        elif isinstance(v, str):
+            lines.append(f"{k} = {json.dumps(v)}")
+        elif isinstance(v, list) and all(isinstance(x, str) for x in v):
+            lines.append(f"{k} = [{', '.join(json.dumps(x) for x in v)}]")
+    return "\n".join(lines) + "\n"
+
+
+def write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Box:
+    """Herdr, octo-lite's helpers, and CLIProxyAPI, each on the caller's PATH or HOME."""
+
+    def run(self, argv: list[str], timeout: float = 60) -> tuple[int, str]:
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+            return done.returncode, done.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return 124, ""
+
+    def agents(self) -> dict[str, dict]:
+        rc, out = self.run(["herdr", "agent", "list"])
+        if rc != 0:
+            raise SystemExit("octo-desk-watchdog: herdr agent list failed; nothing checked")
+        return {a["pane_id"]: a for a in json.loads(out)["result"]["agents"] if a.get("pane_id")}
+
+    def tail(self, pane: str) -> str:
+        return "\n".join(self.run(["herdr", "pane", "read", pane])[1].splitlines()[-TAIL:])
+
+    def providers(self, now: datetime) -> dict[str, bool] | None:
+        """Each runtime up when one of its provider's CLIProxyAPI accounts is on, not failing, and resting under
+        no cooldown; None when CLIProxyAPI is not set up or not answering. One read-only GET, no token spent."""
+        env: dict[str, str] = {}
+        try:
+            for line in (Path.home() / ".config/cliproxyapi/management.env").read_text().splitlines():
+                key, _, value = line.strip().partition("=")
+                env[key] = value.strip().strip('"')
+            parts = urlsplit(env["CLIPROXYAPI_MANAGEMENT_URL"])
+            kind = HTTPSConnection if parts.scheme == "https" else HTTPConnection
+            conn = kind(parts.hostname, parts.port, timeout=10)
+            conn.request("GET", parts.path.rstrip("/") + "/v0/management/auth-files",
+                         headers={"Authorization": f"Bearer {env['CLIPROXYAPI_MANAGEMENT_KEY']}"})
+            reply = conn.getresponse()
+            files = json.loads(reply.read())["files"] if reply.status == 200 else None
+        except (OSError, KeyError, ValueError, TypeError):
+            return None
+        if not isinstance(files, list):
+            return None
+        return {runtime: any(usable(f, PROVIDER[runtime], now) for f in files) for runtime in RUNTIMES}
+
+    def pane(self, pane: str) -> dict:
+        """The pane as Herdr has it, its tab and folder; empty once Herdr no longer has it."""
+        rc, out = self.run(["herdr", "pane", "get", pane])
+        try:
+            return json.loads(out)["result"]["pane"] if rc == 0 else {}
+        except (ValueError, KeyError, TypeError):
+            return {}
+
+    def say(self, target: str, text: str) -> bool:
+        # herdr-say re-sends a rate-limited message for hours; one send is all a watchdog pass wants.
+        return self.run(["herdr-say", target, text], timeout=90)[0] == 0
+
+    def close(self, tab: str) -> None:
+        self.run(["herdr-close", tab], timeout=120)
+
+    def start(self, cwd: str, name: str, runtime: str, model: str | None) -> str | None:
+        argv = ["octo-lite-start", "--cwd", cwd, "--name", name, "--runtime", runtime]
+        if model:
+            argv += ["--operating-model", model]
+        rc, out = self.run(argv, timeout=180)
+        found = re.search(r"\bpane=(\S+)", out)
+        return found.group(1) if rc == 0 and found else None
+
+
+def usable(f: Any, provider: str, now: datetime) -> bool:
+    if not isinstance(f, dict) or (f.get("provider") or f.get("type")) != provider:
+        return False
+    if f.get("disabled") is True or f.get("unavailable") is True or f.get("status") == "error":
+        return False
+    return not any((when(c.get("retry_at")) or now) > now for c in f.get("cooldowns") or [] if isinstance(c, dict))
+
+
+def desks(state: Path, agents: dict[str, dict]) -> list[dict]:
+    found = []
+    for path in sorted((state / "lanes").glob("*.toml")):
+        try:
+            record = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if record.get("standing") is not True or not record.get("owner"):
+            continue
+        pane = record["owner"]
+        try:
+            running = json.loads((state / "running" / pane).read_text())
+        except (OSError, ValueError):
+            running = None
+        agent = agents.get(pane)
+        runtime = (agent or {}).get("agent") or record.get("runtime") or (running or {}).get("kind") or "claude"
+        fallback = [r for r in record.get("fallback_runtimes") or RUNTIMES if r in RUNTIMES]
+        found.append({
+            "lane": path.stem, "path": path, "record": record, "pane": pane, "runtime": runtime,
+            "name": (agent or {}).get("name") or (running or {}).get("name") or path.stem,
+            "cwd": (agent or {}).get("cwd") or (running or {}).get("cwd"),
+            "model": (running or {}).get("operating_model"),
+            "recorded": running is not None, "agent": agent, "fallback": fallback,
+        })
+    return found
+
+
+def brief(state: Path, desk: dict, old: str, why: str, runtime: str) -> str:
+    rec = desk["record"]
+    file = state / "lanes" / f"{desk['lane']}.brief.md"
+    read = rec.get("standby_brief") or (f"Read {file} first, your durable brief." if file.exists() else "")
+    log = state / "lanes" / f"{desk['lane']}.handoffs.jsonl"
+    return (f"Desk watchdog failover: your last session on {old} stopped ({why}), so you start fresh on {runtime}. "
+            f"You are the standing desk {desk['name']}, lane record {desk['path']}. {read} "
+            f"Then read the tail of {log} and carry on your standing goal: {rec.get('goal', '')}").replace("  ", " ")
+
+
+def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--state", help="octo-lite state directory (default: octo-lite-state)")
+    ap.add_argument("--stall-minutes", type=float, default=5.0)
+    ap.add_argument("--dry-run", action="store_true", help="print health and planned actions, change nothing")
+    ap.add_argument("--once", action="store_true", help="one pass, the default; the timer repeats it")
+    args = ap.parse_args(argv)
+    now = now or datetime.now().astimezone()
+    box = box or Box()
+    state = Path(args.state or subprocess.check_output(["octo-lite-state"], text=True).strip())
+    memory_file = state / "desk-watchdog-state.json"
+    try:
+        memory = json.loads(memory_file.read_text())
+    except (OSError, ValueError):
+        memory = {}
+    memory.setdefault("desks", {})
+    stall = timedelta(minutes=args.stall_minutes)
+    agents = box.agents()
+    up: dict[str, bool] | None = None
+    probed = False
+    operator = (tomllib.loads((state / "operator.toml").read_text()).get("pane")
+                if (state / "operator.toml").exists() else None)
+    tag = " [dry run]" if args.dry_run else ""
+
+    for desk in desks(state, agents):
+        mem = memory["desks"].setdefault(desk["lane"], {})
+        agent = desk["agent"]
+        seen = None if agent is None else [agent.get("agent_status"), agent.get("state_change_seq")]
+        if mem.get("seen") != seen or "since" not in mem:
+            mem.update(seen=seen, since=iso(now))
+        tail = box.tail(desk["pane"]) if agent is not None else ""
+        health, why = assess(desk, agent, tail, mem, now, stall)
+        if health in ("HEALTHY", "PARKED") and not OUTAGE.search(flat(tail)):
+            mem["retries"] = 0
+            mem.pop("alerted", None)
+        action, detail = plan(desk, health, why, tail, mem, now)
+        line = f"{desk['name']} {desk['pane']} {desk['runtime']} {health} ({why})"
+
+        if action == "failover":
+            last = when(mem.get("failover_at"))
+            if last is not None and now - last < FLAP:
+                print(f"{line} -> hold: failed over at {iso(last)}, next no sooner than {iso(last + FLAP)}{tag}")
+                continue
+            if not probed:
+                up, probed = box.providers(now), True
+            runtime = pick(desk, up)
+            if runtime is None:
+                print(f"{line} -> every fallback runtime down, operator told once{tag}")
+                if not args.dry_run and not memory.get("all_down") and operator:
+                    box.say(operator, f"Desk watchdog: standing desk {desk['name']} is down on {desk['runtime']} "
+                                      f"({detail}) and no fallback runtime ({', '.join(desk['fallback'])}) is up. "
+                                      f"It fails over on its own once one is back.")
+                    memory["all_down"] = iso(now)
+                continue
+            held = box.pane(desk["pane"])
+            cwd = desk["cwd"] or held.get("cwd")
+            if not cwd:
+                print(f"{line} -> cannot restart: no working folder known{tag}")
+                if not args.dry_run and not mem.get("alerted") and operator:
+                    box.say(operator, f"Desk watchdog: standing desk {desk['name']} ({desk['pane']}) is down "
+                                      f"({detail}) and no record names its working folder; restart it by hand.")
+                    mem["alerted"] = iso(now)
+                continue
+            print(f"{line} -> failover to {runtime} ({detail}){tag}")
+            if args.dry_run:
+                continue
+            if held.get("tab_id"):
+                box.close(held["tab_id"])
+            stray = state / "lanes" / f"{desk['name']}.toml"
+            stray_existed = stray.exists()
+            pane = box.start(cwd, desk["name"], runtime, desk["model"])
+            if stray != desk["path"] and not stray_existed and stray.exists():
+                stray.unlink()  # octo-lite-start writes the record its name names; this desk's is another
+            if pane is None:
+                print(f"{desk['name']}: start on {runtime} failed; next pass tries again")
+                continue
+            record = dict(desk["record"], owner=pane, runtime=runtime)
+            write_atomic(desk["path"], toml_text(record))
+            box.say(pane, brief(state, desk, desk["runtime"], detail, runtime))
+            if runtime == "claude" and record.get("goal"):
+                box.say(pane, f"/goal {record['goal']}")
+            event = {"at": iso(now), "kind": "failover", "lane": desk["lane"], "name": desk["name"],
+                     "from": {"runtime": desk["runtime"], "pane": desk["pane"]},
+                     "to": {"runtime": runtime, "pane": pane}, "reason": detail}
+            with (state / "operator.handoffs.jsonl").open("a", encoding="utf-8") as log:
+                log.write(json.dumps(event) + "\n")
+            memory["desks"][desk["lane"]] = {"failover_at": iso(now), "retries": 0, "seen": None, "since": iso(now)}
+            memory.pop("all_down", None)
+        elif action == "continue":
+            print(f"{line} -> continue ({detail}){tag}")
+            if not args.dry_run and box.say(desk["pane"], "continue"):
+                mem["retries"] = mem.get("retries", 0) + 1
+        elif action == "wait":
+            print(f"{line} -> wait ({detail})")
+        else:
+            print(line)
+
+    if probed and up is not None:
+        print("providers: " + ", ".join(f"{r} {'up' if up.get(r) else 'down'}" for r in RUNTIMES))
+        if any(up.values()) and memory.get("all_down") and not args.dry_run:
+            memory.pop("all_down", None)
+    if not args.dry_run:
+        write_atomic(memory_file, json.dumps(memory, indent=1) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

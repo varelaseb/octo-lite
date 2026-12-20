@@ -1,0 +1,8 @@
+[Unit]
+Description=Octo-Lite standing-desk outage watchdog and runtime failover
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment="PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=%h/.local/bin/octo-desk-watchdog --once
