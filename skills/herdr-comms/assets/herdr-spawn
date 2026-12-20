@@ -11,17 +11,20 @@
 # The runtime comes from the agent definition and each CLI's own defaults,
 # except on agy where strict model tiering pins gemini-4-neon-high for
 # meta-operator and gemini-4-carbon-high for all spawned peers unless
-# --agy-model overrides it (herdr-transport.spec.html#transport-model-tiering).
+# --agy-model overrides it (herdr-transport.spec.html#transport-model-tiering),
+# and a Claude resume's model: the box's model setting, as Claude resumes a
+# session given none on the model it last ran with (#transport-resume).
 #
 # --pane PANE starts the agent in that existing pane instead of a new tab, as a
 # parked agent resumes in the pane it was parked from
-# (spec/domains/herdr-transport.spec.html#transport-resume); --reload PANE LAST
+# (spec/domains/herdr-transport.spec.html#transport-resume), refusing a pane
+# still holding a Claude, running or stopped; --reload PANE LAST
 # FIRST spawns so into a running Claude agent's own pane (#transport-reload).
 # Each Claude agent it starts, resumes, or reloads it keeps a record of, which
 # a box restart resumes from (#transport-restart).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE
+. "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE, holder PANE
 
 argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" agy_model="" minutes=10
 
@@ -37,15 +40,17 @@ Spawn bare, then send the brief, then any /goal, in the order herdr-comms
 SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
 --agent ROLE when given --role. --resume SESSION continues a parked Claude
 session (Claude only), with no role when its parked line names none.
---pane PANE starts it in that pane, at its shell prompt, instead of a new tab.
---reload, run by a Claude agent on its own pane as a turn's last step, returns
+--pane PANE starts it in that pane, at its shell prompt, instead of a new tab,
+refusing a pane still holding a Claude. A resume runs on the model the box
+user's Claude settings name, else Claude's default. --reload, run by a Claude agent on its own pane as a turn's last step, returns
 at once; once the agent has gone quiet it sends LAST, then replaces the agent
 in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
 Its operating model is the one --operating-model names, else the old Claude's,
 never its caller's. --now, for a reload a human asks for from any shell, waits
 only until the agent is idle with nothing typed.
 
-Prints: name= role= tab= pane= cwd= contract= provider_session_id= operating_model=
+Prints: name= role= tab= pane= cwd= contract= provider_session_id= operating_model=,
+and for a resume model=
 EOF
 }
 
@@ -228,6 +233,14 @@ if [[ -n "$reload" ]]; then
   fi
 fi
 
+# A pane still holding a Claude, running or stopped, as one an earlier park
+# left stopped and alive, gets none beside it, so no copy of an agent starts
+# beside a Claude holding its memory; a reload has ended its own
+# (#transport-resume).
+if [[ -n "$pane" ]] && held="$(holder "$pane")"; then
+  echo "herdr-spawn: $pane still holds $held; not started" >&2; exit 1
+fi
+
 # The box comes current before the agent starts, its contract included: when
 # the octo-lite clone moved since the install last ran, run the after-pull step
 # the install published (install.spec.html#install-after-pull). The step records
@@ -322,8 +335,15 @@ if [[ "$kind" == claude ]]; then
   # A resume renders the system prompt as it is now, so a changed contract,
   # every-role part, or operating model reaches the resumed agent
   # (octo-lite.spec.html#roles-contract-change). Claude's snapshot, on by
-  # default, would send the first launch's prompt again.
-  [[ -z "$resume" ]] || launch_argv+=(--resume "$resume" --system-prompt-snapshot off)
+  # default, would send the first launch's prompt again. It runs on the box's
+  # model setting, the user settings' model, else Claude's default, as Claude
+  # given none resumes a session on the model it last ran with
+  # (herdr-transport.spec.html#transport-resume).
+  if [[ -n "$resume" ]]; then
+    resumed_on="$(jq -r '.model // empty' "$HOME/.claude/settings.json" 2>/dev/null || :)"
+    resumed_on="${resumed_on:-default}"
+    launch_argv+=(--resume "$resume" --model "$resumed_on" --system-prompt-snapshot off)
+  fi
 elif [[ "$kind" == agy ]]; then
   agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
   agy_agent="octo-lite-${agy_session}-${name}"
@@ -647,5 +667,6 @@ if [[ -n "$reload" ]]; then
   [[ -z "$goal" ]] || "$here/herdr-say" "$pane" "/goal $goal" >/dev/null
 fi
 
-# Last, the operating model handed, or none (#roles-operating-model).
-echo "name=$name role=$role tab=$tab pane=$pane cwd=$cwd contract=$contract provider_session_id=$provider_session_id operating_model=${model:-none}"
+# Then the operating model handed, or none (#roles-operating-model), and for a
+# resume the model it came back on (#transport-resume).
+echo "name=$name role=$role tab=$tab pane=$pane cwd=$cwd contract=$contract provider_session_id=$provider_session_id operating_model=${model:-none}${resume:+ model=$resumed_on}"

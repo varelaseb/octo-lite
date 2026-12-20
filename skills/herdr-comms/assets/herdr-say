@@ -40,15 +40,19 @@
 #       every re-send is already spent, so the caller never sends it again
 #   75  not delivered now because the target is blocked on interactive input;
 #       the caller should retry once the target is free
-#   >0  anything else, 1 for a message never taken in, stderr naming the target
+#   >0  anything else, 1 for a message never taken in or a target Herdr
+#       reports not ready whose pane holds a Claude, stderr naming the target,
+#       and that Claude's pane, process, and state, a stopped one's with the
+#       command that ends it
 #
 # A target Herdr does not find may be parked: the latest parked line naming it,
 # in any lane hand-off log of the caller's Herdr session (octo-lite-state),
 # decides; another session's lanes repeat its ids. A live agent under the
 # line's name gets the message; otherwise the agent is resumed first, under the
 # line's name, role, and operating model, each none when it names none
-# (#transport-resume), and its pane= is printed: in
-# the line's pane, while Herdr still has it, so its id never moves; else, as
+# (#transport-resume), and its pane= and the model= it came back on are
+# printed: in the line's pane, while Herdr still has it, so its id never
+# moves, unless a Claude still holds that pane, which fails the resume; else, as
 # when its tab was closed, an owner (the lane's name) in a new lane space, a
 # worker in the caller's space (spec/domains/herdr-transport.spec.html
 # #transport-resume). Once the message is delivered, the agent resumed gets its
@@ -62,7 +66,7 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # last_goal PANE
+. "$here/herdr-claude-session" # last_goal PANE, holder PANE
 
 # The latest parked line naming TARGET by pane or name. A line without name is
 # the lane owner: the lane's name, its log's stem. Each log is read on its own
@@ -101,6 +105,7 @@ prompt() {
   out="$(herdr agent prompt "$1" "$message" --wait --until working --until idle 2>&1)" || rc=$?
 }
 code() { jq -r '.error.code // empty' <<<"$out" 2>/dev/null || true; }
+pane_of() { herdr agent get "$name" 2>/dev/null | jq -r '.result.agent.pane_id // empty'; }
 # Exit unless the last prompt landed. A blocked target is a retry, not a
 # failure: it is sitting on a dialog and Herdr correctly declined to type past it.
 # A stalled prompt to a Claude agent is decided as the header says.
@@ -108,14 +113,20 @@ landed() {
   [[ "$rc" == 0 ]] && return
   [[ "$(code)" == agent_blocked ]] && {
     echo "herdr-say: $target is blocked on interactive input; not delivered" >&2; exit 75; }
-  if [[ "$(code)" == agent_prompt_stalled ]] && pane="$(herdr agent get "$name" 2>/dev/null |
-      jq -r '.result.agent.pane_id // empty')" && "$here/herdr-claude-session" "$pane" >/dev/null; then
+  if [[ "$(code)" == agent_prompt_stalled ]] && pane="$(pane_of)" && "$here/herdr-claude-session" "$pane" >/dev/null; then
     taken && return
     herdr agent send-keys "$name" enter >/dev/null 2>&1 || :
     taken && return
     echo "herdr-say: $target: message never taken in; its prompt stalled, unsent after Enter" >&2; exit 1
   fi
   printf '%s\n' "$out" >&2
+  # A target Herdr reports not ready may be a Claude its pane's shell took the
+  # terminal back from, stopped: named with its pane, its process, its state,
+  # and what ends a stopped one, never Herdr's not-ready alone
+  # (#transport-wake-parked).
+  if [[ "$(code)" == agent_not_ready ]] && pane="$(pane_of)" && held="$(holder "$pane")"; then
+    echo "herdr-say: $target: not ready; $pane holds $held; not sent" >&2; exit 1
+  fi
   exit "$rc"
 }
 taken() { local r; r="$(reply "$pane")" && [[ "$r" != '"queued"' ]]; }
@@ -185,12 +196,12 @@ send() {
           "${role[@]}" "${resume[@]}" -- claude)"
       fi || { echo "herdr-say: $target: its resume failed; not sent" >&2; exit 1; }
       name="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$started")" resumed=1
-      echo "pane=$name"
+      echo "pane=$name model=$(sed -n 's/.* model=\([^ ]*\).*/\1/p' <<<"$started")"
     fi
     prompt "$name"
   fi
   landed
-  pane="$(herdr agent get "$name" 2>/dev/null | jq -r '.result.agent.pane_id // empty')" || exit 0
+  pane="$(pane_of)" || exit 0
 }
 
 name="$target" resumed="" goal=""

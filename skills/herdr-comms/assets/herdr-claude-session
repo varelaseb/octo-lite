@@ -47,6 +47,17 @@ last_goal() {
   latest "$("$session_lookup" "$1" | jq -r '.transcript // empty')" goal_status |
     jq -r 'select(.attachment.failed | not) | .attachment.condition'
 }
+# The Claude pane $1 still holds, running or stopped, as an earlier park left
+# one stopped and alive: its process and state, a stopped one's with the
+# command that ends it; fails when the pane holds none. The one such reader:
+# herdr-spawn refuses a pane so held, herdr-say names a stopped target
+# (herdr-transport.spec.html#transport-resume, #transport-wake-parked).
+holder() {
+  local pid
+  pid="$("$session_lookup" "$1" | jq -r .pid)" || return 1
+  if [[ "$(ps -o stat= -p "$pid")" == T* ]]; then echo "Claude $pid, stopped (kill -KILL $pid ends it)"
+  else echo "Claude $pid, running"; fi
+}
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 (($# == 1)) || { echo "usage: herdr-claude-session PANE" >&2; exit 64; }
 
