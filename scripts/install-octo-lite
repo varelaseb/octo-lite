@@ -1227,6 +1227,7 @@ done
 # The standing-desk watchdog's systemd user units (install.spec.html
 # #install-desk-watchdog) link into the prefix's user unit folder.
 for source in "$root"/systemd/octo-desk-watchdog.*; do
+  [[ -f "$source" ]] || continue
   link_one "$source" "$prefix/.config/systemd/user/${source##*/}"
 done
 
