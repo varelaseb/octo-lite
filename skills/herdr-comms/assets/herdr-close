@@ -178,8 +178,8 @@ sweep() {
 # Ends the caller's own waits on $agents, then their sends, so no wait sees its
 # send ended.
 own_waits() { sweep "$(awaited HERDR_AWAIT_ON)" callers -; sweep "$(awaited HERDR_SEND_ON)" callers -; }
-# True when process $1 is a send of $pane's agent.
-sends() { ours "/proc/$1/environ" "HERDR_PANE_ID=$pane" && grep -qaz '^HERDR_SEND_ON=' "/proc/$1/environ" 2>/dev/null; }
+# True when process $1 is of $pane and carries $carries.
+panes_own() { ours "/proc/$1/environ" "HERDR_PANE_ID=$pane" && grep -qaz "^$carries=" "/proc/$1/environ" 2>/dev/null; }
 # Until what it ended has exited, since a dying browser still writes to its
 # scratch, or 5s; a zombie has exited.
 exited() {
@@ -231,12 +231,10 @@ walk() {
 # terminal but its recorded runs, for the $1, park or replacement; fails, naming the
 # pane, when that process outlives its kill.
 halt() {
-  local pid
+  local pid carries
   run=() kept=()
   # The caller's own waits on the agent end first, so none sees it gone.
   own_waits
-  # A send a wait of its own left going on is no longer under its shell.
-  sweep "HERDR_PANE_ID=$pane" sends -
   walk "$shell"
   # An ending Claude ends every process under it, a run in a session of its
   # own too, and reads a task's end as news, starting a turn: so the agent stops
@@ -245,6 +243,11 @@ halt() {
   # so each kept run's end is told from then on.
   [[ -z "$main" ]] || kill -STOP "$main"
   for pid in "${kept[@]}"; do tell "$pid" "$1"; done
+  # Parked, its waits, then their sends, so no wait sees its send ended: those
+  # run apart, no longer under its shell, included. A replacement keeps those,
+  # so no message is lost.
+  [[ "$1" != park ]] ||
+    for carries in HERDR_AWAIT_ON HERDR_SEND_ON; do sweep "HERDR_PANE_ID=$pane" panes_own -; done
   kill -TERM "${run[@]}" 2>/dev/null
   ended+=("${run[@]}")
   exited

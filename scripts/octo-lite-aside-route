@@ -50,7 +50,9 @@ The Mac and this box's door address are the [aside] table onboarding records in
 the onboarding file beside the route (install.spec.html#install-aside-sign-in).
 A Mac asleep, or with Aside closed, Aside lists offline: the route waits for it,
 then starts the task, and watches it with `aside session inspect` until it ends,
-though an exec breaks off, by the Mac's sleep or a dropped connection.
+though an exec breaks off, by the Mac's sleep or a dropped connection. An exec
+still there half a minute after inspect first said the task ended, and said so
+since, hangs: the route ends it, and reports the task from inspect.
 --bound bounds the whole wait, 12 hours by default, so an overnight sleep holds
 the message: past it, the route stops a task it started and reports that Aside
 could not be reached.
@@ -92,6 +94,7 @@ from datetime import datetime, timezone
 
 KEY = "~/.ssh/octo-lite-door"  # Aside's door key on the Mac, one for every box
 RUNNING = ("running", "suspended")
+HANGS = 30.0  # seconds an exec outlives its task's end before the route ends it, --stall's when less
 ENDS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 STATE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "octo-lite-state")
 SAY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../skills/herdr-comms/assets/herdr-say")
@@ -108,11 +111,13 @@ def say(report, code):
 
 def aside(*args, within=None):
     """One call of Aside's tool, in a session of its own, so a signal to the
-    route's whole group ends no stop; a call unanswered within WITHIN seconds
-    failed."""
+    route's whole group ends no stop, and with no HERDR_* variable, so nor does
+    herdr-close, which ends each process its tab tags; a call unanswered within
+    WITHIN seconds failed."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("HERDR_")}
     try:
         return subprocess.run(["aside", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              start_new_session=True, timeout=within)
+                              start_new_session=True, timeout=within, env=env)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"no answer within {within:.0f}s")
 
@@ -339,19 +344,27 @@ def main():
             run.kill()
 
     def watch():
-        """The task once its exec has ended and Aside says it did too; an
-        inspect the Mac's sleep fails is no end."""
+        """The task once its exec has ended, or hangs, and Aside says it did
+        too; an inspect the Mac's sleep fails is no end."""
+        ended = None  # when Aside first said so, and has since: one look just after the start may come too soon
         moved = since = None  # the task's last updatedAt, and when it was first seen; None until then
         while True:
             over = gone.is_set()
             seen = aside("session", "inspect", "--host", host, "--json", id, within=60)
             now = time.monotonic()
             if seen.returncode:
-                since = None
+                since = ended = None
             else:
                 task = json.loads(seen.stdout)
                 running = task["session"].get("status") in RUNNING
                 if over and not running:
+                    return task
+                if running:
+                    ended = None
+                elif ended is None:
+                    ended = now
+                elif now - ended >= min(HANGS, options.stall):
+                    end_exec()
                     return task
                 at = task["session"].get("updatedAt")
                 if at != moved:

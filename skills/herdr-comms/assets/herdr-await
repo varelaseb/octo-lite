@@ -11,6 +11,7 @@
 #   herdr-await: NAME stop=STATE seq=N      stopped in STATE, Herdr's state_change_seq N
 #   herdr-await: NAME stop=stalled (ERROR: TEXT)   its turn ended on an API error
 #   herdr-await: NAME stop=long-turn (STATE for N min) seq=N   still in one state
+#   herdr-await: NAME stop=blocked (message not yet taken in) seq=N
 #   herdr-await: NAME stop=gone (REASON)    Herdr's error code, or the wait's exit
 #   herdr-await: NAME stop=send-failed (herdr-say exit RC: ERROR)   no wait ran
 # Herdr reports a Claude turn an API error ended, a dropped connection as much
@@ -31,6 +32,8 @@
 # holds while its message is queued behind a running turn. A long turn then says
 # the message is not yet taken in, and leaves the send going on; one that fails
 # later is told to the caller, a Claude one too, as a stop=send-failed message.
+# NAME blocked on interactive input while the send holds ends the wait the same
+# way, within one Herdr wait's bound, as stop=blocked.
 # A caller whose pane ($HERDR_PANE_ID) holds a live Claude session
 # (herdr-claude-session), which runs it as its own background task, gets it
 # as the call's end: it waits in that task's foreground, prints the line on
@@ -56,7 +59,7 @@
 # herdr-close of NAME's tab or space by the same caller ends all of it, sending
 # no message; a Claude caller's wait so ended prints, instead of a stop:
 #   herdr-await: NAME closed by its caller
-# A send a long turn left going on ends the same ways.
+# A send a wait's end left going on ends the same ways.
 set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 long="${HERDR_AWAIT_LONG_TURN:-3600}"
@@ -137,14 +140,17 @@ goes_on() {
   [[ "$(jq -r '.status // empty' <<<"$session")" == shell ]] ||
     "$here/herdr-screen" "$pane" 2>/dev/null | jq -e '.tasks or .queued != []' >/dev/null
 }
-# Ends the wait on a NAME that has kept one state for the long turn's bound, its
-# state read at each Herdr wait's bound.
+# Ends the wait on a NAME that has kept one state for the long turn's bound, or
+# is blocked while the send holds, its state read at each Herdr wait's bound.
 kept="" from=0
 aged() {
   local at state age queued=""
   read -r at state pane < <(herdr agent get "$name" 2>/dev/null |
     jq -r '.result.agent | "\(.state_change_seq // "") \(.agent_status) \(.pane_id)"' 2>/dev/null)
   [[ "$at" =~ ^[0-9]+$ ]] || return
+  # Not once the send has just ended: its result tells.
+  [[ "$state" != blocked || -z "$claim" ]] || ! rm "$claim" 2>/dev/null ||
+    stop "blocked (message not yet taken in) seq=$at"
   [[ "$at" == "$kept" ]] || { kept="$at" from=$SECONDS; return; }
   age=$((SECONDS - from))
   ((age >= long)) || return
@@ -158,8 +164,8 @@ aged() {
   fi
   stop "long-turn ($state for $((age / 60)) min$queued) seq=$at"
 }
-# The send, run apart by the wait it is for. Its end and the wait's, on a long
-# turn, may come at once: whichever removes the file $claim was first. So the
+# The send, run apart by the wait it is for. Its end and the wait's, by aged,
+# may come at once: whichever removes the file $claim was first. So the
 # send's result goes to the wait still there, `<exit> <error>`, else a failure
 # to the caller by message.
 if [[ -n "$sending" ]]; then

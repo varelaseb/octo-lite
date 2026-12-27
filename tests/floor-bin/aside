@@ -20,6 +20,8 @@ that, and where it records what it was asked:
                as a hung one's, or one waiting on the human; else each inspect
                finds it moved
   inspects-fail  present: every second inspect fails, as with the Mac asleep
+  starts-late  present: the first inspect of a task finds it not running yet
+  exec-hangs   present: exec never exits, though its task ends; it writes its pid here
   names-late   present: exec has its task, and prints its session once `name`
                exists
   stop-waits   present: a `session stop` writes `stopping`, then stops the task
@@ -118,12 +120,16 @@ if args[:1] == ["exec"] or resume:
     print(f"{'continuing existing' if resume else 'created new'} session: {id}", file=sys.stderr, flush=True)
     if broken:
         fail("Error: The connection to the remote host was lost.")
+    if read("exec-hangs") is not None:
+        write("exec-hangs", str(os.getpid()))
     timeout = option("--timeout")
     ends = time.monotonic() + float(timeout.rstrip("s")) if timeout else float("inf")
     while (status := json.loads(read(session(id)))["status"]) == "running":
         if time.monotonic() > ends:
             fail(f"Error: Stopped waiting after {timeout}; session {id} keeps running.")
         time.sleep(0.05)
+    if read("exec-hangs") is not None:
+        time.sleep(3600)
     if status == "interrupted":
         fail("Error: The session was interrupted.")
     print(answer)
@@ -136,7 +142,9 @@ if args[:2] == ["session", "inspect"]:
     state["inspects"] = state.get("inspects", 0) + 1
     shown = state["status"]
     fails = read("inspects-fail") is not None and shown == "running" and state["inspects"] % 2 == 0
-    if state["left"] > 0:
+    if read("starts-late") is not None and state["inspects"] == 1:
+        shown, answer = "idle", None
+    elif state["left"] > 0:
         state["left"] -= 1
         if not state["left"]:
             state["status"] = "idle"

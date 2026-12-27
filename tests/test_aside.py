@@ -7,6 +7,7 @@ no test reaches Aside, the human's Mac, a real ~/.ssh, or a Herdr pane."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pty
@@ -20,9 +21,12 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import types
 import unittest
+import uuid
 from pathlib import Path
 
+from tests import test_herdr
 from tests.test_install_keys import (DOOR_KEY, INSTALLER, OFFLINE, door_line, give_aside, give_keys,
                                      install_command, problems)
 
@@ -92,8 +96,9 @@ class RouteTest(StubCase):
         self.script = ROUTE
 
     def route(self, message: str, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([str(self.script), *args], input=message, capture_output=True, text=True,
-                              env=self.env, timeout=60)
+        p = self.started_route(*args, message=message)
+        out, err = self.ended(p)
+        return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
     def in_herdr(self, pane: str, name: str, session: str | None = None) -> None:
         """The route runs in Herdr pane PANE of SESSION, the default one when
@@ -318,6 +323,20 @@ echo '{agent}'
         self.assertEqual((r.returncode, r.stdout), (0, "Added it.\nDone\n"), r.stderr)
         self.assertEqual(r.stderr, "aside session ses_stub1\n")
 
+    def test_a_task_whose_exec_never_exits_is_reported_once_aside_says_it_ended(self) -> None:
+        # #aside-route-asleep, #aside-route-done: from inspect, as for a task
+        # whose exec broke off; one that inspect does not yet show running, as
+        # just after its session is named, has not ended
+        self.stub_file("exec-hangs", "")
+        self.stub_file("starts-late", "")
+        self.stub_file("runs", "3")
+        self.stub_file("answer", "Added it.\nDone")
+        r = self.route("Add the fixture staging-db.", "--bound", "600", "--stall", "0.4")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "Added it.\nDone\n", "aside session ses_stub1\n"))
+        self.assertFalse((self.stub / "stopped").exists())
+        pid = (self.stub / "exec-hangs").read_text()
+        self.progressing(types.SimpleNamespace(pid=pid), lambda: not Path(f"/proc/{pid}/cwd").exists(), "the exec outlived its route")
+
     def test_a_task_unended_by_the_bound_is_stopped_and_not_reached(self) -> None:
         # #aside-route-asleep: past the bound the route stops its task, so a
         # message its sender sends again runs once
@@ -333,22 +352,26 @@ echo '{agent}'
         self.assertEqual(self.route("Add the fixture staging-db.").returncode, 0)
         return ((), "ses_stub2"), (("--answer", "ses_stub1"), "ses_stub1"), (("--service", "sure-tasks"), "ses_stub4")
 
-    def started_route(self, *args: str) -> subprocess.Popen:
+    def started_route(self, *args: str, message: str = "Add the fixture staging-db.") -> subprocess.Popen:
         """A route running apart, its message sent, in a group of its own."""
         p = subprocess.Popen([str(self.script), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, env=self.env, start_new_session=True)
         self.addCleanup(p.communicate)
         self.addCleanup(p.kill)
-        p.stdin.write("Add the fixture staging-db.")
-        p.stdin.close()
+        with contextlib.suppress(BrokenPipeError):  # one refused before it read its message
+            p.stdin.write(message)
+            p.stdin.close()
         p.stdin = None
         return p
 
-    def until(self, state, why: str) -> None:
-        deadline = time.monotonic() + 30
-        while not state():
-            self.assertLess(time.monotonic(), deadline, why)
-            time.sleep(0.02)
+    # A wait on a state of the route while it makes progress
+    # (octo-lite.spec.html#acceptance-test-wait-rule).
+    progressing, ran = test_herdr.HerdrWrapperTest.progressing, test_herdr.HerdrWrapperTest.ran
+
+    def ended(self, p: subprocess.Popen) -> tuple[str, str]:
+        """What the route printed, once it has ended."""
+        self.progressing(p, lambda: p.poll() is not None, "the route never ended")
+        return p.communicate()
 
     def test_a_route_told_to_end_stops_its_task_first_and_says_so(self) -> None:
         # #acceptance-aside-ended-early, #aside-route-ended: by its sender, a
@@ -361,7 +384,7 @@ echo '{agent}'
                 p = self.started_route(*args)
                 self.assertEqual(p.stderr.readline(), f"aside session {id}\n")
                 p.send_signal(signum)
-                out, err = p.communicate(timeout=30)
+                out, err = self.ended(p)
                 self.assertEqual(p.returncode, 128 + signum, out + err)
                 self.assertIn(f"told to end ({signum.name}) before its task {id} did, so the route stopped it", out)
                 self.assertEqual((self.stub / "stopped").read_text(), f"{id}\n")
@@ -373,11 +396,11 @@ echo '{agent}'
         p = self.started_route()
         p.stderr.readline()
         p.send_signal(signal.SIGTERM)
-        self.until((self.stub / "stopping").exists, "the route never stopped its task")
+        self.progressing(p, (self.stub / "stopping").exists, "the route never stopped its task")
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             os.killpg(p.pid, signum)
         self.stub_file("stop", "")
-        out, err = p.communicate(timeout=30)
+        out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertIn("so the route stopped it", out)
         self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
@@ -388,29 +411,53 @@ echo '{agent}'
         p = self.started_route()
         p.stderr.readline()
         p.send_signal(signal.SIGTERM)
-        out, err = p.communicate(timeout=30)
+        out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertIn("ses_stub1", out)
         self.assertIn("the route could not stop it", out)
+
+    def test_closing_the_tab_of_a_route_told_to_end_breaks_no_stop(self) -> None:
+        # #aside-route-ended: herdr-close ends every process its tab tags, and
+        # a hangup of the route's terminal may come first
+        self.stub_file("runs", "-1")
+        self.stub_file("stop-waits", "")
+        self.in_herdr("wL:p2", "ann9-label", f"test-{uuid.uuid4().hex}")
+        (self.tmp / "herdr-bin/herdr").write_text("#!/bin/sh\necho '{}'\n")  # its close succeeds
+        tab = f"wL:t-{uuid.uuid4().hex}"
+        closer = {**self.env, "TMPDIR": str(self.tmp), "HERDR_PANE_ID": "wL:p9", "HERDR_TAB_ID": "wL:t9",
+                  "PATH": f"{self.tmp / 'herdr-bin'}:{os.environ['PATH']}"}  # the box's own jq
+        self.env.update(HERDR_TAB_ID=tab, HERDR_WORKSPACE_ID="wL")
+        p = self.started_route()
+        p.stderr.readline()
+        p.send_signal(signal.SIGHUP)
+        self.progressing(p, (self.stub / "stopping").exists, "the route never stopped its task")
+        r = subprocess.run([str(ROOT / "skills/herdr-comms/assets/herdr-close"), tab], env=closer,
+                           capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout)["close_rc"], 0, r.stderr)
+        self.stub_file("stop", "")
+        out, err = self.ended(p)
+        self.assertEqual(p.returncode, 128 + signal.SIGHUP, out + err)
+        self.assertIn("so the route stopped it", out)
+        self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
 
     def test_a_route_told_to_end_as_its_task_starts_stops_the_task(self) -> None:
         # #aside-route-ended: Aside has the task, and its session is not yet named
         self.stub_file("runs", "-1")
         self.stub_file("names-late", "")
         p = self.started_route()
-        self.until((self.stub / "tasks/1.args").exists, "the task never started")
+        self.progressing(p, (self.stub / "tasks/1.args").exists, "the task never started")
         p.send_signal(signal.SIGTERM)
         self.stub_file("name", "")
-        out, err = p.communicate(timeout=30)
+        out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertIn("so the route stopped it", out)
         self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
         # one never named ends within timeout's 10 s all the same, saying so
         (self.stub / "name").unlink()
         p = self.started_route()
-        self.until((self.stub / "tasks/2.args").exists, "the task never started")
+        self.progressing(p, (self.stub / "tasks/2.args").exists, "the task never started")
         p.send_signal(signal.SIGTERM)
-        out, err = p.communicate(timeout=30)
+        out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertIn("before Aside named its task", out)
 
@@ -418,9 +465,9 @@ echo '{agent}'
         # #aside-route-ended
         self.stub_file("offline", "1000000")
         p = self.started_route()
-        self.until(lambda: (self.stub / "offline").read_text() != "1000000", "the route never looked for the Mac")
+        self.progressing(p, lambda: (self.stub / "offline").read_text() != "1000000", "the route never looked for the Mac")
         p.send_signal(signal.SIGTERM)
-        out, err = p.communicate(timeout=30)
+        out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertIn("nothing was sent", out)
         self.assertEqual(self.tasks(), [])
@@ -448,7 +495,7 @@ printf '%s\\n' "$1" "$2" > {self.said}/$$.new && mv {self.said}/$$.new {self.sai
     def sent(self) -> list[str]:
         return [file.read_text() for file in self.said.glob("*.sent")]
 
-    STALL = ("--bound", "50", "--stall", "0.4")
+    STALL = ("--bound", "600", "--stall", "0.4")
 
     def test_a_task_not_moving_is_told_its_sender_once_and_never_stopped(self) -> None:
         # #acceptance-aside-stuck, #acceptance-aside-slow-human,
@@ -469,7 +516,8 @@ printf '%s\\n' "$1" "$2" > {self.said}/$$.new && mv {self.said}/$$.new {self.sai
         self.assertRegex(text, r"`kill \d+`")
         self.assertEqual(r.stderr.count("has not moved for"), 1, r.stderr)
         pid = (self.script.parents[1] / "skills/herdr-comms/assets/herdr-say.pid").read_text().strip()
-        self.until(lambda: not Path(f"/proc/{pid}/cwd").exists(), "the send outlived its route")
+        self.progressing(types.SimpleNamespace(pid=pid), lambda: not Path(f"/proc/{pid}/cwd").exists(),
+                         "the send outlived its route")
 
     def test_a_task_that_moves_again_is_told_of_again(self) -> None:
         # #aside-route-stuck: once until the task moves again
@@ -477,11 +525,11 @@ printf '%s\\n' "$1" "$2" > {self.said}/$$.new && mv {self.said}/$$.new {self.sai
         self.stub_file("runs", "-1")
         self.stub_file("still", "0")
         p = self.started_route(*self.STALL)
-        self.until(lambda: len(self.sent()) == 1, "the sender was never told")
+        self.progressing(p, lambda: len(self.sent()) == 1, "the sender was never told")
         self.stub_file("still", "7")
-        self.until(lambda: len(self.sent()) == 2, "the sender was not told again")
+        self.progressing(p, lambda: len(self.sent()) == 2, "the sender was not told again")
         p.send_signal(signal.SIGTERM)
-        p.communicate(timeout=30)
+        self.ended(p)
 
     def test_a_task_that_moves_or_whose_mac_sleeps_is_told_no_one(self) -> None:
         # #aside-route-stuck: one moves at each look; the other's Mac is asleep
@@ -516,11 +564,11 @@ printf '%s\\n' "$1" "$2" > {self.said}/$$.new && mv {self.said}/$$.new {self.sai
         self.stub_file("runs", "-1")
         self.stub_file("still", "")
         p = self.started_route(*self.STALL)
-        self.until(self.sent, "the sender was never told")
+        self.progressing(p, self.sent, "the sender was never told")
         lines = [p.stderr.readline() for _ in range(3)]
         self.assertIn("herdr-say: wL:p2 is blocked", lines[2])
         subprocess.run(re.search(r"`(kill \d+)`", self.sent()[0])[1], shell=True, check=True)
-        out, err = p.communicate(timeout=30)
+        out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
 

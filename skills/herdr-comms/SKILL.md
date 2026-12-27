@@ -512,6 +512,7 @@ line naming NAME and the stop:
 herdr-await: NAME stop=STATE seq=N                     stopped in STATE at Herdr's state_change_seq N
 herdr-await: NAME stop=stalled (ERROR: TEXT)           its turn ended on an API error
 herdr-await: NAME stop=long-turn (STATE for N min) seq=N   still in one state, for an hour or more
+herdr-await: NAME stop=blocked (message not yet taken in) seq=N   on interactive input, MESSAGE still queued
 herdr-await: NAME stop=gone (REASON)                   Herdr's error code, or the wait's exit
 herdr-await: NAME stop=send-failed (herdr-say exit RC: ERROR)   the send did not exit 0; no wait ran
 ```
@@ -532,9 +533,10 @@ later, so only an agent that exited or a tab that closed ends it as gone.
 An agent working, or going on by itself as above, that stays in one state for
 an hour (`HERDR_AWAIT_LONG_TURN`, seconds, sets another bound) ends the wait as
 `long-turn`, touching nothing of the agent's. A MESSAGE still queued behind
-that turn is named on the line, `message not yet taken in`, and still goes in
-once the turn takes it; a send that fails after that is told to you as a
-message, `stop=send-failed`, on Claude too.
+that turn, or behind the interactive input NAME is blocked on, is named on the
+line, `message not yet taken in`, and still goes in once NAME takes it; a send
+that fails after that is told to you as a message, `stop=send-failed`, on
+Claude too.
 
 A Claude caller runs it with its Bash tool in the background
 (`run_in_background`), its description naming NAME, and asks for nothing
@@ -581,8 +583,8 @@ task's output), then its screen with `herdr agent read <name>`.
   its `stop=send-failed` means it is blocked.
 - `stop=long-turn`: read its screen. Real work, such as a suite, a lock queue,
   or a long read: `herdr-await --since <seq> <name>`, a whole new bound. Hung on
-  a dead command: recover it as your role contract says. Never send the message
-  again when the line says it is not yet taken in.
+  a dead command: recover it as your role contract says.
+- `message not yet taken in` on the line: never send that message again.
 - Still at its task: `herdr-await --since <seq> <name>`, `<seq>` the one the
   stop line named, so you wake only once it has worked and stopped again, even
   if it did so before that wait starts.
