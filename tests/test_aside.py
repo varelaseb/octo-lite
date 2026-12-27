@@ -13,6 +13,7 @@ import pty
 import pwd
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -88,9 +89,10 @@ class RouteTest(StubCase):
             'status = "done"\n\n[aside]\nhost = "stub-mac"\ndoor = "agent@box.example"\n')
         self.env["XDG_STATE_HOME"] = str(state)
         self.state = state / "octo-lite"
+        self.script = ROUTE
 
     def route(self, message: str, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([str(ROUTE), *args], input=message, capture_output=True, text=True,
+        return subprocess.run([str(self.script), *args], input=message, capture_output=True, text=True,
                               env=self.env, timeout=60)
 
     def in_herdr(self, pane: str, name: str, session: str | None = None) -> None:
@@ -333,7 +335,7 @@ echo '{agent}'
 
     def started_route(self, *args: str) -> subprocess.Popen:
         """A route running apart, its message sent, in a group of its own."""
-        p = subprocess.Popen([str(ROUTE), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        p = subprocess.Popen([str(self.script), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              text=True, env=self.env, start_new_session=True)
         self.addCleanup(p.communicate)
         self.addCleanup(p.kill)
@@ -422,6 +424,105 @@ echo '{agent}'
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
         self.assertIn("nothing was sent", out)
         self.assertEqual(self.tasks(), [])
+
+    def in_pane(self, say: str = "") -> None:
+        """The route runs in a pane, from a clone whose herdr-say is a stub: it
+        records `<target>`, then the message, in `said`, a send a file; SAY is
+        shell it runs next."""
+        self.in_herdr("wL:p2", "ann9-label")
+        clone = self.tmp / "clone"
+        for path in ("scripts/octo-lite-aside-route", "scripts/octo-lite-state", "agents/parts/aside.md"):
+            (clone / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, clone / path)
+        stub = clone / "skills/herdr-comms/assets/herdr-say"
+        stub.parent.mkdir(parents=True)
+        self.said = self.tmp / "said"
+        self.said.mkdir()
+        stub.write_text(f"""#!/bin/sh
+printf '%s\\n' "$1" "$2" > {self.said}/$$.new && mv {self.said}/$$.new {self.said}/$$.sent
+{say}
+""")
+        stub.chmod(0o755)
+        self.script = clone / "scripts/octo-lite-aside-route"
+
+    def sent(self) -> list[str]:
+        return [file.read_text() for file in self.said.glob("*.sent")]
+
+    STALL = ("--bound", "50", "--stall", "0.4")
+
+    def test_a_task_not_moving_is_told_its_sender_once_and_never_stopped(self) -> None:
+        # #acceptance-aside-stuck, #acceptance-aside-slow-human,
+        # #aside-route-stuck: 30 looks, a twentieth of a second or more apart,
+        # outlast the progress bound three times over, the exec holding on
+        # throughout; the send holds, as herdr-say's may for hours, and holds
+        # neither the watch nor the route's end
+        self.in_pane("echo $$ > $0.pid; exec sleep 600")
+        for file, text in (("runs", "30"), ("still", ""), ("answer", "Added it.\nDone")):
+            self.stub_file(file, text)
+        r = self.route("Add the fixture staging-db.", *self.STALL)
+        self.assertEqual((r.returncode, r.stdout), (0, "Added it.\nDone\n"), r.stderr)
+        self.assertFalse((self.stub / "stopped").exists())
+        [message] = self.sent()
+        target, text = message.split("\n", 1)
+        self.assertEqual(target, "wL:p2")
+        self.assertIn("Aside's task ses_stub1 has not moved for", text)
+        self.assertRegex(text, r"`kill \d+`")
+        self.assertEqual(r.stderr.count("has not moved for"), 1, r.stderr)
+        pid = (self.script.parents[1] / "skills/herdr-comms/assets/herdr-say.pid").read_text().strip()
+        self.until(lambda: not Path(f"/proc/{pid}/cwd").exists(), "the send outlived its route")
+
+    def test_a_task_that_moves_again_is_told_of_again(self) -> None:
+        # #aside-route-stuck: once until the task moves again
+        self.in_pane()
+        self.stub_file("runs", "-1")
+        self.stub_file("still", "0")
+        p = self.started_route(*self.STALL)
+        self.until(lambda: len(self.sent()) == 1, "the sender was never told")
+        self.stub_file("still", "7")
+        self.until(lambda: len(self.sent()) == 2, "the sender was not told again")
+        p.send_signal(signal.SIGTERM)
+        p.communicate(timeout=30)
+
+    def test_a_task_that_moves_or_whose_mac_sleeps_is_told_no_one(self) -> None:
+        # #aside-route-stuck: one moves at each look; the other's Mac is asleep
+        # at every second look, so no two looks in a row find it unmoved
+        self.in_pane()
+        self.stub_file("runs", "30")
+        for files in ((), ("still", "inspects-fail")):
+            for file in files:
+                self.stub_file(file, "")
+            with self.subTest(files):
+                r = self.route("Add the fixture staging-db.", *self.STALL)
+                self.assertEqual((r.returncode, r.stdout), (0, "Done\n"), r.stderr)
+                self.assertEqual(self.sent(), [])
+                self.assertNotIn("has not moved", r.stderr)
+
+    def test_a_service_or_an_agent_outside_herdr_is_told_on_stderr_alone(self) -> None:
+        # #aside-route-stuck
+        self.in_pane()
+        self.stub_file("runs", "30")
+        self.stub_file("still", "")
+        r = self.route(self.JOB, *self.STALL, "--service", "sure-tasks")
+        self.assertEqual((r.returncode, r.stdout), (0, "Done\n"), r.stderr)
+        self.assertEqual(r.stderr.count("has not moved for"), 1, r.stderr)
+        del self.env["HERDR_PANE_ID"]
+        r = self.route("Add the fixture staging-db.", *self.STALL)
+        self.assertEqual(r.stderr.count("has not moved for"), 1, r.stderr)
+        self.assertEqual(self.sent(), [])
+
+    def test_the_command_the_sender_is_given_ends_the_route_and_its_task(self) -> None:
+        # #aside-route-stuck, #aside-route-ended; and a send that failed is said
+        self.in_pane("echo 'herdr-say: wL:p2 is blocked' >&2; exit 75")
+        self.stub_file("runs", "-1")
+        self.stub_file("still", "")
+        p = self.started_route(*self.STALL)
+        self.until(self.sent, "the sender was never told")
+        lines = [p.stderr.readline() for _ in range(3)]
+        self.assertIn("herdr-say: wL:p2 is blocked", lines[2])
+        subprocess.run(re.search(r"`(kill \d+)`", self.sent()[0])[1], shell=True, check=True)
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
+        self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
 
     def test_a_route_a_job_starts_with_no_home_runs_aside_in_the_users_home(self) -> None:
         # herdr-transport.spec.html#session-key: Aside's sign-in is under it

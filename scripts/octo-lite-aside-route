@@ -4,7 +4,7 @@ browser-job route (octo-lite.spec.html#gates-browser-job) on a box set up for
 Aside, linked at $XDG_STATE_HOME/octo-lite/browser-job by onboarding
 (install.spec.html#install-aside-route).
 
-  browser-job [--bound SECONDS] [--answer ID | --service NAME] < message
+  browser-job [--bound SECONDS] [--stall SECONDS] [--answer ID | --service NAME] < message
 
 It starts one Aside task on the human's Mac through Aside's relay, Remote
 Control, with the message, prints `aside session <id>` on standard error once
@@ -49,11 +49,20 @@ octo-lite-decision-check reads it as no decision.
 The Mac and this box's door address are the [aside] table onboarding records in
 the onboarding file beside the route (install.spec.html#install-aside-sign-in).
 A Mac asleep, or with Aside closed, Aside lists offline: the route waits for it,
-then starts the task. A task an exec breaks off, by the Mac's sleep or a
-dropped connection, it watches with `aside session inspect` until it ends.
+then starts the task, and watches it with `aside session inspect` until it ends,
+though an exec breaks off, by the Mac's sleep or a dropped connection.
 --bound bounds the whole wait, 12 hours by default, so an overnight sleep holds
 the message: past it, the route stops a task it started and reports that Aside
 could not be reached.
+
+A running task whose updatedAt, Aside's own record of its last change, stays the
+same for --stall seconds, 20 minutes by default, has not moved: stuck, or
+waiting on the human, which reads the same (aside.spec.html#aside-route-stuck).
+The route never stops it for that. It says so on standard error, and in a
+message by herdr-say to the pane it runs in, naming the task and the `kill` of
+this route that stops it, once until the task moves again; --service, or no
+agent's pane, gets the line alone. The time is this box's own, over inspects
+that succeed one after another: a failed one, the Mac asleep, starts it again.
 
 Told to end before its task does, by TERM, INT, or HUP, the route stops the
 task first and says so, or that it could not, naming the task
@@ -85,6 +94,7 @@ KEY = "~/.ssh/octo-lite-door"  # Aside's door key on the Mac, one for every box
 RUNNING = ("running", "suspended")
 ENDS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 STATE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "octo-lite-state")
+SAY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../skills/herdr-comms/assets/herdr-say")
 
 
 class Told(BaseException):
@@ -231,6 +241,7 @@ def verdict(answer):
 def main():
     parser = argparse.ArgumentParser(prog="browser-job", description="Send a job or a message to Aside.")
     parser.add_argument("--bound", type=float, default=12 * 3600, help="seconds to wait in all")
+    parser.add_argument("--stall", type=float, default=1200, help="seconds unmoved before the sender is told")
     sender_kind = parser.add_mutually_exclusive_group()
     sender_kind.add_argument("--answer", metavar="ID", help="answer the question that ended task ID, continuing it")
     sender_kind.add_argument("--service", metavar="NAME", help="send it as the box service NAME, whose task asks the human")
@@ -242,7 +253,7 @@ def main():
     if not message:
         parser.error("no message on standard input; nothing sent")
     deadline = time.monotonic() + bound
-    poll = min(60.0, max(0.05, bound / 20))
+    poll = min(60.0, max(0.05, min(bound, options.stall) / 20))
     state = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "octo-lite")
     try:
         rails = tomllib.load(open(f"{state}/onboarding.toml", "rb")).get("aside", {})
@@ -274,7 +285,7 @@ def main():
     # The exec that runs the task, None while none does; its reader sets the
     # task's id, named once that is known or never will be, and gone at its end.
     run, id, said, named, gone = None, None, [], None, None
-    told, starting = [], False
+    told, starting, sending = [], False, None
 
     def read(stderr):
         nonlocal id
@@ -328,18 +339,59 @@ def main():
             run.kill()
 
     def watch():
-        """The task once Aside says it ended; an inspect the Mac's sleep fails
-        is no end."""
-        gone.wait()
+        """The task once its exec has ended and Aside says it did too; an
+        inspect the Mac's sleep fails is no end."""
+        moved = since = None  # the task's last updatedAt, and when it was first seen; None until then
         while True:
-            seen = aside("session", "inspect", "--host", host, "--json", id)
-            if not seen.returncode:
+            over = gone.is_set()
+            seen = aside("session", "inspect", "--host", host, "--json", id, within=60)
+            now = time.monotonic()
+            if seen.returncode:
+                since = None
+            else:
                 task = json.loads(seen.stdout)
-                if task["session"].get("status") not in RUNNING:
+                running = task["session"].get("status") in RUNNING
+                if over and not running:
                     return task
-            if time.monotonic() + poll > deadline:
+                at = task["session"].get("updatedAt")
+                if at != moved:
+                    hush()  # a message still held is no longer so
+                    moved, since, warned = at, now, False
+                elif since is None or not running or not at:
+                    since = now
+                elif now - since >= options.stall and not warned:
+                    warned = True
+                    warn(round((now - since) / 60))
+            if now + poll > deadline:
                 unreached(f"its task {id} had not ended, {stop(60)},")
-            time.sleep(poll)
+            time.sleep(poll) if over else gone.wait(poll)
+
+    def warn(minutes):
+        """Tell the sender its task has not moved, beside the watch, as
+        herdr-say may hold for hours."""
+        nonlocal sending
+        text = (f"Aside's task {id} has not moved for {minutes} min: it is stuck, or waiting on the human."
+                f" The route waits on; if it is stuck, end the route, which stops the task: `kill {os.getpid()}`")
+        print(text, file=sys.stderr, flush=True)
+        if name:
+            sending = subprocess.Popen([SAY, os.environ["HERDR_PANE_ID"], text], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+            threading.Thread(target=heard, args=(sending,), daemon=True).start()
+
+    def heard(send):
+        error = send.communicate()[1]
+        if send.returncode and send is sending:
+            print(f"The sender was not told: {first_line(error)}", file=sys.stderr, flush=True)
+
+    def hush():
+        """End a message still held."""
+        nonlocal sending
+        send, sending = sending, None
+        if send and send.poll() is None:
+            try:
+                os.killpg(send.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass  # it just ended
 
     def tell(signum, _):
         heed(lambda *_: None)  # a second signal breaks no stop
@@ -380,6 +432,8 @@ def main():
             say(f"{report}before its task {id} did, {stop(by - time.monotonic())}.", 128 + why)
         say(f"{report}before Aside named its task, and interrupted its start: look on the Mac for a task it may"
             " have started before you send the message again.", 128 + why)
+    finally:
+        hush()
     answer = (task.get("answer") or "").strip()
     if task.get("error"):
         answer += f"\n\nAside's error: {task['error']}"

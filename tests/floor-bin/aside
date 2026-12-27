@@ -16,8 +16,9 @@ that, and where it records what it was asked:
                more inspects
   runs         N: exec stays on its task, which runs for N more inspects, -1
                without end
-  still        present: a running task's updatedAt never moves, as a hung
-               one's; else each inspect finds it moved
+  still        a running task's updatedAt never moves while this holds the same,
+               as a hung one's, or one waiting on the human; else each inspect
+               finds it moved
   inspects-fail  present: every second inspect fails, as with the Mac asleep
   names-late   present: exec has its task, and prints its session once `name`
                exists
@@ -143,7 +144,7 @@ if args[:2] == ["session", "inspect"]:
     if fails:
         fail(OFFLINE)
     done = shown != "running"
-    moved = 0 if read("still") is not None else state["inspects"]
+    moved = int(read("still", state["inspects"]) or 0)
     print(json.dumps({"session": {"id": id, "status": shown,
                                   "updatedAt": f"2026-12-27T19:{moved // 60 % 60:02}:{moved % 60:02}.000Z"},
                       "answer": answer if done else None, "error": None}))
