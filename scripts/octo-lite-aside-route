@@ -55,9 +55,16 @@ dropped connection, it watches with `aside session inspect` until it ends.
 the message: past it, the route stops a task it started and reports that Aside
 could not be reached.
 
+Told to end before its task does, by TERM, INT, or HUP, the route stops the
+task first and says so, or that it could not, naming the task
+(aside.spec.html#aside-route-ended): the whole stop ends within the 10 seconds
+`timeout -k 10s` gives it. A signal it was started ignoring, as nohup's HUP,
+ends nothing. A signal while the Mac is offline sends nothing.
+
 Exit: 0 done; 1 not done, the report saying why, a question, the report saying
 how to answer it, or Aside refusing the task, its error the report; 2 bad
-usage; 75 Aside not reached within the bound.
+usage; 75 Aside not reached within the bound; 128 and the signal's number when
+told to end before the task did.
 """
 import argparse
 import glob
@@ -65,16 +72,23 @@ import json
 import os
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from datetime import datetime, timezone
 
 KEY = "~/.ssh/octo-lite-door"  # Aside's door key on the Mac, one for every box
 RUNNING = ("running", "suspended")
+ENDS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 STATE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "octo-lite-state")
+
+
+class Told(BaseException):
+    """A signal told the route to end."""
 
 
 def say(report, code):
@@ -82,8 +96,15 @@ def say(report, code):
     sys.exit(code)
 
 
-def aside(*args):
-    return subprocess.run(["aside", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+def aside(*args, within=None):
+    """One call of Aside's tool, in a session of its own, so a signal to the
+    route's whole group ends no stop; a call unanswered within WITHIN seconds
+    failed."""
+    try:
+        return subprocess.run(["aside", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              start_new_session=True, timeout=within)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", f"no answer within {within:.0f}s")
 
 
 def first_line(text):
@@ -214,6 +235,8 @@ def main():
     sender_kind.add_argument("--answer", metavar="ID", help="answer the question that ended task ID, continuing it")
     sender_kind.add_argument("--service", metavar="NAME", help="send it as the box service NAME, whose task asks the human")
     options = parser.parse_args()
+    # A job may start with none: the user's own then (herdr-transport.spec.html#session-key).
+    os.environ.setdefault("HOME", os.path.expanduser("~"))
     bound = options.bound
     message = sys.stdin.read().strip()
     if not message:
@@ -248,47 +271,115 @@ def main():
                 return bool(mac.get("online") and mac.get("remoteControlEnabled", True))
         say(f"Aside lists no Mac {host}; fix: install-octo-lite --onboard", 1)
 
-    def start():
-        """Start the task, or continue it, printing its session once it starts;
-        its id, or Aside's error."""
-        remaining = max(1, int(deadline - time.monotonic()))
-        run = subprocess.Popen(["aside", *command, "--timeout", f"{remaining}s"], stdin=subprocess.PIPE,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        run.stdin.write(text)
-        run.stdin.close()
-        id, said = None, []
-        for line in run.stderr:
+    # The exec that runs the task, None while none does; its reader sets the
+    # task's id, named once that is known or never will be, and gone at its end.
+    run, id, said, named, gone = None, None, [], None, None
+    told, starting = [], False
+
+    def read(stderr):
+        nonlocal id
+        for line in stderr:
             line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
             started = re.search(r"(?:created new|continuing existing) session: (\S+)", line)
             if started and not id:
                 id = started[1]
-                print(f"aside session {id}", file=sys.stderr, flush=True)
+                named.set()
             elif line:
                 said.append(line)
-        run.wait()
-        return id, " ".join(said) or f"aside {command[0]} exited {run.returncode}"
+        gone.set()
+        named.set()
 
-    while True:
-        if online():
-            id, said = start()
-            if id:
-                break
+    def start():
+        """Start the task, or continue it, printing its session once it starts;
+        None then, else Aside's error."""
+        nonlocal run, named, gone, starting
+        said.clear()
+        named, gone = threading.Event(), threading.Event()
+        remaining = max(1, int(deadline - time.monotonic()))
+        starting = True  # a signal waits until the exec it must end is known
+        run = subprocess.Popen(["aside", *command, "--timeout", f"{remaining}s"], stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        threading.Thread(target=read, args=(run.stderr,), daemon=True).start()
+        starting = False
+        if told:
+            raise Told(told[0])
+        run.stdin.write(text)
+        run.stdin.close()
+        named.wait()
+        if id:
+            return print(f"aside session {id}", file=sys.stderr, flush=True)
+        code = run.wait()
+        run = None
+        return " ".join(said) or f"aside {command[0]} exited {code}"
+
+    def stop(within):
+        """Stop the task and end its exec: what became of it, for a report."""
+        stopped = aside("session", "stop", "--host", host, id, within=within)
+        end_exec()
+        return ("so the route stopped it" if not stopped.returncode else
+                f"and the route could not stop it ({first_line(stopped.stderr)}): it may still run on the Mac"
+                f" until you run `aside session stop --host {host} {id}`")
+
+    def end_exec():
+        run.terminate()  # Aside's exec interrupts a task it still runs
+        try:
+            run.wait(1)
+        except subprocess.TimeoutExpired:
+            run.kill()
+
+    def watch():
+        """The task once Aside says it ended; an inspect the Mac's sleep fails
+        is no end."""
+        gone.wait()
+        while True:
+            seen = aside("session", "inspect", "--host", host, "--json", id)
+            if not seen.returncode:
+                task = json.loads(seen.stdout)
+                if task["session"].get("status") not in RUNNING:
+                    return task
+            if time.monotonic() + poll > deadline:
+                unreached(f"its task {id} had not ended, {stop(60)},")
+            time.sleep(poll)
+
+    def tell(signum, _):
+        heed(lambda *_: None)  # a second signal breaks no stop
+        told.append(signum)
+        if not starting:
+            raise Told(signum)
+
+    def heed(handler):
+        for signum in ENDS:
+            if signal.getsignal(signum) != signal.SIG_IGN:
+                signal.signal(signum, handler)
+
+    try:
+        heed(tell)
+        while True:
             if online():
-                say(said, 1)
-        if time.monotonic() + poll > deadline:
-            unreached(f"its Mac {host} stayed offline, asleep or with Aside closed, and the message was not sent")
-        time.sleep(poll)
-    # The task ends when Aside says so; an inspect the Mac's sleep fails is no end.
-    while True:
-        seen = aside("session", "inspect", "--host", host, "--json", id)
-        if not seen.returncode:
-            task = json.loads(seen.stdout)
-            if task["session"].get("status") not in RUNNING:
-                break
-        if time.monotonic() + poll > deadline:
-            aside("session", "stop", "--host", host, id)
-            unreached(f"its task {id} had not ended, so the route stopped it")
-        time.sleep(poll)
+                refused = start()
+                if not refused:
+                    break
+                if online():
+                    say(refused, 1)
+            if time.monotonic() + poll > deadline:
+                unreached(f"its Mac {host} stayed offline, asleep or with Aside closed, and the message was not sent")
+            time.sleep(poll)
+        task = watch()
+        heed(lambda *_: None)  # the report is due
+    except Told as why:
+        by = time.monotonic() + 8
+        why = signal.Signals(why.args[0])
+        report = f"Aside's route was told to end ({why.name}) "
+        if not run:
+            say(f"{report}before its Mac {host} was online: nothing was sent.", 128 + why)
+        named.wait(3)
+        if not id:
+            end_exec()
+            gone.wait(1)
+        if id:
+            say(f"{report}before its task {id} did, {stop(by - time.monotonic())}.", 128 + why)
+        say(f"{report}before Aside named its task, and interrupted its start: look on the Mac for a task it may"
+            " have started before you send the message again.", 128 + why)
     answer = (task.get("answer") or "").strip()
     if task.get("error"):
         answer += f"\n\nAside's error: {task['error']}"

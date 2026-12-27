@@ -13,6 +13,7 @@ import pty
 import pwd
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import tempfile
@@ -318,11 +319,115 @@ echo '{agent}'
     def test_a_task_unended_by_the_bound_is_stopped_and_not_reached(self) -> None:
         # #aside-route-asleep: past the bound the route stops its task, so a
         # message its sender sends again runs once
-        self.stub_file("never-ends", "")
+        self.stub_file("runs", "-1")
         r = self.route("Add the fixture staging-db.", "--bound", "2")
         self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
         self.assertIn("Aside could not be reached: its task ses_stub1 had not ended", r.stdout)
         self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
+
+    def forms(self):
+        """The route's arguments for a new task, an answer that continues one,
+        and a box service's task, each form with the session its task has."""
+        self.assertEqual(self.route("Add the fixture staging-db.").returncode, 0)
+        return ((), "ses_stub2"), (("--answer", "ses_stub1"), "ses_stub1"), (("--service", "sure-tasks"), "ses_stub4")
+
+    def started_route(self, *args: str) -> subprocess.Popen:
+        """A route running apart, its message sent, in a group of its own."""
+        p = subprocess.Popen([str(ROUTE), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=self.env, start_new_session=True)
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        p.stdin.write("Add the fixture staging-db.")
+        p.stdin.close()
+        p.stdin = None
+        return p
+
+    def until(self, state, why: str) -> None:
+        deadline = time.monotonic() + 30
+        while not state():
+            self.assertLess(time.monotonic(), deadline, why)
+            time.sleep(0.02)
+
+    def test_a_route_told_to_end_stops_its_task_first_and_says_so(self) -> None:
+        # #acceptance-aside-ended-early, #aside-route-ended: by its sender, a
+        # time limit, or its terminal's close
+        forms = self.forms()
+        self.stub_file("runs", "-1")
+        for (args, id), signum in zip(forms, (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)):
+            with self.subTest(args):
+                (self.stub / "stopped").unlink(missing_ok=True)
+                p = self.started_route(*args)
+                self.assertEqual(p.stderr.readline(), f"aside session {id}\n")
+                p.send_signal(signum)
+                out, err = p.communicate(timeout=30)
+                self.assertEqual(p.returncode, 128 + signum, out + err)
+                self.assertIn(f"told to end ({signum.name}) before its task {id} did, so the route stopped it", out)
+                self.assertEqual((self.stub / "stopped").read_text(), f"{id}\n")
+
+    def test_a_second_signal_breaks_no_stop(self) -> None:
+        # #aside-route-ended: timeout signals its command, then its whole group
+        self.stub_file("runs", "-1")
+        self.stub_file("stop-waits", "")
+        p = self.started_route()
+        p.stderr.readline()
+        p.send_signal(signal.SIGTERM)
+        self.until((self.stub / "stopping").exists, "the route never stopped its task")
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            os.killpg(p.pid, signum)
+        self.stub_file("stop", "")
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
+        self.assertIn("so the route stopped it", out)
+        self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
+
+    def test_a_stop_that_fails_as_the_route_ends_names_the_session(self) -> None:
+        self.stub_file("runs", "-1")
+        self.stub_file("stop-fails", "")
+        p = self.started_route()
+        p.stderr.readline()
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
+        self.assertIn("ses_stub1", out)
+        self.assertIn("the route could not stop it", out)
+
+    def test_a_route_told_to_end_as_its_task_starts_stops_the_task(self) -> None:
+        # #aside-route-ended: Aside has the task, and its session is not yet named
+        self.stub_file("runs", "-1")
+        self.stub_file("names-late", "")
+        p = self.started_route()
+        self.until((self.stub / "tasks/1.args").exists, "the task never started")
+        p.send_signal(signal.SIGTERM)
+        self.stub_file("name", "")
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
+        self.assertIn("so the route stopped it", out)
+        self.assertEqual((self.stub / "stopped").read_text(), "ses_stub1\n")
+        # one never named ends within timeout's 10 s all the same, saying so
+        (self.stub / "name").unlink()
+        p = self.started_route()
+        self.until((self.stub / "tasks/2.args").exists, "the task never started")
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
+        self.assertIn("before Aside named its task", out)
+
+    def test_a_route_told_to_end_while_the_mac_sleeps_sends_nothing(self) -> None:
+        # #aside-route-ended
+        self.stub_file("offline", "1000000")
+        p = self.started_route()
+        self.until(lambda: (self.stub / "offline").read_text() != "1000000", "the route never looked for the Mac")
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, out + err)
+        self.assertIn("nothing was sent", out)
+        self.assertEqual(self.tasks(), [])
+
+    def test_a_route_a_job_starts_with_no_home_runs_aside_in_the_users_home(self) -> None:
+        # herdr-transport.spec.html#session-key: Aside's sign-in is under it
+        del self.env["HOME"]
+        self.assertEqual(self.route("Add the fixture staging-db.").returncode, 0)
+        self.assertEqual((self.stub / "home").read_text(), pwd.getpwuid(os.getuid()).pw_dir)
 
     def test_a_box_not_set_up_or_refused_by_aside_names_the_fix(self) -> None:
         self.stub_file("signed-out", "")

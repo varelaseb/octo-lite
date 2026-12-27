@@ -14,9 +14,19 @@ that, and where it records what it was asked:
   answer.N     the answer the Nth prompt ends its task with, over answer
   broken       N: exec breaks off once its task starts, which then runs for N
                more inspects
-  never-ends   present: a task never ends
+  runs         N: exec stays on its task, which runs for N more inspects, -1
+               without end
+  still        present: a running task's updatedAt never moves, as a hung
+               one's; else each inspect finds it moved
+  inspects-fail  present: every second inspect fails, as with the Mac asleep
+  names-late   present: exec has its task, and prints its session once `name`
+               exists
+  stop-waits   present: a `session stop` writes `stopping`, then stops the task
+               once `stop` exists
+  stop-fails   present: a `session stop` fails
   tasks/N      the Nth prompt, from an exec's or a `session resume`'s standard
                input; tasks/N.args its arguments
+  home         the HOME the last prompt's call had
   stopped      each session `session stop` stopped, one a line
 `session resume <id>` runs as an exec of that session, as Aside's does; a
 session no exec started it refuses.
@@ -46,7 +56,14 @@ def read(name, default=None):
 def write(name, text):
     if stub:
         (stub / name).parent.mkdir(parents=True, exist_ok=True)
-        (stub / name).write_text(text)
+        new = stub / f"{Path(name).name}.{os.getpid()}.new"  # whole at once: exec and inspect read what the other writes
+        new.write_text(text)
+        new.rename(stub / name)
+
+
+def until(name):
+    while not (stub / name).exists():
+        time.sleep(0.05)
 
 
 def option(name):
@@ -88,20 +105,26 @@ if args[:1] == ["exec"] or resume:
     prompt = sys.stdin.read()
     n = len([p for p in (stub / "tasks").glob("*") if p.suffix != ".args"]) + 1 if stub and (stub / "tasks").exists() else 1
     write(f"tasks/{n}", prompt)
+    write("home", os.environ.get("HOME", "unset"))
     write(f"tasks/{n}.args", json.dumps(args))
     id = args[2] if resume else f"ses_stub{n}"
-    print(f"{'continuing existing' if resume else 'created new'} session: {id}", file=sys.stderr, flush=True)
     answer = read(f"answer.{n}", answer)
-    broken = int(read("broken", "0") or 0)
-    if read("never-ends") is not None:
-        write(session(id), json.dumps({"status": "running", "left": -1, "answer": answer}))
-        timeout = option("--timeout")
-        time.sleep(float(timeout.rstrip("s")) if timeout else 0)
-        fail(f"Error: Stopped waiting after {timeout}; session {id} keeps running.")
+    broken, runs = int(read("broken", "0") or 0), int(read("runs", "0") or 0)
+    write(session(id), json.dumps({"status": "running" if broken or runs else "idle", "left": broken or runs,
+                                   "answer": answer}))
+    if read("names-late") is not None:
+        until("name")
+    print(f"{'continuing existing' if resume else 'created new'} session: {id}", file=sys.stderr, flush=True)
     if broken:
-        write(session(id), json.dumps({"status": "running", "left": broken, "answer": answer}))
         fail("Error: The connection to the remote host was lost.")
-    write(session(id), json.dumps({"status": "idle", "left": 0, "answer": answer}))
+    timeout = option("--timeout")
+    ends = time.monotonic() + float(timeout.rstrip("s")) if timeout else float("inf")
+    while (status := json.loads(read(session(id)))["status"]) == "running":
+        if time.monotonic() > ends:
+            fail(f"Error: Stopped waiting after {timeout}; session {id} keeps running.")
+        time.sleep(0.05)
+    if status == "interrupted":
+        fail("Error: The session was interrupted.")
     print(answer)
     sys.exit(0)
 
@@ -109,19 +132,30 @@ if args[:2] == ["session", "inspect"]:
     id = args[-1]
     state = json.loads(read(session(id), json.dumps({"status": "idle", "left": 0})))
     answer = state.get("answer", answer)
+    state["inspects"] = state.get("inspects", 0) + 1
+    shown = state["status"]
+    fails = read("inspects-fail") is not None and shown == "running" and state["inspects"] % 2 == 0
     if state["left"] > 0:
         state["left"] -= 1
         if not state["left"]:
             state["status"] = "idle"
-        write(session(id), json.dumps(state))
-        state["status"] = "running"
-    done = state["status"] != "running"
-    print(json.dumps({"session": {"id": id, "status": state["status"]},
+    write(session(id), json.dumps(state))
+    if fails:
+        fail(OFFLINE)
+    done = shown != "running"
+    moved = 0 if read("still") is not None else state["inspects"]
+    print(json.dumps({"session": {"id": id, "status": shown,
+                                  "updatedAt": f"2026-12-27T19:{moved // 60 % 60:02}:{moved % 60:02}.000Z"},
                       "answer": answer if done else None, "error": None}))
     sys.exit(0)
 
 if args[:2] == ["session", "stop"]:
     id = args[-1]
+    if read("stop-fails") is not None:
+        fail(OFFLINE)
+    if read("stop-waits") is not None:
+        write("stopping", "")
+        until("stop")
     write("stopped", read("stopped", "") + id + "\n")
     write(session(id), json.dumps({"status": "interrupted", "left": 0}))
     print(f"Stopped session {id} (interrupted)")
