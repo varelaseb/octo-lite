@@ -91,6 +91,17 @@ name_for() {
   done
   return 1
 }
+# The name of the file herdr-spawn generates to hand agent $1, on $2, agy or
+# codex, what it starts with, and that file's path: AGY's main-agent file, or
+# Codex's profile. herdr-spawn writes it, herdr-close removes it
+# (herdr-transport.spec.html#transport-spawn-bare).
+agent_key() { printf 'octo-lite-%s-%s' "$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)" "$1"; }
+agent_file() {
+  case "$2" in
+    agy) printf '%s\n' "$HOME/.gemini/config/agents/$(agent_key "$1").md" ;;
+    codex) printf '%s\n' "$HOME/.codex/$(agent_key "$1").config.toml" ;;
+  esac
+}
 # The folders live processes have as their working folder or TMPDIR, one per
 # line, each with its process's pid after a tab.
 in_use() {

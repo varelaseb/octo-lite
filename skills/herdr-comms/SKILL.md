@@ -70,8 +70,9 @@ main-agent file in `~/.gemini/config/agents/` carrying `every-role.md`, its
 scratch path, any operating model, and the role contract body stripped of
 Claude frontmatter, launched with `--dangerously-skip-permissions --model ... --agent`.
 Codex has no custom-agent file, so the contract at `~/.claude/agents/ROLE.md`
-is passed as `-c developer_instructions=...`. It binds at the developer layer
-and the agent waits for its brief; a contract sent as a prompt is worked as a
+is the `developer_instructions` of a profile of the agent's own, generated as
+AGY's file is, `~/.codex/octo-lite-SESSION-NAME.config.toml`, launched with
+`-p octo-lite-SESSION-NAME`. It binds at the developer layer and the agent waits for its brief; a contract sent as a prompt is worked as a
 task. Pi has neither, so it gets the contract file through
 `--append-system-prompt FILE`. The output reports `contract=` so a silent miss
 is visible.
@@ -80,8 +81,8 @@ Every start, resume, and reload, under any role or none, also hands the agent
 octo-lite's every-role part, `agents/parts/every-role.md` in the clone
 `herdr-spawn` runs from (`spec/domains/herdr-transport.spec.html#roles-every-role`),
 ahead of any operating model and by the same hand-over: Claude first in its one
-temporary `--append-system-prompt-file`, Codex first in `developer_instructions`,
-pi as the first `--append-system-prompt FILE`.
+temporary `--append-system-prompt-file`, Codex first in its profile's
+`developer_instructions`, pi as the first `--append-system-prompt FILE`.
 
 `--operating-model FILE` is optional: which model the spawn hands, and which
 given file it keeps, follow
@@ -90,7 +91,7 @@ The agent gets the file's text as origin's `main` holds it now, fetched by the
 spawn; stderr says when that fetch fails, when the file is handed as its clone
 changed it, and when no model is handed, with the command that records one.
 Claude gets it after the part in that one file, Codex gets it ahead of the
-contract in `developer_instructions`, pi gets `--append-system-prompt FILE`, a
+contract in its profile, pi gets `--append-system-prompt FILE`, a
 copy in its scratch folder, ahead of the contract's. The output's `operating_model=` names the one handed,
 or `none`.
 
@@ -120,7 +121,9 @@ those leave to the caller:
 - The dialog is answered at the **pane**, never blindly. A blocked agent refuses
   agent-level input, and the highlighted row may be `No, exit`, where a bare
   Enter kills the agent being spawned. The selection is moved onto the trust
-  option and verified before confirming.
+  option and verified before confirming. Codex's review of new or changed hooks
+  is answered only by going on without trusting them, else the spawn fails
+  naming it (`spec/domains/herdr-transport.spec.html#transport-spawn-fail`).
 
 Any failure closes the tab, so a failed spawn never leaves an orphan.
 
@@ -451,8 +454,9 @@ no failure. Send it with
 exits 1 or prints nothing (a parked, closed, Codex, or pi agent; `herdr-say`
 resumes a parked one), when Claude reports it undelivered (as when the receiver
 refuses it), or when a later `[Cross-session delivery notice]` says it was
-held, denied, or expired. A native send counted as sent is sent again only on
-such a later notice, so no report arrives twice. If it is lost anyway (timed
+denied or expired. A native send counted as sent is sent again only on
+such a later notice, so no report arrives twice. One a notice says is held
+waits at the receiver for approval: never send it again while it is held. If it is lost anyway (timed
 out and never delivered, unread by a receiver that exits, or spent by a turn
 that dies on a rate limit), a lost result is read from the sender's pane when the owner's wait on it ends
 (`spec/domains/herdr-transport.spec.html#roles-goal`).

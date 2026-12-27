@@ -120,6 +120,18 @@ echo "$*" >>"$FAKE_LOG"
 sub="$1 ${2:-}"
 
 dialog_state() { [[ -f "$FAKE_DIALOG" ]] && cat "$FAKE_DIALOG" || echo none; }
+# Codex 0.180.0's review of hooks it does not trust, the row $1 names
+# highlighted; hooksonly, one with no row that goes on without trust.
+hook_review() {
+  local n=0 row rows=("Review hooks" "Trust all and continue" "Continue without trusting (hooks won't run)")
+  [[ "$1" != hooksonly ]] || rows=("${rows[@]:0:2}")
+  printf '  Hooks need review\n  6 hooks are new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n'
+  for row in "${rows[@]}"; do
+    n=$((n + 1)); [[ "$1" == "hooks$n" || "$1 $n" == "hooksonly 1" ]] && printf '\xe2\x80\xba ' || printf '  '
+    printf '%s. %s\n' "$n" "$row"
+  done
+  printf '\n  enter confirm \xc2\xb7 esc skip\n'
+}
 # FAKE_GONE lists targets Herdr finds no agent for; a started name leaves it.
 gone() { [[ -f "${FAKE_GONE:-}" ]] && grep -qxF "$1" "$FAKE_GONE"; }
 not_found() { echo '{"error":{"code":"agent_not_found","message":"not found"}}' >&2; exit 1; }
@@ -294,6 +306,11 @@ case "$sub" in
     # Herdr then finds the agent, by name and pane id.
     if [[ -f "${FAKE_GONE:-}" ]]; then sed -i "/^$3\$/d; /^$7\$/d" "$FAKE_GONE"; fi
     [[ "$5" != claude ]] || claude_in "$7" "${@:8}"
+    # A Codex agent loads for FAKE_LOADING reads of it, its status unknown to
+    # Herdr, and draws the dialog FAKE_LATE_DIALOG names once loaded.
+    if [[ "$5" == codex && -n "${FAKE_LATE_DIALOG:-}" ]]; then
+      echo "$FAKE_LOADING" >"$FAKE_DIALOG.loading"; echo none >"$FAKE_DIALOG"
+    fi
     # agent_not_ready: started, but on its trust dialog.
     if [[ -n "${FAKE_START_NOT_READY:-}" ]]; then
       echo '{"error":{"code":"agent_not_ready","message":"blocked during startup"},"id":"cli:agent:start"}' >&2; exit 1
@@ -303,11 +320,18 @@ case "$sub" in
     case "$(dialog_state)" in
       no)  printf ' Quick safety check: Is this a project you created or one you trust?\n ❯ No, exit\n   Yes, I trust this folder\n' ;;
       yes) printf ' Quick safety check: Is this a project you created or one you trust?\n   No, exit\n ❯ Yes, I trust this folder\n' ;;
+      # A dialog the pane's fourth read finds gone: blank, or not read at all.
+      blank|unread)
+        if (($(grep -c '^pane read ' "$FAKE_LOG") <= 3)); then
+          printf ' Quick safety check: Is this a project you created or one you trust?\n   No, exit\n'
+        elif [[ "$(dialog_state)" == unread ]]; then exit 1
+        fi ;;
       stuck) printf ' Quick safety check: Is this a project you created or one you trust?\n   No, exit\n ❯ Yes, I trust this folder\n' ;;
       codexno)  printf ' Do you trust the contents of this directory?\n   1. Yes, continue\n \xe2\x80\xba 2. No, quit\n' ;;
       codexyes) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Yes, continue\n   2. No, quit\n' ;;
       codexquit)  printf ' Do you trust the contents of this directory?\n   1. Trust and continue\n \xe2\x80\xba 2. Quit\n' ;;
       codextrust) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Trust and continue\n   2. Quit\n' ;;
+      hooks[123]|hooksonly) hook_review "$(dialog_state)" ;;
       agyyes)     printf 'Accessing workspace:\n/root/workbench/wt/new-lane\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  \xe2\x86\x91/\xe2\x86\x93 Navigate \xc2\xb7 enter Confirm\n' ;;
       agyno)      printf 'Accessing workspace:\n/root/workbench/wt/new-lane\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n  Yes, I trust this folder\n> No, exit\n  \xe2\x86\x91/\xe2\x86\x93 Navigate \xc2\xb7 enter Confirm\n' ;;
       theme)    printf ' Choose the text style\n   1. Auto\n \xe2\x9d\xaf 2. Dark mode\n   3. Light mode\n' ;;
@@ -334,6 +358,12 @@ case "$sub" in
         [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG" ;;
       codexyes)
         [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG" ;;
+      hooks3)
+        [[ "$key" == Enter ]] && echo untrusted >"$FAKE_DIALOG"
+        [[ "$key" == Down ]] && echo hooks1 >"$FAKE_DIALOG" ;;
+      hooks[12]|hooksonly)
+        [[ "$key" == Enter ]] && echo "TRUSTED_OR_LEFT_IN_REVIEW" >>"$FAKE_WRONG"
+        [[ "$key" == Down ]] && echo "hooks$(($(dialog_state | tr -dc 0-9) + 1))" >"$FAKE_DIALOG" ;;
       agyyes)
         [[ "$key" == Enter ]] && echo none >"$FAKE_DIALOG"
         [[ "$key" == Down || "$key" == Up ]] && echo agyno >"$FAKE_DIALOG" ;;
@@ -368,6 +398,13 @@ case "$sub" in
     # FAKE_NEVER_READY poses an agent that starts but never reports a session,
     # which is the window in which a prompt is silently lost.
     booted
+    if [[ -f "${FAKE_DIALOG:-}.loading" ]]; then
+      n="$(cat "$FAKE_DIALOG.loading")"
+      if ((n > 0)); then
+        echo $((n - 1)) >"$FAKE_DIALOG.loading"; echo '{"result":{"agent":{"agent_status":"unknown"}}}'; exit
+      fi
+      rm "$FAKE_DIALOG.loading"; echo "$FAKE_LATE_DIALOG" >"$FAKE_DIALOG"
+    fi
     [[ ! -f "${FAKE_DIALOG:-}.late" ]] || mv "$FAKE_DIALOG.late" "$FAKE_DIALOG"
     if gone "$3" || freed "$3"; then
       not_found
@@ -806,6 +843,19 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Pane showed", r.stderr)
 
+    def test_a_dialog_that_did_not_clear_is_reported_as_judged_and_its_tab_closed(self):
+        # ANN-2356: the pane, read again after the read that judged it, may
+        # show nothing or not be read at all.
+        for after in ("blank", "unread"):
+            with self.subTest(after=after):
+                self.dialog.write_text(f"{after}\n")
+                self.closed.unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                r = self.spawn(HERDR_SPAWN_READY_RETRIES="2")
+                self.assertEqual(r.returncode, 69, r.stderr)
+                self.assertIn("failing closed. Pane showed:\n Quick safety check", r.stderr)
+                self.assertTrue(self.closed.exists(), "a failed spawn must not orphan its tab")
+
     def test_fails_closed_and_cleans_up_when_the_dialog_never_clears(self):
         self.dialog.write_text("stuck\n")
         r = self.spawn(HERDR_SPAWN_READY_RETRIES="2")
@@ -850,6 +900,19 @@ class HerdrWrapperTest(unittest.TestCase):
         # What a spawn hands agent name ahead of any operating model.
         return part_handed(self.env, name)
 
+    def codex_profile(self, name="a1"):
+        # The Codex profile a spawn writes agent name, as AGY's agent file is
+        # named (transport-spawn-bare).
+        return Path(self.env["HOME"]) / f".codex/octo-lite-{self.env['HERDR_SESSION']}-{name}.config.toml"
+
+    def codex_instructions(self, name="a1"):
+        # What Codex reads at the developer layer, from the profile its launch
+        # line names, the user's alone to read.
+        argv, profile = self.start_argv(), self.codex_profile(name)
+        self.assertEqual(argv[argv.index("-p") + 1], profile.name.removesuffix(".config.toml"))
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o600)
+        return tomllib.loads(profile.read_text())["developer_instructions"]
+
     def test_codex_contract_is_developer_instructions_not_a_prompt(self):
         # Regression: a contract sent as the first prompt was worked as a task.
         self.dialog.write_text("none\n")
@@ -861,11 +924,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("contract=developer-instructions", r.stdout)
         self.assertNotIn("agent prompt", self.log.read_text())
-        argv = self.start_argv()
-        value = [a for a in argv if a.startswith("developer_instructions=")]
-        self.assertEqual(len(value), 1, argv)
-        self.assertEqual(argv[argv.index(value[0]) - 1], "-c")
-        self.assertEqual(tomllib.loads(value[0])["developer_instructions"], self.part() + "\n" + contract)
+        self.assertEqual(self.codex_instructions(), self.part() + "\n" + contract)
 
     def test_codex_takes_the_operating_model_ahead_of_its_contract(self):
         self.dialog.write_text("none\n")
@@ -876,10 +935,7 @@ class HerdrWrapperTest(unittest.TestCase):
         model.write_text("# Model\n")
         r = self.spawn_codex(extra=["--operating-model", str(model)])
         self.assertEqual(r.returncode, 0, r.stderr)
-        value = [a for a in self.start_argv() if a.startswith("developer_instructions=")]
-        self.assertEqual(len(value), 1, value)
-        self.assertEqual(tomllib.loads(value[0])["developer_instructions"],
-                         self.part() + "\n# Model\n\n# Role\n")
+        self.assertEqual(self.codex_instructions(), self.part() + "\n# Model\n\n# Role\n")
 
     def test_every_runtime_starts_with_the_every_role_part_given_no_model(self):
         # herdr-transport.spec.html#roles-every-role, octo-lite
@@ -895,8 +951,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
                 self.assertEqual(self.claude_prompt(), self.part())
             elif runtime == "codex":
-                value = [a for a in argv if a.startswith("developer_instructions=")]
-                self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value], [self.part() + "\n"])
+                self.assertEqual(self.codex_instructions(), self.part() + "\n")
             else:
                 self.assertEqual(argv[argv.index("--") + 1:], ["--append-system-prompt", str(PART),
                                                                 "--append-system-prompt", scratch_line(self.folder("a1"))])
@@ -921,9 +976,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 if runtime == "claude":
                     self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
                 elif runtime == "codex":
-                    value = [a for a in argv if a.startswith("developer_instructions=")]
-                    self.assertEqual([tomllib.loads(v)["developer_instructions"] for v in value],
-                                     [self.part() + "\n# Model\n\n# Role\n"])
+                    self.assertEqual(self.codex_instructions(), self.part() + "\n# Model\n\n# Role\n")
                 else:
                     self.assertEqual(argv[argv.index("--") + 1:],
                                      ["--append-system-prompt", str(PART),
@@ -940,29 +993,88 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
         self.assertEqual(self.claude_prompt(), self.part() + "\n# Model\n")
 
-    def test_claude_starts_whatever_the_every_role_parts_size(self):
-        # roles-every-role: a new pane's terminal cuts the launch line Herdr
-        # types into it at 4096 bytes until its shell is reading, so a part
-        # over that, from a clone holding one, reaches Claude beside the model
-        # on a line that fits.
+    def test_every_runtimes_launch_line_stays_short_whatever_it_is_handed(self):
+        # transport-spawn-bare: the terminal of a pane whose shell is not
+        # reading cuts the launch line Herdr types into it at 4096 bytes, so a
+        # part over that, from a clone holding one, the largest contract, and
+        # a model as long reach the agent on a line far under it.
         clone = Path(self.tmp.name) / "clone"
         shutil.copytree(SPAWN.parent, clone / SPAWN.parent.relative_to(ROOT))
         shutil.copytree(STATE.parent, clone / STATE.parent.relative_to(ROOT))
         part = "Every role follows this rule.\n" * 200
         (clone / PART.relative_to(ROOT)).parent.mkdir(parents=True)
         (clone / PART.relative_to(ROOT)).write_text(part)
-        self.assertGreater(len(part.encode()), 4096)
-        model = self.cwd / "AGENTS.md"
-        model.write_text("# Model\n")
+        contract = max((ROOT / "agents").glob("*.md"), key=lambda f: f.stat().st_size).read_text()
+        agents = Path(self.env["HOME"]) / ".claude/agents"
+        agents.mkdir(parents=True)
+        (agents / "r.md").write_text(contract)
+        text = "# Model\n" + "A repository's rule.\n" * 300
+        model = self.model_in(self.cwd, text)
         self.dialog.write_text("none\n")
-        r = subprocess.run([str(clone / SPAWN.relative_to(ROOT)), "--workspace", "w1", "--name", "a1", "--label", "L",
-                            "--cwd", str(self.cwd), "--role", "r", "--operating-model", str(model), "--", "claude"],
-                           capture_output=True, text=True, env=self.env)
+        self.root = clone
+        for runtime in ("claude", "codex", "pi", "agy"):
+            with self.subTest(runtime=runtime):
+                r = self.spawn_as(runtime, ["--operating-model", str(model)])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                argv = self.start_argv()
+                self.assertLess(len(shlex.join([runtime, *argv[argv.index("--") + 1:]]).encode()), 2048)
+        handed = part + "\n" + scratch_line(self.folder("a1")) + "\n\n" + text
+        self.assertEqual(self.claude_prompt(), handed)
+        self.assertEqual(tomllib.loads(self.codex_profile().read_text())["developer_instructions"],
+                         handed + "\n" + contract)
+
+    def test_a_codex_profile_goes_with_its_agent(self):
+        # transport-spawn-bare: removed as AGY's file is, by a failed spawn, a
+        # close of the agent's tab, and a replacement by another runtime.
+        self.dialog.write_text("none\n")
+        profile = self.codex_profile()
+        self.assertNotEqual(self.spawn_codex(FAKE_START_FAIL_OTHER="1").returncode, 0)
+        self.assertFalse(profile.exists(), "a failed spawn left its profile")
+        self.assertEqual(self.spawn_codex().returncode, 0)
+        self.assertTrue(profile.exists())
+        space = f"w-{uuid.uuid4()}"
+        agents = json.dumps({"result": {"agents": [{"name": "a1", "pane_id": f"{space}:p1", "tab_id": f"{space}:t1"}]}})
+        subprocess.run([str(CLOSE), f"{space}:t1"], env={**self.env, "FAKE_AGENT_LIST": agents}, capture_output=True)
+        self.assertFalse(profile.exists(), "a close left its agent's profile")
+        a = self.agent_of("claude")
+        self.assert_replaced(a, self.replace(a, "--", "codex"), "codex")
+        profile = self.codex_profile(a.name)
+        self.assertTrue(profile.exists(), "the replacement removed the new agent's profile")
+        b = self.agent_of("codex")
+        self.assert_replaced(b, self.replace(b, "--", "agy"), "agy")
+        self.assertFalse(profile.exists(), "a replacement left the old agent's profile")
+        self.assertTrue(b.file.exists(), "the replacement removed the new agent's file")
+
+    def test_a_spawn_goes_on_without_trusting_codexs_hooks(self):
+        # transport-spawn-fail: Codex 0.180.0 opens on a review of hooks it
+        # does not trust. Enter takes the highlighted row at once, so none is
+        # pressed until the row that trusts nothing is highlighted.
+        for drawn in ("hooks1", "hooks2", "hooks3"):
+            with self.subTest(drawn=drawn):
+                self.dialog.write_text(drawn + "\n")
+                r = self.spawn_codex()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertFalse(self.wrong.exists(), "confirmed a row other than going on without trust")
+                self.assertEqual(self.dialog.read_text().strip(), "untrusted")
+
+    def test_a_hook_review_drawn_once_codex_has_loaded_is_answered_too(self):
+        # Codex 0.180.0 loads for seconds, its status unknown to Herdr, before
+        # it draws the review.
+        r = self.spawn_codex(FAKE_LATE_DIALOG="hooks1", FAKE_LOADING="7", HERDR_SPAWN_SETTLE_READS="")
         self.assertEqual(r.returncode, 0, r.stderr)
-        argv = self.start_argv()
-        self.assertLess(len(" ".join(["claude", *argv[argv.index("--") + 1:]]).encode()), 4096)
-        self.assertEqual(self.claude_args(), ["--name", "a1", "--agent", "r"])
-        self.assertEqual(self.claude_prompt(), part + "\n" + scratch_line(self.folder("a1")) + "\n\n# Model\n")
+        self.assertEqual(self.dialog.read_text().strip(), "untrusted", "the spawn returned with the review open")
+        self.assertFalse(self.wrong.exists(), "confirmed a row other than going on without trust")
+
+    def test_a_hook_review_with_no_way_on_without_trust_fails_the_spawn_naming_it(self):
+        # transport-spawn-fail: a person answers it once; no key is pressed.
+        self.dialog.write_text("hooksonly\n")
+        r = self.spawn_codex(HERDR_SPAWN_READY_RETRIES="2")
+        self.assertEqual(r.returncode, 69, r.stderr)
+        self.assertIn("Codex's review of new or changed hooks", r.stderr)
+        self.assertIn("Trust all and continue", r.stderr)
+        self.assertNotIn("send-keys", self.calls())
+        self.assertNotIn("send-text", self.calls())
+        self.assertTrue(self.closed.exists())
 
     def test_the_operating_model_is_inherited_by_every_child(self):
         # spec/domains/herdr-transport.spec.html#acceptance-operating-model: a
@@ -1090,6 +1202,8 @@ class HerdrWrapperTest(unittest.TestCase):
                     handed = "".join(self.start_argv())
                     if runtime == "claude":
                         handed = self.claude_prompt()
+                    elif runtime == "codex":
+                        handed = self.codex_instructions()
                     elif runtime == "pi":
                         handed = (self.folder("a1") / "operating-model.md").read_text()
                     elif runtime == "agy":
@@ -4804,7 +4918,7 @@ class HerdrWrapperTest(unittest.TestCase):
         contract.write_text("# Orchestrator\n")
         r = self.start("--runtime", "codex", "--name", "n1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("developer_instructions=", " ".join(self.start_argv()))
+        self.assertEqual(self.codex_instructions("n1"), self.part("n1") + "\n# Orchestrator\n")
 
     def test_start_pi_takes_the_orchestrator_contract(self):
         self.dialog.write_text("none\n")
