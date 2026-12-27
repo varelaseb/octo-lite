@@ -376,8 +376,8 @@ case "$sub" in
     elif [[ -n "${FAKE_AGENT_GET_HANG:-}" ]]; then
       exec sleep 30
     elif [[ -n "${FAKE_AGENT_GET_FILE:-}" ]]; then
-      # The agent as the test last set it.
-      cat "$FAKE_AGENT_GET_FILE"
+      # The agent as the test last set it, SEQ a new number at each read.
+      sed "s/SEQ/$(wc -l <"$FAKE_LOG")/" "$FAKE_AGENT_GET_FILE"
     elif [[ -n "${FAKE_AGENT_GET:-}" ]]; then
       # FAKE_AGENT_GET_WARN: a successful get that also warns on stderr.
       [[ -z "${FAKE_AGENT_GET_WARN:-}" ]] || echo "$FAKE_AGENT_GET_WARN" >&2
@@ -4310,6 +4310,135 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(p.communicate(timeout=5)[0], "herdr-await: implementer-ann-1 closed by its caller\n")
         self.progressing(tab, lambda: not self.tagged_pids(tab), "a wait on the closed worker still runs")
         self.assertNotIn("agent prompt w5:p2", self.calls())
+
+    def turn(self, status, seq):
+        # The worker implementer-ann-1 in w9:p1 as Herdr now reports it.
+        file = Path(self.tmp.name) / "turn.json"
+        new = file.with_suffix(".new")
+        new.write_text('{"result":{"agent":{"name":"implementer-ann-1","pane_id":"w9:p1",'
+                       f'"agent_status":"{status}","state_change_seq":{seq}}}}}}}\n')
+        new.rename(file)
+        return {"FAKE_AGENT_GET_FILE": str(file), "HERDR_AWAIT_LONG_TURN": "1"}
+
+    def never(self):
+        return {"FAKE_WAIT_GATE": str(Path(self.tmp.name) / "never")}
+
+    LONG = r"herdr-await: implementer-ann-1 stop=long-turn \(working for \d+ min\) seq=41"
+
+    def test_await_ends_on_an_agent_in_one_long_turn_and_a_wait_again_on_its_stop(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-await-long-turn,
+        # #acceptance-await-long-work, #transport-await: for a Claude caller
+        # and any other; the wait touches nothing of the worker's, and one
+        # given the seq it named ends on the worker's stop.
+        env = {**self.turn("working", 41), **self.never()}
+        r = self.awaits("implementer-ann-1", **env)
+        self.assertRegex(self.woken(r.tab), f"^{self.LONG}$")
+        self.claude_caller()
+        r = self.awaits("implementer-ann-1", **env)
+        self.assertRegex(r.stdout, f"^{self.LONG}\n$")
+        r = self.awaits("--since", "41", "implementer-ann-1", **env)
+        self.assertRegex(r.stdout, f"^{self.LONG}\n$")
+        r = self.awaits("--since", "41", "implementer-ann-1", **self.turn("working", 41))
+        self.assertEqual(r.stdout, "herdr-await: implementer-ann-1 stop=idle seq=42\n")
+        touched = [c for c in self.calls().splitlines() if "implementer-ann-1" in c
+                   and not re.match(r"agent (wait|get) implementer-ann-1|(agent prompt|delivered) w5:p2 ", c)]
+        self.assertEqual(touched, [])
+
+    def test_await_ends_on_an_agent_waiting_long_on_its_own_command(self):
+        # #transport-await: its turn ended, the command it runs may be dead
+        self.claude_caller()
+        worker = self.claude("w9:p1", "w9:t1", "w9", "s-w")
+        record = Path(self.env["HOME"]) / f".claude/sessions/{worker.pid}.json"
+        record.write_text(json.dumps({**json.loads(record.read_text()), "status": "shell"}))
+        r = self.awaits("implementer-ann-1", FAKE_WAIT_STATUS="done", **self.turn("done", 42))
+        self.assertRegex(r.stdout, r"^herdr-await: implementer-ann-1 stop=long-turn \(done for \d+ min\) seq=42\n$")
+
+    def test_await_holds_past_the_long_turn_on_one_that_moves_or_a_stop_already_read(self):
+        # #transport-await: a new state starts the time again; a stopped agent
+        # with nothing of its own running has no such bound
+        for args, status, seq in (((), "working", "SEQ"), (("--since", "42"), "idle", "42")):
+            with self.subTest(status):
+                self.log.unlink(missing_ok=True)
+                r = self.awaits(*args, "implementer-ann-1", **self.turn(status, seq), **({} if args else self.never()))
+                self.assertIsNone(self.woken_within(2.5), "ended as a long turn")
+                self.assertGreater(self.calls().count("agent get implementer-ann-1"), 1)
+                self.reap(r.tab)
+
+    def queued_send(self, pane="w5:p2"):
+        # An await whose message sits queued behind the worker's one long turn:
+        # its stop line, once the wait has ended on it, and its tab.
+        env = {**self.replying("ok exit", pane="w9:p1"), **self.turn("working", 41)}
+        del env["PATH"]
+        r = self.awaits("implementer-ann-1", "brief ANN-1", HERDR_PANE_ID=pane, **env)
+        line = r.stdout.strip() or self.woken(r.tab, pane)
+        self.assertRegex(line, r"^herdr-await: implementer-ann-1 stop=long-turn \(working for \d+ min,"
+                               r" message not yet taken in\) seq=41$")
+        return r.tab
+
+    def sending(self, tab):
+        return self.tagged_pids(tab, "herdr-say implementer-ann-1 brief ANN-1")
+
+    def test_await_ends_on_a_long_turn_its_send_is_queued_behind_and_tells_of_its_failure(self):
+        # #transport-await: the send goes on, its caller told by message once
+        # it fails; no process left reads as a wait on the worker, which would
+        # hide its stall (octo-lite-command-time)
+        for claude in (False, True):
+            with self.subTest(claude=claude):
+                self.log.unlink(missing_ok=True)
+                if claude:
+                    self.claude_caller()
+                tab = self.queued_send()
+                self.progressing(tab, lambda: not any(
+                    b"HERDR_AWAIT_ON=" in Path(f"/proc/{pid}/environ").read_bytes() for pid in self.tagged_pids(tab)
+                    if self.running(pid)), "a wait still runs")
+                self.assertTrue(self.sending(tab), "the send ended with the wait")
+                self.turn("idle", 42)
+                failed = lambda: re.search(r"^delivered w5:p2 (herdr-await: implementer-ann-1 stop=send-failed .*)$",
+                                           self.calls(), re.M)
+                self.assertRegex(self.progressing(tab, failed, "the failed send was not told")[1],
+                                 r"\(herdr-say exit 1: .*message never taken in.*\)$")
+                self.progressing(tab, lambda: not self.tagged_pids(tab), "the send outlived its failure")
+
+    def test_closing_the_agent_or_parking_its_caller_ends_a_send_its_wait_left(self):
+        # #transport-close-waits, #transport-await
+        listed = json.dumps({"result": {"agents": [
+            {"name": "implementer-ann-1", "pane_id": "w9:p1", "tab_id": "w9:t1", "workspace_id": "w9"}]}})
+        tab = self.queued_send()
+        self.assertTrue(self.sending(tab))
+        self.gone_file.write_text("")
+        close = subprocess.run([str(CLOSE), "w9:t1"], capture_output=True, text=True,
+                               env={**self.env, "HERDR_PANE_ID": "w5:p2", "FAKE_AGENT_LIST": listed})
+        self.assertEqual(close.returncode, 0, close.stderr)
+        self.progressing(tab, lambda: not self.tagged_pids(tab), "the send outlived the closed worker")
+        self.assertNotIn("send-failed", self.calls())
+        self.gone_file.write_text("")
+        self.log.unlink()
+        space = f"w-{uuid.uuid4()}"
+        tab = self.queued_send(pane=f"{space}:p1")
+        _, park, *_ = self.park(space=space, name="ann1", agent="orchestrator")
+        self.assertEqual(park.returncode, 0, park.stderr)
+        self.progressing(tab, lambda: not self.tagged_pids(tab), "the send outlived its parked caller")
+        self.assertNotIn("send-failed", self.calls())
+
+    def test_closing_the_agent_ends_a_notice_wait_still_sending(self):
+        # #transport-close-waits: named as that close, never a failed send
+        self.claude_caller()
+        env = {**self.replying("ok exit", pane="w9:p1"), **self.turn("working", 41), "HERDR_AWAIT_LONG_TURN": "600"}
+        del env["PATH"]
+        tab = f"w5:t-{uuid.uuid4()}"
+        self.addCleanup(self.reap, tab)
+        p = subprocess.Popen([str(AWAIT), "implementer-ann-1", "brief ANN-1"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True,
+                             env={**self.env, **env, "HERDR_PANE_ID": "w5:p2", "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w5"})
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.progressing(tab, lambda: "delivered implementer-ann-1" in self.calls(), "the message was never sent")
+        listed = json.dumps({"result": {"agents": [
+            {"name": "implementer-ann-1", "pane_id": "w9:p1", "tab_id": "w9:t1", "workspace_id": "w9"}]}})
+        close = subprocess.run([str(CLOSE), "w9:t1"], capture_output=True, text=True,
+                               env={**self.env, "HERDR_PANE_ID": "w5:p2", "FAKE_AGENT_LIST": listed})
+        self.assertEqual(close.returncode, 0, close.stderr)
+        self.assertEqual(p.communicate(timeout=10)[0], "herdr-await: implementer-ann-1 closed by its caller\n")
+        self.progressing(tab, lambda: not self.tagged_pids(tab), "a send to the closed worker still runs")
 
     def test_await_notice_ends_with_its_callers_tab(self):
         # spec/domains/herdr-transport.spec.html#transport-await: closing or

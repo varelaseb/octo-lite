@@ -10,6 +10,7 @@
 # Its end is one line naming NAME and the stop:
 #   herdr-await: NAME stop=STATE seq=N      stopped in STATE, Herdr's state_change_seq N
 #   herdr-await: NAME stop=stalled (ERROR: TEXT)   its turn ended on an API error
+#   herdr-await: NAME stop=long-turn (STATE for N min) seq=N   still in one state
 #   herdr-await: NAME stop=gone (REASON)    Herdr's error code, or the wait's exit
 #   herdr-await: NAME stop=send-failed (herdr-say exit RC: ERROR)   no wait ran
 # Herdr reports a Claude turn an API error ended, a dropped connection as much
@@ -21,6 +22,15 @@
 # stop's seq as --since. So is a stop of an AGY agent whose screen
 # (herdr-screen) shows a background task or subagent of its own running, or a
 # message queued behind its running turn: it goes on by itself. Any other stops.
+# An agent working, or going on by itself as above, that keeps one
+# state_change_seq for HERDR_AWAIT_LONG_TURN seconds, 3600 by default, from
+# when this wait first read it, ends the wait as a long turn: a hung command
+# reads the same as long work. That touches nothing of the agent's, and a wait
+# again with --since that seq has a whole new bound.
+# The send runs beside that time, apart (HERDR_SEND_ON=NAME), as herdr-say
+# holds while its message is queued behind a running turn. A long turn then says
+# the message is not yet taken in, and leaves the send going on; one that fails
+# later is told to the caller, a Claude one too, as a stop=send-failed message.
 # A caller whose pane ($HERDR_PANE_ID) holds a live Claude session
 # (herdr-claude-session), which runs it as its own background task, gets it
 # as the call's end: it waits in that task's foreground, prints the line on
@@ -46,9 +56,11 @@
 # herdr-close of NAME's tab or space by the same caller ends all of it, sending
 # no message; a Claude caller's wait so ended prints, instead of a stop:
 #   herdr-await: NAME closed by its caller
+# A send a long turn left going on ends the same ways.
 set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-bound=60000 # ms, each Herdr wait's
+long="${HERDR_AWAIT_LONG_TURN:-3600}"
+every=$((long < 60 ? long : 60)) # seconds, each Herdr wait's bound
 
 usage() { echo "usage: herdr-await [--since SEQ] NAME [MESSAGE]" >&2; exit 64; }
 argv=("$@") since=
@@ -67,25 +79,26 @@ caller="${HERDR_PANE_ID:-}"
 # HERDR_AWAIT_NOTICE. The foreground form's setsid forks and stays when its
 # caller leads its own group, so it carries no HERDR_AWAIT_ON, or herdr-close
 # would end the caller's group.
-if [[ -z "${HERDR_AWAIT_ON:-}" ]]; then
+if [[ -z "${HERDR_AWAIT_ON:-}${HERDR_SEND_ON:-}" ]]; then
   "$here/herdr-claude-session" "$caller" >/dev/null 2>&1 &&
     exec setsid -w env HERDR_AWAIT_ON="$1" HERDR_AWAIT_NOTICE=1 "$here/herdr-await" "${argv[@]}"
   HERDR_AWAIT_ON="$1" setsid -f "$here/herdr-await" "${argv[@]}" </dev/null >/dev/null 2>&1
   exit
 fi
 notice="${HERDR_AWAIT_NOTICE:-}"
-unset HERDR_AWAIT_ON HERDR_AWAIT_NOTICE
+sending="${HERDR_SEND_ON:-}" claim="${HERDR_SEND_CLAIM:-}" # its claim: see the send
+unset HERDR_AWAIT_ON HERDR_AWAIT_NOTICE HERDR_SEND_ON HERDR_SEND_CLAIM
 
 name="$1"
 # herdr-close's TERM; detached, stdout is /dev/null.
-trap 'echo "herdr-await: $name closed by its caller"; exit' TERM
+trap 'rm -f "$claim"; echo "herdr-await: $name closed by its caller"; exit' TERM
 # One Herdr wait, bounded: its result in $out, else its exit in $rc and Herdr's
 # error code in $errcode, timeout at the bound, where a caller Herdr finds no
 # agent for ends it all; server_unavailable waits again. Herdr's result goes to
 # stdout, its error to stderr, either beside warnings.
 code() { jq -Rr 'fromjson? | .error.code // empty' <<<"$1"; }
 bounded() {
-  until out="$(herdr agent wait "$@" --timeout "$bound" 2>&1)"; do
+  until out="$(herdr agent wait "$@" --timeout "${every}000" 2>&1)"; do
     rc=$?; errcode="$(code "$out")"
     [[ "$errcode" == server_unavailable ]] || {
       [[ "$errcode" != timeout || "$(code "$(herdr agent get "$caller" 2>&1)")" != agent_not_found ]] || exit
@@ -103,13 +116,10 @@ stop() {
   done
   exit
 }
-if (($# == 2)); then
-  err="$("$here/herdr-say" "$name" "$2" 2>&1 >/dev/null)" ||
-    { rc=$?; stop "send-failed (herdr-say exit $rc: ${err//$'\n'/ })"; }
-fi
 # A wait on NAME, its seq in $seq; false at the bound; any other failure is gone.
 await() {
-  bounded "$name" "$@" || { [[ "$errcode" == timeout ]] || stop "gone (${errcode:-herdr agent wait exit $rc})"; return 1; }
+  bounded "$name" "$@" || {
+    [[ "$errcode" == timeout ]] || stop "gone (${errcode:-herdr agent wait exit $rc})"; aged; return 1; }
   seq="$(jq -Rr 'fromjson? | .result.agent.state_change_seq // empty' <<<"$out")"
 }
 # The last reply in transcript $1, an assistant record off any sidechain read
@@ -127,6 +137,50 @@ goes_on() {
   [[ "$(jq -r '.status // empty' <<<"$session")" == shell ]] ||
     "$here/herdr-screen" "$pane" 2>/dev/null | jq -e '.tasks or .queued != []' >/dev/null
 }
+# Ends the wait on a NAME that has kept one state for the long turn's bound, its
+# state read at each Herdr wait's bound.
+kept="" from=0
+aged() {
+  local at state age queued=""
+  read -r at state pane < <(herdr agent get "$name" 2>/dev/null |
+    jq -r '.result.agent | "\(.state_change_seq // "") \(.agent_status) \(.pane_id)"' 2>/dev/null)
+  [[ "$at" =~ ^[0-9]+$ ]] || return
+  [[ "$at" == "$kept" ]] || { kept="$at" from=$SECONDS; return; }
+  age=$((SECONDS - from))
+  ((age >= long)) || return
+  if [[ "$state" != working ]]; then
+    session="$("$here/herdr-claude-session" "$pane" 2>/dev/null)"
+    [[ "$state" == @(idle|done) ]] && goes_on || return
+  fi
+  if [[ -n "$claim" ]]; then
+    rm "$claim" 2>/dev/null || return # the send has just ended
+    queued=", message not yet taken in"
+  fi
+  stop "long-turn ($state for $((age / 60)) min$queued) seq=$at"
+}
+# The send, run apart by the wait it is for. Its end and the wait's, on a long
+# turn, may come at once: whichever removes the file $claim was first. So the
+# send's result goes to the wait still there, `<exit> <error>`, else a failure
+# to the caller by message.
+if [[ -n "$sending" ]]; then
+  trap - TERM
+  rc=0; err="$("$here/herdr-say" "$name" "$2" 2>&1 >/dev/null)" || rc=$?
+  err="${err//$'\n'/ }"
+  if rm "$claim" 2>/dev/null; then echo "$rc $err"
+  elif ((rc)); then stop "send-failed (herdr-say exit $rc: $err)"; fi
+  exit
+fi
+if (($# == 2)); then
+  claim="$(mktemp)" || exit
+  exec {sent}< <(exec env HERDR_SEND_ON="$name" HERDR_SEND_CLAIM="$claim" \
+    setsid "$here/herdr-await" "$name" "$2" </dev/null 2>/dev/null)
+  until read -r -t "$every" -u "$sent" rc err; do
+    (($? > 128)) || { rm -f "$claim"; rc=1 err="its send was ended"; break; }
+    aged
+  done
+  claim=""
+  ((rc == 0)) || stop "send-failed (herdr-say exit $rc: $err)"
+fi
 while :; do
   until await && { [[ -z "$since" ]] || ((seq > since)); }; do
     [[ -z "$since" ]] || await --until working
