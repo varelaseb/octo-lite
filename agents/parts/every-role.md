@@ -22,7 +22,7 @@ Every octo-lite agent follows these rules, handed by `herdr-spawn` beside any op
 
 - **Operator pure coordinator** (octo-lite spec `#roles-operator-turn`): The fleet operator is strictly the fast entry point and coordinator in its 1-pane workspace (`#transport-lane-space`); it never runs hands-on code, browser/Aside, infra, or script work, delegating all execution and research to peers in dedicated workspaces.
 
-- **AGY model tiering** (herdr-transport spec `#transport-model-tiering`): On `agy`, only `meta-operator` runs `gemini-4-neon-high`; every spawned peer runs `gemini-4-carbon-high` unless the human explicitly asks for another model (`--agy-model`).
+- **AGY model tiering** (herdr-transport spec `#transport-model-tiering`): On `agy`, only `meta-operator` runs `gemini-4-neon-high`; every spawned peer runs `gemini-4-carbon-high`, except that light work may run on Gemini Helium by `--agy-model` without asking the human; any other model only when the human explicitly asks for it.
 
 - **Production-fidelity UI previews** (octo-lite spec `#delivery-prototype`): Every UI preview or prototype shown to the human runs on the real shipped app shell and design system (React/Vite harness or live PR preview), never flat hand-rolled HTML.
 

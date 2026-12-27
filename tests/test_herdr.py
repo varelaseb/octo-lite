@@ -4916,6 +4916,70 @@ class HerdrWrapperTest(unittest.TestCase):
         override_argv = self.start_argv()
         self.assertEqual(override_argv[override_argv.index("--model") + 1], "gemini-4-hydrogen-high")
 
+    def spawn_on_agy(self, model, listed=(), rc=0):
+        # A helper spawned on agy, given model unless None, where `agy models`
+        # lists the names listed, as agy prints them, and exits rc: its argv
+        # and the calls agy got.
+        self.dialog.write_text("none\n")
+        d = Path(self.tmp.name) / "agy"
+        (d / "bin").mkdir(parents=True, exist_ok=True)
+        (d / "listed").write_text("".join(f"{name}\tGemini\n" for name in listed))
+        (d / "calls").write_text("")
+        agy = d / "bin/agy"
+        agy.write_text(f'#!/bin/sh\necho "$@" >>"{d}/calls"\ncat "{d}/listed"\nexit {rc}\n')
+        agy.chmod(0o755)
+        r = self.spawn_as("agy", ("--agy-model", model) if model else (), PATH=f"{d / 'bin'}:{self.env['PATH']}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.start_argv()
+        self.assertEqual(argv[argv.index("--model") + 1], model or "gemini-4-carbon-high")
+        return argv, (d / "calls").read_text()
+
+    def registered(self, argv):
+        # The custom models the file argv's --settings names holds, one only
+        # the user may read, in the agent's scratch folder.
+        path = Path(argv[argv.index("--settings") + 1])
+        self.assertEqual(path.parent, scratch_of(self.env, "a1"))
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        return json.loads(path.read_text())["customModelsConfig"]["customModels"]
+
+    def test_spawn_agy_registers_a_helium_name_agy_does_not_list_for_that_session(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-agy-light.
+        for level in ("high", "xhigh"):
+            name = f"gemini-helium-{level}"
+            for case, listed, rc in (("unlisted", ("gemini-4-carbon-high", f"{name}-old"), 0), ("unread", (name,), 1)):
+                with self.subTest(level=level, case=case):
+                    argv, calls = self.spawn_on_agy(name, listed, rc)
+                    self.assertEqual(calls, "models\n")
+                    self.assertEqual(self.registered(argv), {name: {"modelName": name, "apiProvider": "gemini"}})
+                    self.assertEqual(argv[argv.index("--effort") + 1], level)
+
+    def test_spawn_agy_registers_helium_beside_the_users_own_models_and_never_in_his_settings(self):
+        # spec/domains/herdr-transport.spec.html#transport-model-unlisted.
+        settings = Path(self.env["HOME"]) / ".gemini/antigravity-cli/settings.json"
+        settings.parent.mkdir(parents=True)
+        own = {"customModels": {"mine": {"modelName": "m1", "apiProvider": "openai", "apiKey": "k-secret"}}}
+        settings.write_text(json.dumps({"customModelsConfig": own}))
+        argv, _ = self.spawn_on_agy("gemini-helium-high")
+        self.assertEqual(self.registered(argv), {
+            **own["customModels"], "gemini-helium-high": {"modelName": "gemini-helium-high", "apiProvider": "gemini"}})
+        self.assertNotIn("k-secret", " ".join(argv))
+        self.assertEqual(json.loads(settings.read_text())["customModelsConfig"], own)
+
+    def test_spawn_agy_registers_nothing_for_a_helium_name_agy_lists(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-agy-light-listed.
+        argv, _ = self.spawn_on_agy("gemini-helium-high", ("gemini-4-carbon-high", "gemini-helium-high"))
+        self.assertNotIn("--settings", argv)
+        self.assertNotIn("--effort", argv)
+
+    def test_spawn_agy_reads_no_model_list_for_any_other_model(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-agy-heavy.
+        for model in (None, "gemini-4-neon-high"):
+            with self.subTest(model=model):
+                argv, calls = self.spawn_on_agy(model)
+                self.assertEqual(calls, "")
+                self.assertNotIn("--settings", argv)
+                self.assertNotIn("--effort", argv)
+
     def test_reset_exited_agy_operator_pins_gemini_4_neon_high(self):
         self.dialog.write_text("none\n")
         contract = Path(self.env["HOME"]) / ".claude/agents/meta-operator.md"

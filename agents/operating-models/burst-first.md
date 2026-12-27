@@ -17,5 +17,5 @@
    - **TopicFinder Vocabulary:** Use `outlier`, `climbing`, `Topics behind your outliers` across every surface; never use retired words (`hit`, `win`, `winning reels`, `flop`, `breakout`, `blew up`, `popping`, `taking off`).
 5. **`<12s` Pre-Ping Motion Video Proof (`spec/domains/octo-lite.spec.html#delivery-pre-ping-video`):**
    - Before pinging the human for spec review or merge approval on any visible UI or interaction change, capture and verify a crisp `<12s` walkthrough video showing the real `Before -> After` or trigger-to-outcome flow in motion with zero dead wait frames, broken layouts, or cut-off final states.
-6. **High-Agency, Non-Caging Execution (`claude` & `agy` Antigravity Carbon):**
+6. **High-Agency, Non-Caging Execution (`claude` & `agy`, on the model `spec/domains/herdr-transport.spec.html#transport-model-tiering` gives):**
    - Role contracts set clear boundaries (the two human gates, isolated worktrees, push proof, one writer per branch) and leave implementation judgement, tool orchestration, parallel tool calls, and burst-compute dispatch to the agent.
