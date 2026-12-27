@@ -33,13 +33,15 @@ LOOP = "Slow iteration loop"
 FAKE_BOX = ROOT / "tests" / "fixtures" / "box"
 # Herdr, as herdr-say reaches it: each prompt's target and text, one JSON
 # line; its agent list is FAKE_AGENTS/<session>.json, by the session it reaches.
-# While the file FAKE_FAIL is there, a prompt finds its pane blocked, once.
-FAKE_HERDR = """#!/usr/bin/env bash
+# While the file FAKE_FAIL is there, a prompt finds its pane blocked, once: that
+# prompt ends once no one holds a lock on the file FAKE_HOLD, or FAULT seconds on.
+FAKE_HERDR = f"""#!/usr/bin/env bash
 if [[ "$1 $2" == "agent prompt" ]] && rm "$FAKE_FAIL" 2>/dev/null; then
-  echo '{"error":{"code":"agent_blocked"}}'; exit 1
+  [[ -z "$FAKE_HOLD" ]] || flock -w {FAULT} "$FAKE_HOLD" true
+  echo '{{"error":{{"code":"agent_blocked"}}}}'; exit 1
 fi
 [[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
-[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${HERDR_SESSION:-default}.json" 2>/dev/null || echo '{"result":{}}'
+[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${{HERDR_SESSION:-default}}.json" 2>/dev/null || echo '{{"result":{{}}}}'
 """
 # du of a folder, its last argument: its size in KiB as its line of
 # FAKE_DU_SIZES gives it, as du -s prints it; with FAKE_DU_HANG set, it never
@@ -435,6 +437,12 @@ class LaneCase(HookCase):
             f'owner = "{owner}"\nrepository = "varelaseb/octo-lite"\nissue = "{issue}"\ngoal = "Lane"\n'
             'started_at = "2026-12-09T00:00:00Z"\nwaiting_on = ""\n')
 
+    def later(self, minutes: float) -> None:
+        """minutes pass: each mark is that much older."""
+        for mark in (self.state / "octo-lite/command-time").glob("*.told"):
+            then = mark.stat().st_mtime - minutes * 60
+            os.utime(mark, (then, then))
+
     def live(self, **env: str) -> subprocess.Popen:
         """A live process of the box, started with env."""
         proc = subprocess.Popen(["sleep", "infinity"], env={**self.env, **env})
@@ -508,6 +516,55 @@ class DiskWarningTests(LaneCase):
         self.run_at(92)
         self.run_at(86)
         self.assertEqual([["w9:p1", self.warning(92, "7.6 GiB")]], self.settled())
+
+    def test_a_failed_send_is_told_by_a_later_check_a_few_minutes_on(self) -> None:
+        # acceptance-disk-warn-failed-send, warning-levels: the first send finds
+        # the operator's pane blocked; the retold message says the disk as it is
+        # then, and once it lands its level is told no more, however long after.
+        (self.tmp / "fail").touch()
+        self.run_at(86)
+        self.assertEqual([], self.settled())
+        self.assertFalse((self.tmp / "fail").exists(), "no send failed")
+        self.run_at(86)
+        self.assertEqual([], self.settled(), "told again at once")
+        self.later(3)
+        self.run_at(88)
+        self.assertEqual([["w9:p1", self.warning(88, "11.4 GiB")]], self.settled())
+        for minutes in (3, 30, 60 * 24 * 30):
+            self.later(minutes)
+            self.run_at(88)
+        self.assertEqual(1, len(self.settled()), "told again after it landed")
+
+    def test_a_failed_jump_past_both_levels_is_told_again_as_one_message(self) -> None:
+        # warning-levels: both levels its one message told are untold again.
+        (self.tmp / "fail").touch()
+        self.run_at(92)
+        self.assertEqual([], self.settled())
+        self.later(3)
+        self.run_at(91)
+        self.later(3)
+        self.run_at(91)
+        self.assertEqual([["w9:p1", self.warning(91, "8.6 GiB")]], self.settled())
+
+    def test_a_send_that_fails_once_the_disk_was_freed_untells_nothing(self) -> None:
+        # warning-levels: a send is held while the disk falls under 80% and
+        # passes 85% again, told by a send that lands; the held one's failure
+        # then neither has 85% told again nor keeps 90% from being told.
+        (self.tmp / "fail").touch()
+        with (self.tmp / "hold").open("w") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            self.run_at(92, FAKE_HOLD=hold.name)
+            self.assertTrue(self.until(lambda: not (self.tmp / "fail").exists()), "no send was held")
+            self.run_at(79)
+            self.run_at(86)
+            self.assertTrue(self.until(self.said), "not told again after the disk was under 80%")
+        told = [["w9:p1", self.warning(86, "13.3 GiB")]]
+        self.assertEqual(told, self.settled())
+        self.later(3)
+        self.run_at(86)
+        self.assertEqual(told, self.settled(), "85% told again after it landed")
+        self.run_at(91)
+        self.assertEqual([*told, ["w9:p1", self.warning(91, "8.6 GiB")]], self.settled())
 
     def test_each_level_is_told_again_once_the_disk_was_back_under_80(self) -> None:
         # acceptance-disk-warn-again.
@@ -736,12 +793,6 @@ class MemoryWarningTests(LaneCase):
             return self.told(self.claude("python3 -m pytest", 1234))
         finally:
             self.env = saved
-
-    def later(self, minutes: float) -> None:
-        """minutes pass: each mark is that much older."""
-        for mark in (self.state / "octo-lite/command-time").glob("*.told"):
-            then = mark.stat().st_mtime - minutes * 60
-            os.utime(mark, (then, then))
 
     def warning(self, available: str, held: str = HELD) -> str:
         return (f"octo-lite memory warning: the box's memory is {available} of 100.0 GiB."

@@ -12,7 +12,8 @@ PostToolUse input has none, so its PreToolUse stamps the start by tool_use_id.
 Records live in octo-lite's state directory, one file per agent session;
 a new session drops every record older than a week but a disk mark, which
 lasts until the disk is under 80% full, or 10 GiB under its multiple, and a
-memory mark, which lasts until memory is over 20% available.
+memory mark, which lasts until memory is over 20% available. A warning that
+fails to send leaves its marks due again minutes on, for a later command.
 
 After each command it also reads how full the box's disk is, and warns the
 session's operator, or with none the agent, as the levels fill; at each new
@@ -59,6 +60,10 @@ SAY = HERE.parent / "skills/herdr-comms/assets/herdr-say"
 # (disk.spec.html#warning-levels); a level's mark is a file in the record
 # store, one per Herdr session, made by one atomic create so one agent tells it.
 LEVELS, REARM = (85, 90), 80
+# A mark is due again once its warning's quiet seconds old: a level's never in
+# practice, 50 years, and memory's QUIET. A failed send ages its marks to be
+# due RETRY seconds on.
+FOREVER, RETRY = 50 * 365 * 86400, 2 * 60
 TAIL = "Nothing was removed; each lane frees only what it made."
 # Used space between scratch sizings, and what a scratch folder holds past
 # which its agent's owner is told (disk.spec.html#warning-scratch, -owner).
@@ -66,10 +71,9 @@ TEN = 10 * 2**30
 # Seconds a scratch sizing runs at most, wherever it is (disk.spec.html#warning-bound).
 BOUND = 3 * 60
 # Memory shares available: told under LOW, once until over ENOUGH or QUIET
-# seconds on; a failed send is due again RETRY seconds on, as the mark's age
-# says (memory.spec.html#warning-table). COMMAND: the characters of a
+# seconds on (memory.spec.html#warning-table). COMMAND: the characters of a
 # process's command it is named by, as a script passed whole is no line.
-LOW, ENOUGH, QUIET, RETRY, COMMAND = 15, 20, 30 * 60, 2 * 60, 80
+LOW, ENOUGH, QUIET, COMMAND = 15, 20, 30 * 60, 80
 STOPPED = "Nothing was stopped."
 # What the fleet operator and lane owners load at start, in octo-lite's clone;
 # each operating model the box keeps is added from its onboarding file
@@ -236,6 +240,17 @@ def first(mark: Path) -> bool:
         return False
 
 
+def due(mark: Path, quiet: float) -> bool:
+    """True for the one caller that is to tell mark's warning: it has no mark,
+    or one quiet seconds old."""
+    try:
+        if mark.stat().st_mtime <= time.time() - quiet:
+            mark.unlink()
+    except FileNotFoundError:
+        pass  # none, or another agent's check took it
+    return first(mark)
+
+
 def crossed(store: Path, multiple: int) -> bool:
     """True for the one caller that first finds the disk's used space at a new
     multiple of TEN (disk.spec.html#warning-scratch). Each multiple reached has
@@ -257,10 +272,10 @@ def crossed(store: Path, multiple: int) -> bool:
 
 def disk(store: Path) -> str | None:
     """The root filesystem's fullness as df's Use% shows it, rounded up, told
-    the first time it reaches a level: to the operator by a detached
-    herdr-say, sent at once, else returned for the agent's line. At each new
-    multiple of TEN a detached sender sizes the scratch folders. Only a new
-    mark starts a process."""
+    the first time it reaches a level, and again when that failed to send: to
+    the operator by a detached sender, sent at once, else returned for the
+    agent's line. At each new multiple of TEN another sizes the scratch
+    folders. Only a new mark starts a process."""
     st = os.statvfs("/")
     used, free = (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize
     full = -(-used * 100 // (used + free))
@@ -270,14 +285,14 @@ def disk(store: Path) -> str | None:
     if full < REARM:
         for mark in marks:
             mark.unlink(missing_ok=True)
-    told = [mark for level, mark in zip(LEVELS, marks) if full >= level and first(mark)]
+    told = [mark for level, mark in zip(LEVELS, marks) if full >= level and due(mark, FOREVER)]
     if not (told or sizing):
         return None
     state = f"the box's disk is {full}% full, {size(free / 1024)} free"
     warning = f"octo-lite disk warning: {state}. {TAIL}"
     pane = operator() if told else None
     if pane:
-        detach(SAY, pane, warning)
+        detach(sys.executable, __file__, "--disk-warning", pane, warning, *told)
     if sizing:
         detach(sys.executable, __file__, "--scratch-sizing", state)
     return warning if told and not pane else None
@@ -298,17 +313,12 @@ def memory(store: Path) -> str | None:
         mark.unlink(missing_ok=True)
     if share >= LOW:
         return None
-    try:
-        if mark.stat().st_mtime <= time.time() - QUIET:
-            mark.unlink()
-    except FileNotFoundError:
-        pass  # none, or another agent's check took it
-    if not first(mark):
+    if not due(mark, QUIET):
         return None
     state = f"the box's memory is {int(share)}% available, {size(available)} of {size(total)}"
     pane = operator()
     if pane:
-        detach(sys.executable, __file__, "--memory-warning", pane, mark, state)
+        detach(sys.executable, __file__, "--memory-warning", pane, state, mark)
         return None
     return f"octo-lite memory warning: {state}. {STOPPED}"
 
@@ -654,12 +664,10 @@ def tell(state: str) -> None:
                        " what its runs no longer need, or stop the run that fills it.", herdr_env(session))
 
 
-def low(pane: str, mark: str, state: str) -> None:
-    """Detached from the hook: the memory warning, sent to the operator's
-    pane, naming the three processes holding the most memory, each with its
-    size and command, and a lane agent's with the agent, its pane, and its
-    lane (memory.spec.html#warning-holder). A failed send leaves the mark
-    due again RETRY on, for a later command's check (#warning-row-failed)."""
+def low(state: str) -> str:
+    """The memory warning, naming the three processes holding the most memory,
+    each with its size and command, and a lane agent's with the agent, its
+    pane, and its lane (memory.spec.html#warning-holder)."""
     ps = subprocess.run(["ps", "-e", "-ww", "-o", "rss=,pid=,args="], capture_output=True, text=True).stdout
     held = []
     for kib, pid, command in sorted((line.split(None, 2) for line in ps.splitlines()),
@@ -668,9 +676,22 @@ def low(pane: str, mark: str, state: str) -> None:
         env = environ(pid)
         agent = f", of {who(env.get('HERDR_SESSION'), env['HERDR_PANE_ID'])[0]}" if env.get("HERDR_PANE_ID") else ""
         held.append(f"`{command}` {size(int(kib))}{agent}")
-    if say(pane, f"octo-lite memory warning: {state}. Processes holding the most: {'; '.join(held)}. {STOPPED}"):
-        due = time.time() - QUIET + RETRY
-        os.utime(mark, (due, due))
+    return f"octo-lite memory warning: {state}. Processes holding the most: {'; '.join(held)}. {STOPPED}"
+
+
+def warn(kind: str, pane: str, told: str, *marks: str) -> None:
+    """Detached from the hook: one warning sent to the operator's pane, told
+    the disk's whole text or the memory's state. A failed send leaves its
+    marks due again RETRY on, for a later command's check
+    (disk.spec.html#warning-levels, memory.spec.html#warning-row-failed). A
+    send may be held for hours: the marks are held open through it, so one
+    removed meanwhile stays gone, and one made anew is another send's."""
+    held = [open(mark) for mark in marks]
+    message, quiet = (low(told), QUIET) if kind == "--memory-warning" else (told, FOREVER)
+    if say(pane, message):
+        then = time.time() - quiet + RETRY
+        for mark in held:
+            os.utime(mark.fileno(), (then, then))
 
 
 def attempt(check) -> str | bool | None:
@@ -691,8 +712,8 @@ def main() -> None:
     if sys.argv[1:2] == ["--scratch-sizing"]:
         tell(sys.argv[2])
         return
-    if sys.argv[1:2] == ["--memory-warning"]:
-        low(*sys.argv[2:5])
+    if sys.argv[1:2] in (["--disk-warning"], ["--memory-warning"]):
+        warn(*sys.argv[1:])
         return
     event = json.load(sys.stdin)
     hook = event.get("hook_event_name")
