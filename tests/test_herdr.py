@@ -2756,6 +2756,27 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotIn(f"delivered {pane} contract changed: read your brief", calls)
         self.assertFalse([c for c in calls if c.startswith("notification ")], "it told someone else too")
 
+    def test_reload_whose_old_conversation_came_up_though_its_resume_failed_tells_it_and_gives_it_its_goal(self):
+        # transport-reload: the pane decides. The resume gives up on a Claude
+        # slow to boot, which then takes input: told once, then its goal, no
+        # one told that no agent runs there.
+        self.operator("w5:p2")
+        p, pane, calls, shown = self.reloaded({}, FAKE_START_FAIL_FRESH="1", FAKE_CLAUDE_BOOT="3", HERDR_SPAWN_READY_RETRIES="1")
+        self.gone(p, "the old Claude was not ended")
+        told = self.at(calls, rf"delivered {pane} Your reload failed, .*no pane.*herdr-spawn: agent start failed")
+        self.assertLess(told, self.at(calls, rf"delivered {pane} /goal keep every lane advancing"))
+        self.assertNotIn("no agent runs there", shown + "".join(calls))
+        self.assertFalse([c for c in calls if c.startswith(("notification ", "agent prompt w5:p2 "))], "it told someone else too")
+
+    def test_reload_whose_old_conversation_came_up_but_takes_no_message_says_it_was_not_told(self):
+        # The same resume, its Claude never taking input.
+        self.operator("w5:p2")
+        p, pane, calls, shown = self.reloaded({}, FAKE_START_FAIL_FRESH="1", FAKE_CLAUDE_BOOT="99999", HERDR_SPAWN_READY_RETRIES="1")
+        self.gone(p, "the old Claude was not ended")
+        self.at(calls, rf"agent prompt w5:p2 The reload of ops-10 \({pane}\) failed: .*no pane.*;"
+                       r" its old conversation resumed but was not told: .*never taken in.*")
+        self.assertNotIn("no agent runs there", shown + "".join(calls))
+
     def test_reload_that_leaves_no_agent_tells_the_operator_else_the_human(self):
         # acceptance-reload-refused-twice: neither the fresh agent nor the old
         # conversation starts. The operator's own pane, a session with no
