@@ -22,8 +22,8 @@ One tracker ticket per real issue:
   `cleanliness`, `naming`, `duplication`, `test`, `docs`.
 - Priority from rank, by consequence: high `2` (will cause wrong behavior
   or block a change), medium `3` (makes the next change there cost more:
-  a duplicate, a dead store, a misleading name), low `4` (costs only
-  reading time).
+  a duplicate, a dead store, a misleading name). Low (costs only reading
+  time) gets no ticket ([`#health-filing`](https://github.com/varelaseb/octo-lite/blob/main/spec/domains/octo-lite.spec.html#health-filing)).
 - Unassigned, no parent, not started: no `assigneeId`, `parentId`, or
   `stateId`, so it lands in the team's default state.
 
@@ -50,7 +50,7 @@ fi
 # file: the category label resolved inside the Health group, never by bare
 # name, which can pick a workspace or team `docs` or `test` label instead
 l=$(linear api 'query($t:String!,$n:String!){team(id:$t){labels(filter:{name:{eq:$n},parent:{name:{eq:"Health"}}}){nodes{id}}}}' --variable t="$tid" --variable n=<category> | jq -r '.data.team.labels.nodes[0].id')
-linear api 'mutation($t:String!,$l:String!,$ti:String!,$p:Int!,$d:String!){issueCreate(input:{teamId:$t,labelIds:[$l],title:$ti,priority:$p,description:$d}){issue{identifier url}}}' --variable t="$tid" --variable l="$l" --variable ti=<title> --variable p=<2|3|4> --variable d=@<f>
+linear api 'mutation($t:String!,$l:String!,$ti:String!,$p:Int!,$d:String!){issueCreate(input:{teamId:$t,labelIds:[$l],title:$ti,priority:$p,description:$d}){issue{identifier url}}}' --variable t="$tid" --variable l="$l" --variable ti=<title> --variable p=<2|3> --variable d=@<f>
 # comment, close
 linear issue comment add <key> --body-file <f>
 linear issue update <key> --state completed
@@ -65,7 +65,8 @@ filing checks against main. This skill holds only how:
    `gh pr view <pr> --json url,body`.
 2. Read the open health tickets (Tracker), and main: `git fetch origin`; main
    is `origin/main`, checked at `git rev-parse --short origin/main`.
-3. File, or comment naming the new source, with the Tracker commands. Each
+3. Give each note or finding the rule's first row that fits: file, comment
+   naming the new source, or nothing, with the Tracker commands. Each
    source, one PR or one pass, files at most 5 new tickets, highest rank
    first; the rest stay history.
 
