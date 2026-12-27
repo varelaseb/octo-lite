@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Print what a Claude, Codex, or AGY agent's visible screen says of its input,
+as one JSON line. herdr-say and herdr-await, which run it from here, share it
+(spec/domains/herdr-transport.spec.html#transport-say-typing,
+#transport-say-stalled, #transport-await).
+
+  herdr-screen TARGET
+
+  unsent  the text its prompt holds, unsent; null for none, or while the agent
+          is blocked, when a dialog stands in the prompt's place. Dim text is
+          the CLI's own placeholder or suggestion, never unsent. Claude's
+          shell mode reads as its marker, "!", then any text.
+  queued  AGY only: the first row of each message shown queued above the prompt
+  tasks   AGY only: whether its footer counts a background task or subagent
+
+Exit 1 with nothing printed for an agent Herdr does not find, any other CLI, or
+a screen that cannot be read.
+"""
+import json
+import re
+import subprocess
+import sys
+
+BORDER = re.compile(r"──.*─")
+ESCAPE = re.compile(r"\x1b\[([0-9;]*)m|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
+STARFIELD = re.compile("[\u2800-\u28ff]")  # Codex draws it in an empty prompt
+
+
+def herdr(*args: str) -> str:
+    done = subprocess.run(["herdr", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return done.stdout if done.returncode == 0 else sys.exit(1)
+
+
+def row(line: str) -> dict:
+    """A row's whole text; its text not dim; and, of its first character, the
+    background color, whether bold, and whether dim."""
+    text = plain = ""
+    style = {"bold": False, "dim": False, "bg": None}
+    first, at = None, 0
+    for m in [*ESCAPE.finditer(line), None]:
+        run = line[at:m.start() if m else None]
+        if run:
+            first = first or dict(style)
+            text += run
+            plain += "" if style["dim"] else run
+        if m is None:
+            break
+        at = m.end()
+        codes = [int(c or 0) for c in m[1].split(";")] if m[1] is not None else []
+        while codes:
+            c = codes.pop(0)
+            if c in (38, 48):  # a color of its own: 5;N or 2;R;G;B
+                n = 2 if codes[:1] == [5] else 4
+                if c == 48:
+                    style["bg"] = tuple(codes[:n])
+                del codes[:n]
+            elif c == 0:
+                style = {"bold": False, "dim": False, "bg": None}
+            elif c in (1, 2):
+                style["bold" if c == 1 else "dim"] = True
+            elif c == 22:
+                style["bold"] = style["dim"] = False
+            elif c == 49 or 40 <= c <= 47 or 100 <= c <= 107:
+                style["bg"] = None if c == 49 else c
+    return {"text": text, "plain": plain, **(first or style)}
+
+
+def boxed(rows: list, markers: str) -> tuple:
+    """The last prompt drawn between two borders, as Claude and AGY draw it:
+    the rows of its first line and its closing border, or None. A transcript
+    may show a border above an old message; only the last such pair counts."""
+    borders = [i for i, r in enumerate(rows) if BORDER.fullmatch(r["text"].strip())]
+    for top, bottom in reversed([*zip(borders, borders[1:])]):
+        if bottom > top + 1 and rows[top + 1]["text"][:1] in [*markers]:
+            return top + 1, bottom
+    return None
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("usage: herdr-screen TARGET")
+    try:
+        agent = json.loads(herdr("agent", "get", sys.argv[1]))["result"]["agent"]
+        cli, pane = agent["agent"], agent["pane_id"]
+    except (ValueError, KeyError, TypeError):
+        sys.exit(1)
+    if cli not in ("claude", "codex", "agy"):
+        sys.exit(1)
+    seen = {"unsent": None, "queued": [], "tasks": False}
+    if agent.get("agent_status") != "blocked":
+        lines = herdr("pane", "read", pane, "--source", "visible", "--format", "ansi").split("\n")
+        rows = [row(line.replace("\r", "")) for line in lines]
+        held = []
+        if cli == "codex":
+            # No border: its last row on a bold marker, then the rows on that
+            # row's background color, which its footer has not.
+            at = max((i for i, r in enumerate(rows) if r["text"][:1] == "›" and r["bold"] and not r["dim"]), default=None)
+            if at is not None:
+                end = at + 1
+                while end < len(rows) and rows[at]["bg"] is not None and rows[end]["bg"] == rows[at]["bg"]:
+                    end += 1
+                held = [STARFIELD.sub("", r["plain"]) for r in rows[at:end]]
+        elif box := boxed(rows, "❯!" if cli == "claude" else ">"):
+            at, bottom = box
+            held = [r["plain"] for r in rows[at:bottom]]
+            if cli == "agy":
+                seen.update(agy(rows, at - 1, bottom))
+        if held:
+            shell = "!" if held[0].startswith("!") else ""
+            seen["unsent"] = shell + "\n".join([held[0][1:], *held[1:]]).strip() or None
+    print(json.dumps(seen))
+
+
+def agy(rows: list, top: int, bottom: int) -> dict:
+    """What AGY shows around its prompt, whose borders are rows top and bottom:
+    its queue right above, its footer, the last row, below. Both read there
+    alone, as its transcript may quote either."""
+    above = []
+    for r in reversed(rows[:top]):
+        if not r["text"].strip():
+            break
+        above.insert(0, r["text"].strip())
+    footer = " ".join(r["text"] for r in rows[bottom + 1:])
+    queue = "to send immediately)" in " ".join(above) or "edit queued messages" in footer
+    last = next((r["text"] for r in reversed(rows[bottom + 1:]) if r["text"].strip()), "")
+    return {
+        "queued": [re.sub(r"\s*(…|\.\.\.)?\s*(\(alt\+.*)?$", "", t[1:]).strip() for t in above if queue and t[0] == "▸"],
+        "tasks": bool(re.search(r"·\s*[1-9][0-9]*\s+(task|subagent)", last)),
+    }
+
+
+main()
