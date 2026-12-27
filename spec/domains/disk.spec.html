@@ -207,7 +207,8 @@ The worktree's branch stays, so a commit not yet integrated is still there for i
 An agent only moving to another runtime or model is <a href="./herdr-transport.spec.html#transport-replace">replaced</a> in its pane, never closed, so its worktree stays.</p>
 <p data-anchor="close-worktree-line" id="close-worktree-line">The close's <a href="./octo-lite.spec.html#handoff-kind-closed">closed line</a> names each worktree it removed and each it kept, so the owner reads a kept one from its hand-off log, and the operator names one in its report of the lane's close.</p>
 <p data-anchor="close-worktree-consume" id="close-worktree-consume">An owner closes each worker in the turn it takes in the worker's last result (<a href="./herdr-transport.spec.html#roles-park">park</a>), so a worker's worktree leaves the disk then, not at lane close: an implementer's once its commit is on the lane branch, by the integrator or by its own push (octo-lite <a href="./octo-lite.spec.html#delivery-one-writer">one writer</a>), and a prototype worker's once its last commit is in the lane branch.
-No timed sweep stands behind it (<a href="#not-built-list">not built</a>): the close is the one moment an agent's tree is known finished, by the lane that made it.</p>
+octo-lite has no timed sweep behind it (<a href="#not-built-list">not built</a>): the close is the one moment an agent's tree is known finished, by the lane that made it.
+A box may run its own, which removes a worktree only once its PR is merged at the very commit it holds, nothing in it is unsaved, and no process works in it.</p>
 </section>
 
 <section data-anchor="lane-close-section" id="lane-close-section">
