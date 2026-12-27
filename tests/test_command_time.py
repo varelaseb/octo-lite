@@ -33,13 +33,15 @@ LOOP = "Slow iteration loop"
 FAKE_BOX = ROOT / "tests" / "fixtures" / "box"
 # Herdr, as herdr-say reaches it: each prompt's target and text, one JSON
 # line; its agent list is FAKE_AGENTS/<session>.json, by the session it reaches.
-# While the file FAKE_FAIL is there, a prompt finds its pane blocked, once.
-FAKE_HERDR = """#!/usr/bin/env bash
+# While the file FAKE_FAIL is there, a prompt finds its pane blocked, once: that
+# prompt ends once no one holds a lock on the file FAKE_HOLD, or FAULT seconds on.
+FAKE_HERDR = f"""#!/usr/bin/env bash
 if [[ "$1 $2" == "agent prompt" ]] && rm "$FAKE_FAIL" 2>/dev/null; then
-  echo '{"error":{"code":"agent_blocked"}}'; exit 1
+  [[ -z "$FAKE_HOLD" ]] || flock -w {FAULT} "$FAKE_HOLD" true
+  echo '{{"error":{{"code":"agent_blocked"}}}}'; exit 1
 fi
 [[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
-[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${HERDR_SESSION:-default}.json" 2>/dev/null || echo '{"result":{}}'
+[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${{HERDR_SESSION:-default}}.json" 2>/dev/null || echo '{{"result":{{}}}}'
 """
 # du of a folder, its last argument: its size in KiB as its line of
 # FAKE_DU_SIZES gives it, as du -s prints it; with FAKE_DU_HANG set, it never
@@ -144,6 +146,10 @@ class HookCase(unittest.TestCase):
     def hook(self, payload: dict | str) -> subprocess.CompletedProcess:
         text = payload if isinstance(payload, str) else json.dumps(payload)
         return subprocess.run([str(self.script)], input=text, capture_output=True, text=True, env=self.env)
+
+    def start(self, source: str = "startup", **event: str) -> subprocess.CompletedProcess:
+        return self.hook({"session_id": "s-op", "transcript_path": "/dev/null", "cwd": str(self.repo),
+                          "hook_event_name": "SessionStart", "source": source, "model": "opus", **event})
 
     def session(self, session: str, name: str, source: str = "user", **record) -> None:
         """Claude's own record of a session: herdr-spawn's --name is a user name."""
@@ -435,6 +441,12 @@ class LaneCase(HookCase):
             f'owner = "{owner}"\nrepository = "varelaseb/octo-lite"\nissue = "{issue}"\ngoal = "Lane"\n'
             'started_at = "2026-12-09T00:00:00Z"\nwaiting_on = ""\n')
 
+    def later(self, minutes: float) -> None:
+        """minutes pass: each mark is that much older."""
+        for mark in (self.state / "octo-lite/command-time").glob("*.told"):
+            then = mark.stat().st_mtime - minutes * 60
+            os.utime(mark, (then, then))
+
     def live(self, **env: str) -> subprocess.Popen:
         """A live process of the box, started with env."""
         proc = subprocess.Popen(["sleep", "infinity"], env={**self.env, **env})
@@ -508,6 +520,55 @@ class DiskWarningTests(LaneCase):
         self.run_at(92)
         self.run_at(86)
         self.assertEqual([["w9:p1", self.warning(92, "7.6 GiB")]], self.settled())
+
+    def test_a_failed_send_is_told_by_a_later_check_a_few_minutes_on(self) -> None:
+        # acceptance-disk-warn-failed-send, warning-levels: the first send finds
+        # the operator's pane blocked; the retold message says the disk as it is
+        # then, and once it lands its level is told no more, however long after.
+        (self.tmp / "fail").touch()
+        self.run_at(86)
+        self.assertEqual([], self.settled())
+        self.assertFalse((self.tmp / "fail").exists(), "no send failed")
+        self.run_at(86)
+        self.assertEqual([], self.settled(), "told again at once")
+        self.later(3)
+        self.run_at(88)
+        self.assertEqual([["w9:p1", self.warning(88, "11.4 GiB")]], self.settled())
+        for minutes in (3, 30, 60 * 24 * 30):
+            self.later(minutes)
+            self.run_at(88)
+        self.assertEqual(1, len(self.settled()), "told again after it landed")
+
+    def test_a_failed_jump_past_both_levels_is_told_again_as_one_message(self) -> None:
+        # warning-levels: both levels its one message told are untold again.
+        (self.tmp / "fail").touch()
+        self.run_at(92)
+        self.assertEqual([], self.settled())
+        self.later(3)
+        self.run_at(91)
+        self.later(3)
+        self.run_at(91)
+        self.assertEqual([["w9:p1", self.warning(91, "8.6 GiB")]], self.settled())
+
+    def test_a_send_that_fails_once_the_disk_was_freed_untells_nothing(self) -> None:
+        # warning-levels: a send is held while the disk falls under 80% and
+        # passes 85% again, told by a send that lands; the held one's failure
+        # then neither has 85% told again nor keeps 90% from being told.
+        (self.tmp / "fail").touch()
+        with (self.tmp / "hold").open("w") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            self.run_at(92, FAKE_HOLD=hold.name)
+            self.assertTrue(self.until(lambda: not (self.tmp / "fail").exists()), "no send was held")
+            self.run_at(79)
+            self.run_at(86)
+            self.assertTrue(self.until(self.said), "not told again after the disk was under 80%")
+        told = [["w9:p1", self.warning(86, "13.3 GiB")]]
+        self.assertEqual(told, self.settled())
+        self.later(3)
+        self.run_at(86)
+        self.assertEqual(told, self.settled(), "85% told again after it landed")
+        self.run_at(91)
+        self.assertEqual([*told, ["w9:p1", self.warning(91, "8.6 GiB")]], self.settled())
 
     def test_each_level_is_told_again_once_the_disk_was_back_under_80(self) -> None:
         # acceptance-disk-warn-again.
@@ -737,12 +798,6 @@ class MemoryWarningTests(LaneCase):
         finally:
             self.env = saved
 
-    def later(self, minutes: float) -> None:
-        """minutes pass: each mark is that much older."""
-        for mark in (self.state / "octo-lite/command-time").glob("*.told"):
-            then = mark.stat().st_mtime - minutes * 60
-            os.utime(mark, (then, then))
-
     def warning(self, available: str, held: str = HELD) -> str:
         return (f"octo-lite memory warning: the box's memory is {available} of 100.0 GiB."
                 f" Processes holding the most: {held}. {self.TAIL}")
@@ -948,11 +1003,12 @@ class StallReportTests(HookCase):
 
 class ChangeNoticeTests(HookCase):
     """spec/domains/octo-lite.spec.html#roles-contract-notice, criteria
-    #acceptance-contract-notice-once and #acceptance-contract-notice-owner:
-    the fixture is an octo-lite clone the hook runs from, the box's onboarding
-    file keeping two operating models, and Claude's record of each session,
-    started a minute ago; each file last changed an hour ago, until a test
-    changes it as a pull would."""
+    #acceptance-contract-notice-once, #acceptance-contract-notice-fetched, and
+    #acceptance-contract-notice-owner: the fixture is an octo-lite clone the
+    hook runs from, the box's onboarding file keeping two operating models, one
+    of a clone of an origin and two repositories', one in no clone, and
+    Claude's record of each session, started a minute ago; each file last
+    changed an hour ago, until a test changes it as a pull would."""
 
     OPERATOR, OWNER = "w9:p1", "w9:p5"
     TOOK = "octo-lite: this command took 1.2s."
@@ -963,20 +1019,43 @@ class ChangeNoticeTests(HookCase):
         (self.clone / "scripts").mkdir(parents=True)
         self.script = self.clone / "scripts" / HOOK.name
         shutil.copy2(HOOK, self.script)
+        shutil.copy2(ROOT / "scripts/octo-lite-state", self.clone / "scripts")
         self.contract, self.part = self.clone / "agents/meta-operator.md", self.clone / "agents/parts/every-role.md"
         self.models = [self.tmp / "aa/AGENTS.md", self.tmp / "bb/AGENTS.md"]
+        self.origin = self.tmp / "aa-origin"
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.origin))
+        self.merge("v1\n")
+        self.git(self.tmp, "clone", "-q", str(self.origin), str(self.models[0].parent))
         hour_ago = time.time() - 3600
         for path in (self.contract, self.part, self.clone / "agents/orchestrator.md", *self.models):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("v1\n")
             os.utime(path, (hour_ago, hour_ago))
         self.operator(pane=self.OPERATOR)
+        self.env["HERDR_PANE_ID"] = self.OPERATOR
         (self.state / "octo-lite/onboarding.toml").write_text(
             f'status = "done"\noperating_model = "{self.models[0]}"\n\n[operating_models]\n'
-            f'"owner/aa" = "{self.models[0]}"\n"owner/bb" = "{self.models[1]}"\n')
+            f'"owner/aa" = "{self.models[0]}"\n"owner/bb" = "{self.models[1]}"\n'
+            f'"owner/cc" = "{self.models[0]}"\n')
         started = round((time.time() - 60) * 1000)
         self.session("s-op", "ops-1", startedAt=started)
         self.session("s-owner", "ann1-owner", startedAt=started)
+
+    def git(self, repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, env=self.env)
+
+    def merge(self, text: str) -> None:
+        """The operating model's text on its origin's main from now on."""
+        (self.origin / "AGENTS.md").write_text(text)
+        self.git(self.origin, "add", "-A")
+        self.git(self.origin, "commit", "-qm", "model")
+
+    def fetch(self) -> None:
+        self.git(self.models[0].parent, "fetch", "-q", "origin")
+
+    def pull(self) -> None:
+        self.git(self.models[0].parent, "pull", "-q", "--ff-only")
 
     def change(self, path: Path) -> None:
         time.sleep(0.05)  # past the file clock's tick of the last command's record
@@ -1011,6 +1090,43 @@ class ChangeNoticeTests(HookCase):
         self.change(self.part)
         self.assertEqual(self.notice(f"the every-role part ({self.part})"), self.run_in(self.OPERATOR, "s-op"))
         self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_a_fetched_model_change_is_told_once_and_not_again_when_pulled(self) -> None:
+        # acceptance-contract-notice-fetched; the fetch may come before the
+        # session's first command, a compaction between.
+        told = self.notice(f"the operating model ({self.models[0]})")
+        self.start()
+        for text, first in (("v2\n", True), ("v3\n", False)):
+            with self.subTest(first=first):
+                self.merge(text)
+                self.fetch()
+                self.start("compact")
+                self.assertEqual(told, self.run_in(self.OPERATOR, "s-op"))
+                self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+                self.pull()
+                self.assertEqual(text, self.models[0].read_text())
+                self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_a_model_change_pulled_or_made_in_its_clone_is_told_once(self) -> None:
+        # roles-contract-notice: the text a spawn would hand has changed.
+        told = self.notice(f"the operating model ({self.models[0]})")
+        self.start()
+        self.merge("v2\n")
+        for change in (self.pull, lambda: self.change(self.models[0])):
+            change()
+            self.assertEqual(told, self.run_in(self.OPERATOR, "s-op"))
+            self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_a_model_change_from_before_the_session_is_not_told(self) -> None:
+        # roles-contract-notice: the session started with that text, which the
+        # operator's last one had not seen.
+        self.start()
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+        self.merge("v2\n")
+        self.fetch()
+        self.start(session_id="s-op2")
+        self.session("s-op2", "ops-2", startedAt=round(time.time() * 1000))
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op2"))
 
     def test_lane_owner_is_told_nothing(self) -> None:
         # acceptance-contract-notice-owner, the last pane one the operator's
@@ -1168,10 +1284,6 @@ class MissingAskTests(OperatorCase):
 
 class InvariantsTests(OperatorCase):
     """spec/domains/octo-lite.spec.html#roles-operator-invariants."""
-
-    def start(self, source: str = "startup", **event: str) -> subprocess.CompletedProcess:
-        return self.hook({"session_id": "s-op", "transcript_path": "/dev/null", "cwd": str(self.repo),
-                          "hook_event_name": "SessionStart", "source": source, "model": "opus", **event})
 
     def hold(self, *lines: str) -> str:
         path = self.dir / "operator.invariants.md"
