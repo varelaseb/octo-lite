@@ -3,7 +3,9 @@ failed fetch installs everything else, then fails naming it with its fix; the
 check names every problem with its fix. Spec: spec/domains/install.spec.html
 #install-peers and #install-check; criteria #acceptance-pinned-install,
 #acceptance-pinned-install-fail, #acceptance-pinned-no-skillfile, and
-#acceptance-check-all; and every install run passes as the first, each skill
+#acceptance-check-all; a fetch rides out a short server error and fails at once
+on any other: #acceptance-pinned-server-error, #acceptance-pinned-server-down,
+and #acceptance-pinned-wrong-pin; and every install run passes as the first, each skill
 folder holding only its tracked files: #install-recorder,
 #acceptance-install-again, and #acceptance-after-pull-recorder-deps. Stageshow
 gets octo-lite's patch, after a pull too, and its driver's Chromium, which
@@ -11,7 +13,7 @@ gets octo-lite's patch, after a pull too, and its driver's Chromium, which
 browser: #install-stageshow-browser, #acceptance-check-no-browser, and
 #acceptance-browser-install-keeps. A lane worktree that linked main's packages
 passes the check, reading main's Stageshow: spec/domains/disk.spec.html
-#share-link. skillfile and npm are stubbed: nothing fetches."""
+#share-link. skillfile, npm, and sleep are stubbed: nothing fetches or waits."""
 
 from __future__ import annotations
 
@@ -44,7 +46,9 @@ PIN = re.search(r"^github\s+skill\s+stageshow\s+benjitaylor/skills@(\w+)\s+stage
 # already deployed unchanged, across pin changes too. A patch that no longer
 # applies records .skillfile/conflict and fails it, leaving the file missing, or
 # on a fresh deploy no Stageshow folder; while that conflict stands, it fails
-# at once.
+# at once. Each ask of the stand-in GitHub for a pin is logged in its asked file;
+# each line of its answers file is the error it gives one ask, in turn, and a
+# commit it lacks gets skillfile's own words for one.
 SKILLFILE = """#!/usr/bin/env python3
 import json, shutil, subprocess, sys
 from pathlib import Path
@@ -55,8 +59,18 @@ pin = json.loads(Path("Skillfile.lock").read_text())["github/skill/stageshow"]
 cache, skill = Path(".skillfile/cache/skills/stageshow"), Path("agents/skills/stageshow")
 meta = cache / ".meta"
 if not meta.exists() or json.loads(meta.read_text())["sha"] != pin["sha"]:
+    github = Path(__file__).parents[1] / "github"
+    with (github / "asked").open("a") as asked:
+        asked.write(pin["sha"] + "\\n")
+    answers = github / "answers"
+    error, _, rest = (answers.read_text() if answers.exists() else "").partition("\\n")
+    if error:
+        answers.write_text(rest)
+        sys.exit(error)
+    if not (github / pin["sha"]).exists():
+        sys.exit("error: failed to list directory benjitaylor/skills/stageshow: 4xx error")
     shutil.rmtree(cache, ignore_errors=True)
-    shutil.copytree(Path(__file__).parents[1] / "github" / pin["sha"], cache)
+    shutil.copytree(github / pin["sha"], cache)
     meta.write_text(json.dumps(pin))
 fresh = not skill.exists()
 for upstream in cache.rglob("*"):
@@ -120,7 +134,9 @@ class CloneCase(unittest.TestCase):
         self.npm_log = base / "npm.log"
         self.bindir = bindir = base / "bin"
         bindir.mkdir()
-        for name, body in (("skillfile", SKILLFILE), ("npm", NPM.format(log=self.npm_log))):
+        self.sleep_log = base / "sleep.log"
+        for name, body in (("skillfile", SKILLFILE), ("npm", NPM.format(log=self.npm_log)),
+                           ("sleep", f'#!/bin/sh\necho "$1" >>"{self.sleep_log}"\n')):
             (bindir / name).write_text(body)
             (bindir / name).chmod(0o755)
         self.github = base / "github"
@@ -391,6 +407,68 @@ class FetchFailsTest(CloneCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertTrue(browser.is_file(), "a failed fetch must leave the deployed patched file")
         self.assertEqual(browser.read_text(), found)
+
+
+RAW = f"https://raw.githubusercontent.com/benjitaylor/skills/{PIN}/stageshow/SKILL.md"
+SERVER_ERROR = f"error: HTTP 503 fetching {RAW}"
+
+
+class ServerErrorTest(CloneCase):
+    """Stageshow's upstream server answers a fetch with an error."""
+
+    def answer(self, *errors):
+        (self.github / "answers").write_text("".join(f"{error}\n" for error in errors))
+
+    def asked(self):
+        return (self.github / "asked").read_text().split()
+
+    def waits(self):
+        """The seconds the installer asked to sleep, each time."""
+        return [int(line) for line in self.sleep_log.read_text().split()] if self.sleep_log.exists() else []
+
+    def assert_not_installed(self, r):
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stderr.splitlines()[-1], "Stageshow not installed: skillfile install failed;"
+                         f" fix: resolve its error above, then run {self.fix}")
+        self.assert_linked_the_rest()
+
+    def test_a_server_that_recovers_within_the_minute_installs(self):
+        # spec/domains/install.spec.html#acceptance-pinned-server-error
+        self.answer(SERVER_ERROR, SERVER_ERROR)
+        r = self.run_installer()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Stageshow not installed", r.stderr)
+        for skill_dir in SKILL_DIRS:
+            self.assertEqual(os.path.realpath(self.prefix / skill_dir / "stageshow"), str(self.stageshow))
+        self.assertEqual(self.asked(), [PIN] * 3)
+
+    def test_a_server_that_stays_down_fails_naming_address_and_status(self):
+        # spec/domains/install.spec.html#acceptance-pinned-server-down
+        self.answer(*[SERVER_ERROR] * 50)
+        r = self.run_installer()
+        self.assert_not_installed(r)
+        self.assertIn(SERVER_ERROR, r.stderr.splitlines())
+        self.assertEqual(len(self.asked()), len(self.waits()) + 1, "a wait only between two tries")
+        self.assertTrue(45 <= sum(self.waits()) <= 75, f"about a minute, not {self.waits()}")
+
+    def test_a_pin_upstream_lacks_is_asked_for_once(self):
+        # spec/domains/install.spec.html#acceptance-pinned-wrong-pin
+        self.bump_pin("c" * 40)
+        self.assert_not_installed(self.run_installer())
+        self.assertEqual(self.asked(), ["c" * 40])
+        self.assertEqual(self.waits(), [])
+
+    def test_a_missing_file_or_no_connection_fails_at_once(self):
+        # spec/domains/install.spec.html#install-peers
+        for error in (f"error: HTTP 404: {RAW} not found", f"error: io: Connection refused fetching {RAW}"):
+            with self.subTest(error=error):
+                (self.github / "asked").unlink(missing_ok=True)
+                self.answer(error)
+                r = self.run_installer()
+                self.assert_not_installed(r)
+                self.assertIn(error, r.stderr.splitlines())
+                self.assertEqual(self.asked(), [PIN])
+                self.assertEqual(self.waits(), [])
 
 
 class NoSkillfileTest(CloneCase):
