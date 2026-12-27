@@ -36,10 +36,10 @@ Each page is self-contained HTML that needs no script: `<!doctype html>`, `<meta
 
 ## Summary
 
-A reader who is not an engineer takes it in within minutes, on a phone or a desktop. It carries only what bears on the question.
+A reader who is not an engineer takes it in within minutes, on a phone or a desktop. It carries only what bears on the question. [Decision first](../frontend-design/SKILL.md#decision-first) and [`clean-copy`](../clean-copy/SKILL.md), its words and numbers, always apply, whatever the Look.
 
 - Headline: the answer, in one plain sentence. Under it one plain line and at most three numbers that carry it, each beside what it compares to, such as `62% of teams, against 30% a year ago`.
-- Each section's heading states its finding as a sentence, never a topic label, and shows that finding as its picture (Pictures), visual first (spec `#roles-report-visual`): prose only where its table leaves it, the headline and its line, each heading, a caption, a question's pick and reason, and the closing line. The findings decide the sections and their pictures; there is no fixed template. A question about how a screen should look or work is a Gallery.
+- Each section's heading states its finding as a sentence, never a topic label, and shows that finding as its picture (Pictures), visual first (spec `#roles-report-visual`): prose only where its table leaves it, the headline and its line, each heading, a caption, a question's pick and reason, and the closing line. The findings decide the sections and their pictures; there is no fixed template. A finding that is a change shows before beside after on one scale. A question about how a screen should look or work is a Gallery.
 - Each decision it needs is one question block, a shaping ask (octo-lite spec `#gates-list`), naming its answers, your pick first with its one-line reason, where the reader meets the findings it rests on. The comment control offers the answers as starters.
 - Every claim links its finding.
 - Closing line: how the research was done, what it read and whether it changed anything (`read production without changing it`), what it cost, whose names it shows, and when. A later round links the round before here (Rounds).
@@ -53,7 +53,7 @@ Spec [`#roles-report-visual`](https://github.com/varelaseb/octo-lite/blob/main/s
 - Every picture is a `<figure data-anchor>` block: the picture itself, an `svg` or `img`, inside `<a href="findings.html#<id>">`, the finding it is drawn from, so a press lands on what it was read from; its `<figcaption>` the caption. It shows only what that finding keeps: no value, part, or screen the findings do not.
 - Draw at the phone's width: an SVG `viewBox` 358 wide, its text 13 or larger in those units, and `svg, img { width: 100%; height: auto; display: block }`, so a phone shows it 1:1 and reads without zoom, a desktop larger, never smaller. A picture wider than that stacks its parts down the page.
 - Draw in the page's colors: `currentColor` for text and lines, fills from variables the page's `<style>` sets, each with its value under `@media (prefers-color-scheme: dark)`; an image sits in a hairline frame (`border: 1px solid`) so a light screen reads against the dark page.
-- Chart, a finding that is data: inline SVG of the real values, each bar or point labelled with its name and value in plain words, the comparison in the same chart as its own bar or a named reference line, the unit named once.
+- Chart, a finding that is data: inline SVG of the real values, each bar or point labelled with its name and value in plain words, the comparison in the same chart as its own bar or a named reference line, the unit named once. A value the headline already shows is not written again on its bar, which keeps its name; every other bar keeps its value.
 - Diagram, a finding that is a mechanism: inline SVG of its parts as labelled boxes and their connections as lines with an arrowhead (`<marker>`), each label in the reader's words, flowing down the page so it fits the phone's width.
 - Screen, a finding that is how a screen looks or works: a capture of the shipped product from its own page, whole, into `screens/<product>-<what>.png` in the folder, a short browser job by the every-role part (`agents/parts/every-role.md`, `octo-lite-lock --short`):
 
@@ -107,7 +107,7 @@ Every finding the research made, whether or not the summary uses it. In this ord
 
 ## Look
 
-Draw both light and dark, through `@media (prefers-color-scheme: dark)`. Draw in the target product's own design system when its root `AGENTS.md` or `CLAUDE.md` declares one, such as a `DESIGN.md`: its type, colors, and shared parts, their tokens and styles copied into the page's `<style>` and any font file into the folder, so the report reads as the product's own document. With none declared, follow `frontend-design` and `clean-copy`.
+Draw both light and dark, through `@media (prefers-color-scheme: dark)`. Draw in the target product's own design system when its root `AGENTS.md` or `CLAUDE.md` declares one, such as a `DESIGN.md`: its type, colors, and shared parts, their tokens and styles copied into the page's `<style>` and any font file into the folder, so the report reads as the product's own document. With none declared, the look is yours, by `frontend-design`.
 
 ## Rounds
 
