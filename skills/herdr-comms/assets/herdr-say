@@ -78,7 +78,8 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # last_goal PANE, holder PANE, in_use, stale
+. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale
+export PATH="$PATH:$HOME/.local/bin" # a job's may lack it, where Herdr installs
 
 # The latest parked line naming TARGET by pane or name. A line without name is
 # the lane owner: the lane's name, its log's stem. Each log is read on its own
