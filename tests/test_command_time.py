@@ -933,32 +933,68 @@ class MemoryWarningTests(LaneCase):
         self.assertEqual(self.TOOK, self.told(self.claude("ls", 1234)))
 
 
-class StallReportTests(HookCase):
+class StallReportTests(LaneCase):
     """spec/domains/herdr-transport.spec.html#transport-stall-report, criteria
-    #acceptance-stall-told and #acceptance-stall-awaited's operator half: a
+    #acceptance-stall-told, #acceptance-stall-failed-send,
+    #acceptance-stall-failed-send-resumed, and #acceptance-stall-awaited's operator half: a
     Claude lane agent's turn a dropped connection ended, as Claude 2.1.328's
     StopFailure input carries it; the operator's pane gets herdr-say's prompt.
     Waits are processes started as herdr-await starts them, among the box's."""
 
     NAME, PANE = "ann9999-stall-owner", "wZZ9:p2"
-    TOLD = ("octo-lite: ann9999-stall-owner (pane wZZ9:p2) stopped on an API error"
-            " (server_error: API Error: Connection lost mid-response.) with no wait on it."
-            " Resume it: herdr-await ann9999-stall-owner continue")
+    LOST, LIMIT = "server_error: API Error: Connection lost mid-response.", "rate_limit: API Error: Cooling down."
 
     def setUp(self) -> None:
         super().setUp()
-        self.operator()
         self.env["HERDR_PANE_ID"] = self.PANE
         self.session("s-owner", self.NAME)
+        self.transcript = self.tmp / "s-owner.jsonl"
 
-    def stop(self, session: str = "s-owner", **env: str | None) -> None:
-        """The agent's turn ends on a dropped connection; the hook tells it nothing."""
-        payload = {"session_id": session, "transcript_path": "/dev/null", "cwd": str(self.repo),
-                   "hook_event_name": "StopFailure", "error": "server_error",
-                   "last_assistant_message": "API Error: Connection lost mid-response.\nRetry later."}
+    def report(self, error: str = LOST) -> list:
+        return ["w9:p1", f"octo-lite: ann9999-stall-owner (pane wZZ9:p2) stopped on an API error ({error}) with no"
+                         " wait on it. Resume it: herdr-await ann9999-stall-owner continue"]
+
+    def reply(self, **record) -> None:
+        """A reply ends the agent's transcript, as Claude records it."""
+        with self.transcript.open("a") as f:
+            f.write(json.dumps({"type": "assistant", "isSidechain": False, "message": {"content": []}, **record}) + "\n")
+
+    def stop(self, session: str = "s-owner", error: str = LOST, **env: str | None) -> None:
+        """The agent's turn ends on an API error; the hook tells it nothing."""
+        kind, text = error.split(": ", 1)
+        self.reply(isApiErrorMessage=True, error=kind)
+        payload = {"session_id": session, "transcript_path": str(self.transcript), "cwd": str(self.repo),
+                   "hook_event_name": "StopFailure", "error": kind,
+                   "last_assistant_message": f"{text}\nRetry later."}
         run = {k: v for k, v in {**self.env, **env}.items() if v is not None}
         result = subprocess.run([str(HOOK)], input=json.dumps(payload), capture_output=True, text=True, env=run)
         self.assertEqual((0, "", ""), (result.returncode, result.stdout, result.stderr))
+
+    def owed(self) -> None:
+        """The agent stops, and the send telling it fails."""
+        (self.tmp / "fail").touch()
+        self.stop()
+        self.assertEqual([], self.settled())
+        self.assertFalse((self.tmp / "fail").exists(), "no send failed")
+
+    @contextlib.contextmanager
+    def held_send(self):
+        """The agent stops, and the send telling it is held, to fail at the end."""
+        (self.tmp / "fail").touch()
+        with (self.tmp / "hold").open("w") as hold:
+            fcntl.flock(hold, fcntl.LOCK_EX)
+            self.stop(FAKE_HOLD=hold.name)
+            self.assertTrue(self.until(lambda: not (self.tmp / "fail").exists()), "no send was held")
+            yield
+
+    def other(self, minutes: float = 0, **env: str) -> None:
+        """minutes on, another agent of the session runs a shell command."""
+        self.later(minutes)
+        saved, self.env = self.env, {**self.env, "HERDR_PANE_ID": "wZZ8:p1", **env}
+        try:
+            self.assertEqual("octo-lite: this command took 1.2s.", self.told(self.claude("ls", 1234)))
+        finally:
+            self.env = saved
 
     def wait_on(self, target: str, **env: str) -> subprocess.Popen:
         """A herdr-await of the owner's pane on target."""
@@ -972,7 +1008,7 @@ class StallReportTests(HookCase):
     def test_a_lane_agent_stopped_with_no_wait_on_it_is_told_to_the_operator(self) -> None:
         # acceptance-stall-told.
         self.stop()
-        self.assertEqual([["w9:p1", self.TOLD]], self.settled())
+        self.assertEqual([self.report()], self.settled())
 
     def test_only_a_wait_of_its_session_on_it_holds_the_report(self) -> None:
         # acceptance-stall-awaited: that wait names it stalled; the operator
@@ -985,7 +1021,7 @@ class StallReportTests(HookCase):
             wait = self.wait_on(target)
             self.stop()
             wait.kill()
-        self.assertEqual([["w9:p1", self.TOLD]], self.settled())
+        self.assertEqual([self.report()], self.settled())
 
     def test_only_a_lane_agents_stop_is_told(self) -> None:
         # transport-stall-report: not the operator's own turn, a one-shot
@@ -998,7 +1034,89 @@ class StallReportTests(HookCase):
         self.stop(HERDR_PANE_ID=None)
         self.stop(HERDR_SESSION="s3")
         self.stop()
-        self.assertEqual([["w9:p1", self.TOLD]], self.settled())
+        self.assertEqual([self.report()], self.settled())
+
+    def test_a_failed_send_is_told_by_a_later_command_once(self) -> None:
+        # acceptance-stall-failed-send: minutes on, by any agent's command,
+        # though a subagent of the stopped agent replied since; one that
+        # landed is told no more, however long after.
+        self.owed()
+        self.reply(isSidechain=True)
+        self.other()
+        self.assertEqual([], self.settled(), "told again at once")
+        self.other(3)
+        self.assertEqual([self.report()], self.settled())
+        for minutes in (3, 30, 60 * 24 * 30):
+            self.other(minutes)
+        self.assertEqual([self.report()], self.settled(), "told again after it landed")
+
+    def test_a_failed_send_is_dropped_once_the_agent_works_again(self) -> None:
+        # acceptance-stall-failed-send-resumed: resumed by anyone, its turn
+        # replying with no shell command.
+        self.owed()
+        self.reply()
+        for minutes in (3, 3, 60 * 24 * 30):
+            self.other(minutes)
+        self.assertEqual([], self.settled())
+
+    def test_concurrent_agents_send_an_owed_report_once(self) -> None:
+        # transport-stall-report: however many agents' commands find it due at once.
+        self.owed()
+        self.other()
+        self.later(3)
+        hooks = [subprocess.Popen([str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  env=self.env) for _ in range(12)]
+        for n, hook in enumerate(hooks):
+            hook.stdin.write(json.dumps({
+                "session_id": f"s{n}", "cwd": str(self.repo), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                "tool_input": {"command": "ls"}, "tool_response": {"stdout": ""}, "tool_use_id": f"u{n}",
+                "duration_ms": 10}))
+            hook.stdin.close()
+        for hook in hooks:
+            with hook:
+                hook.stdout.read()
+        self.assertEqual([self.report()], self.settled())
+
+    def test_a_new_stop_is_told_in_place_of_the_one_still_owed(self) -> None:
+        # transport-stall-report: resumed, the agent stops on another error;
+        # the older send, failing only then, has neither stop told again.
+        with self.held_send():
+            self.reply()
+            self.stop(error=self.LIMIT)
+            self.assertTrue(self.until(self.said), "the new stop was not told")
+        self.settled()
+        for minutes in (3, 60 * 24 * 30):
+            self.other(minutes)
+        self.assertEqual([self.report(self.LIMIT)], self.settled())
+
+    def test_a_new_stop_a_wait_is_on_drops_the_one_still_owed(self) -> None:
+        # acceptance-stall-awaited: the wait names the agent stalled.
+        self.owed()
+        self.wait_on(self.NAME)
+        self.stop()
+        self.other(3)
+        self.assertEqual([], self.settled())
+
+    def test_a_report_whose_sender_was_killed_is_told_a_day_on(self) -> None:
+        # transport-stall-report: a box restart ends the send, its failure unread.
+        with self.held_send():
+            for pid in self.started() - self.own:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        self.other(60 * 25)
+        self.assertEqual([self.report()], self.settled())
+
+    def test_the_check_starts_no_process_until_a_report_is_due(self) -> None:
+        # transport-stall-report: every command of every agent runs the check.
+        # The fresh store's first command sizes the disk.
+        spawns = self.tmp / "spawns.log"
+        self.other()
+        self.other(FAKE_SPAWNS=str(spawns))
+        self.owed()
+        self.other(1, FAKE_SPAWNS=str(spawns))
+        self.assertFalse(spawns.exists(), spawns.read_text() if spawns.exists() else "")
+        self.other(2, FAKE_SPAWNS=str(spawns))
+        self.assertIn(" --stall-report w9:p1 ", spawns.read_text())
 
 
 class ChangeNoticeTests(HookCase):

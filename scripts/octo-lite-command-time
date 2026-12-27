@@ -12,7 +12,8 @@ PostToolUse input has none, so its PreToolUse stamps the start by tool_use_id.
 Records live in octo-lite's state directory, one file per agent session;
 a new session drops every record older than a week but a disk mark, which
 lasts until the disk is under 80% full, or 10 GiB under its multiple, a
-memory mark, which lasts until memory is over 20% available, and the operating
+memory mark, which lasts until memory is over 20% available, a stall report's
+mark, which lasts until it lands or its agent works again, and the operating
 models' texts last seen by a Herdr session's fleet operator, which last. A
 warning that fails to send leaves its marks due again minutes on, for a later
 command.
@@ -27,7 +28,9 @@ with none the agent, naming the processes holding the most of it
 (spec/domains/memory.spec.html#warning).
 
 Claude also runs it on StopFailure, each turn an API error ended: a lane
-agent's, with no wait on it, is told to the session's operator
+agent's, with no wait on it, is told to the session's operator. A report that
+fails to send stays owed: after a later command of any agent of the session it
+is sent again, or dropped once the agent stopped works again
 (spec/domains/herdr-transport.spec.html#transport-stall-report).
 
 After each command of the fleet operator, the session in the pane its
@@ -42,6 +45,7 @@ product invariants (#roles-operator-invariants), and at a fresh start keeps the
 operating models' texts the change notice compares with.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -65,9 +69,10 @@ SAY = HERE.parent / "skills/herdr-comms/assets/herdr-say"
 # store, one per Herdr session, made by one atomic create so one agent tells it.
 LEVELS, REARM = (85, 90), 80
 # A mark is due again once its warning's quiet seconds old: a level's never in
-# practice, 50 years, and memory's QUIET. A failed send ages its marks to be
-# due RETRY seconds on.
-FOREVER, RETRY = 50 * 365 * 86400, 2 * 60
+# practice, 50 years, memory's QUIET, and a stall report's a DAY, longer than a
+# send is held, so due only once its sender died. A failed send ages its marks
+# to be due RETRY seconds on.
+FOREVER, DAY, RETRY = 50 * 365 * 86400, 86400, 2 * 60
 TAIL = "Nothing was removed; each lane frees only what it made."
 # Used space between scratch sizings, and what a scratch folder holds past
 # which its agent's owner is told (disk.spec.html#warning-scratch, -owner).
@@ -381,17 +386,55 @@ def claude_session(session: object) -> dict:
     return {}
 
 
+def stalls(store: Path, agent: str = "*"):
+    """The marks of the caller's Herdr session's stall reports not yet landed,
+    each a file of its own holding the report, else only those of the agent in
+    Claude session agent."""
+    return store.glob(f"stall@{name(os.environ.get('HERDR_SESSION') or 'default')}@{agent}@*.told")
+
+
+def replied(transcript: str) -> bool:
+    """The last reply in transcript, read from its end, off any sidechain, is
+    no API error, as herdr-await reads a stop: the agent works again."""
+    with subprocess.Popen(["tac", transcript], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as tac:
+        for line in tac.stdout:
+            if b'"assistant"' in line:
+                record = json.loads(line)
+                if record.get("type") == "assistant" and not record.get("isSidechain"):
+                    return not record.get("isApiErrorMessage")
+    return False
+
+
+def owed(store: Path) -> None:
+    """Each stall report due again, its send failed or its sender dead, sent
+    again, or dropped once its agent works again. The one check that finds it
+    due under its lock ages it anew. Only a report due starts a process."""
+    for mark in stalls(store):
+        with open(mark) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            if os.fstat(held.fileno()).st_mtime > time.time() - DAY:
+                continue
+            report = json.load(held)
+            if replied(report["transcript"]):
+                mark.unlink(missing_ok=True)
+            elif pane := operator():
+                os.utime(held.fileno())
+                detach(sys.executable, __file__, "--stall-report", pane, report["message"], mark)
+
+
 def stall(event: dict) -> None:
     """A Claude turn an API error ended, told to the session's operator by a
-    detached herdr-say when it is a lane agent's, no wait is on it, and the
+    detached sender when it is a lane agent's, no wait is on it, and the
     agent is not the operator (herdr-transport.spec.html#transport-stall-report).
     A lane agent is one herdr-spawn started: in a Herdr pane, under the name
     its Claude session record holds from --name. A Claude a command of the
-    pane started, such as a one-shot judge, has a name Claude derived."""
+    pane started, such as a one-shot judge, has a name Claude derived. The
+    agent's stop before it, still owed, is told no more: this one, told here or
+    by the wait on it, takes its place."""
     pane = os.environ.get("HERDR_PANE_ID")
     record = claude_session(event.get("session_id"))
-    name = record.get("name") if record.get("nameSource") == "user" else None
-    if not pane or not name or awaited({name, pane}):
+    agent = record.get("name") if record.get("nameSource") == "user" else None
+    if not pane or not agent:
         return
     told = operator()
     if told in (None, pane):
@@ -399,11 +442,18 @@ def stall(event: dict) -> None:
     # Box operator can quiet repeat provider cooldown reports during an outage.
     if event.get("error") == "rate_limit" and (state() / "rate-limit-alerts-muted").is_file():
         return
+    store, session = records(), name(event["session_id"])
+    for mark in stalls(store, session):
+        mark.unlink(missing_ok=True)
+    if awaited({agent, pane}):
+        return
     said = str(event.get("last_assistant_message") or "").strip().splitlines()
     error = ": ".join([str(event.get("error")), *said[:1]])
-    detach(SAY, told,
-           f"octo-lite: {name} (pane {pane}) stopped on an API error ({error}) with no wait on it."
-           f" Resume it: herdr-await {name} continue")
+    message = (f"octo-lite: {agent} (pane {pane}) stopped on an API error ({error}) with no wait on it."
+               f" Resume it: herdr-await {agent} continue")
+    mark = store / f"stall@{name(os.environ.get('HERDR_SESSION') or 'default')}@{session}@{time.time_ns()}.told"
+    mark.write_text(json.dumps({"message": message, "transcript": event.get("transcript_path")}))
+    detach(sys.executable, __file__, "--stall-report", told, message, mark)
 
 
 def is_operator(event: dict) -> bool:
@@ -705,17 +755,23 @@ def low(state: str) -> str:
 
 def warn(kind: str, pane: str, told: str, *marks: str) -> None:
     """Detached from the hook: one warning sent to the operator's pane, told
-    the disk's whole text or the memory's state. A failed send leaves its
-    marks due again RETRY on, for a later command's check
-    (disk.spec.html#warning-levels, memory.spec.html#warning-row-failed). A
+    the disk's or the stall report's whole text or the memory's state. A failed
+    send leaves its marks due again RETRY on, for a later command's check
+    (disk.spec.html#warning-levels, memory.spec.html#warning-row-failed,
+    herdr-transport.spec.html#transport-stall-report); a stall report that
+    landed is owed no more, its mark, no other send's, gone. A
     send may be held for hours: the marks are held open through it, so one
     removed meanwhile stays gone, and one made anew is another send's."""
     held = [open(mark) for mark in marks]
-    message, quiet = (low(told), QUIET) if kind == "--memory-warning" else (told, FOREVER)
+    message = low(told) if kind == "--memory-warning" else told
+    quiet = {"--memory-warning": QUIET, "--stall-report": DAY}.get(kind, FOREVER)
     if say(pane, message):
         then = time.time() - quiet + RETRY
         for mark in held:
             os.utime(mark.fileno(), (then, then))
+    elif kind == "--stall-report":
+        for mark in marks:
+            Path(mark).unlink(missing_ok=True)
 
 
 def attempt(check) -> str | bool | None:
@@ -736,7 +792,7 @@ def main() -> None:
     if sys.argv[1:2] == ["--scratch-sizing"]:
         tell(sys.argv[2])
         return
-    if sys.argv[1:2] in (["--disk-warning"], ["--memory-warning"]):
+    if sys.argv[1:2] in (["--disk-warning"], ["--memory-warning"], ["--stall-report"]):
         warn(*sys.argv[1:])
         return
     event = json.load(sys.stdin)
@@ -766,6 +822,7 @@ def main() -> None:
     since = session.stat().st_mtime_ns if session.exists() else None  # its last command (notice)
     line = post(event, command, store, session)
     inform(hook, line, attempt(lambda: disk(store)), attempt(lambda: memory(store)),
+           attempt(lambda: owed(store)),
            attempt(lambda: notice(event, since)) if mine else None, work,
            attempt(missing_asks) if mine else None)
 
