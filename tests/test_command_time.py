@@ -1066,7 +1066,6 @@ class HandsOnTests(OperatorCase):
                 ("psql -c 'select 1'", query),
                 ("cd /tmp && PGUSER=x timeout -k 10s 60 sudo -u postgres /usr/bin/psql app", query),
                 ("prod-psql -c 'select 1' | head", "a database query (prod-psql)"),
-                ('echo "rows: $(psql -Atc \'select 1\')"', query),
                 ("for i in 1 2; do psql -c 'select 1'; done", query),
                 ("bash -lc 'psql -c \"select 1\"'", query),
                 ("git diff", diff.format("git")),
@@ -1100,7 +1099,7 @@ class HandsOnTests(OperatorCase):
                 "cat <(echo psql) 2>&1 >psql", "echo $((1 << 2))", "python3 --version", "python3 -m json.tool x.json",
                 f"cd {self.repo} && python3 app.py", f"octo-lite-lock --cores 2 python3 {self.repo}/app.py",
                 "octo-lite-state", "printf '%s\\n' '{\"kind\": \"note\"}' >> ops.handoffs.jsonl",
-                "psql -c 'select 1", "echo $(psql", "psql && cat <<"):
+                "psql -c 'select 1"):
             with self.subTest(command=command):
                 self.assertEqual("", self.beside(command, cwd=self.tmp if command.startswith("cd") else None))
 

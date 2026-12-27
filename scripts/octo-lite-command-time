@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -81,9 +82,9 @@ LOADED = {"agents/meta-operator.md": "the meta-operator contract",
 LINES, WIDTH = 25, 200
 # What the hands-on warning reads in a command's words
 # (octo-lite.spec.html#roles-operator-hands-on-table).
-REDIRECT = re.compile(r"<<<|<<-?|&>>?|[<>]&|>>|>\||<>|[<>]")
-DELIMITER = re.compile(r"[ \t]*((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|()<>'\"\\])+)")
-ANSI = re.compile(r"\$'(?:[^'\\]|\\.)*'", re.S)
+OPERATORS = ";|&()<>\n`"
+# A heredoc, its body cut with what follows on its opening line kept.
+HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*['\"\\]?(\w+)['\"]?([^\n]*\n)(?:.*?\n)??[ \t]*\1(?=\n|$)", re.S)
 ASSIGNED = re.compile(r"\w+\+?=")
 # Words that run the command after them, and their own options and durations.
 RUNNERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "sudo", "env", "nohup",
@@ -425,106 +426,31 @@ def notice(event: dict, since: int | None) -> str | None:
 
 class Line:
     """A shell command line read into commands, the words of each one it runs,
-    those in a substitution or a `sh -c` included, and heredoc, whether it has
-    one. shlex reads neither a heredoc's body nor a substitution in quotes. A
-    line it cannot read raises."""
+    a `sh -c`'s included, and heredoc, whether it has one. shlex reads it once
+    its heredocs' bodies are cut, so a substitution in double quotes is text.
+    A line shlex cannot read raises."""
 
     def __init__(self, text: str):
-        self.text, self.at, self.commands, self.heredoc = text, 0, [], False
-        self.read("")
-
-    def until(self, stop: str) -> str:
-        start, end = self.at, self.text.index(stop, self.at)
-        self.at = end + len(stop)
-        return self.text[start:end]
-
-    def substitution(self, *starts: str) -> bool:
-        """Whether one of starts opens here, read to its end."""
-        for start in starts:
-            if self.text.startswith(start, self.at):
-                self.at += len(start)
-                if start in ("$((", "${"):
-                    self.until("))" if start == "$((" else "}")
-                else:
-                    self.read("`" if start == "`" else ")")
-                return True
-        return False
-
-    def quoted(self) -> str:
-        part = ""
-        while (char := self.text[self.at]) != '"':
-            if self.substitution("$((", "${", "$(", "`"):
-                part += "$"
+        self.commands = []
+        text, bodies = HEREDOC.subn(r"\2", text)
+        self.heredoc = bodies > 0
+        lexer = shlex.shlex(text.replace("\\\n", ""), posix=True, punctuation_chars=OPERATORS)
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, ""
+        words, target, comment = [], False, False
+        for token in lexer:
+            comment = token.startswith("#") or comment and "\n" not in token
+            if comment:
                 continue
-            if char == "\\":
-                self.at += 1
-            part += self.text[self.at]
-            self.at += 1
-        self.at += 1
-        return part
-
-    def read(self, stop: str) -> None:
-        """Reads commands up to stop, "" the line's end."""
-        words, word, target, bodies = [], None, False, []
-        while True:
-            char = self.text[self.at:self.at + 1]
-            if self.text.startswith("\\\n", self.at):
-                self.at += 2
-                continue
-            part = None
-            if char == "\\":
-                part = self.text[self.at + 1]
-                self.at += 2
-            elif char in ("'", '"'):
-                self.at += 1
-                part = self.until("'") if char == "'" else self.quoted()
-            elif ansi := ANSI.match(self.text, self.at):
-                part, self.at = ansi[0], ansi.end()
-            elif char != stop and self.substitution("$((", "${", "$(", "`", "<(", ">("):
-                part = "$"
-            elif char and char != stop and char not in " \t\n;&|()<>" and (char != "#" or word):
-                part = char
-                self.at += 1
-            if part is not None:
-                word = (word or "") + part
-                continue
-            redirect = REDIRECT.match(self.text, self.at)
-            if word is not None:
-                if not target and not (redirect and word.isdigit()):
-                    words.append(word)
-                word, target = None, False
-            if redirect:
-                self.at = redirect.end()
-                if redirect[0] in ("<<", "<<-"):
-                    self.heredoc = True
-                    end = DELIMITER.match(self.text, self.at)
-                    bodies.append(re.sub(r"['\"\\]", "", end[1]))
-                    self.at = end.end()
-                else:
-                    target = True
-                continue
-            if char and char in " \t":
-                self.at += 1
-                continue
-            if char == "#":
-                self.at = (self.text + "\n").index("\n", self.at)
-                continue
-            self.command(words)
-            words = []
-            if char == stop:
-                self.at += len(char)
-                return
-            if not char:
-                raise ValueError(f"no {stop}")
-            self.at += 1
-            if char == "\n":
-                for end in bodies:
-                    while self.at < len(self.text):
-                        line, _, _ = self.text[self.at:].partition("\n")
-                        self.at += len(line) + 1
-                        if line.lstrip("\t") == end:
-                            break
-                bodies = []
+            if set(token) <= set(OPERATORS):
+                target = token[-1] in "<>" or token in ("<&", ">&")
+                if not target:
+                    self.command(words)
+                    words = []
+            elif target:
+                target = False
+            else:
+                words.append(token)
+        self.command(words)
 
     def command(self, words: list) -> None:
         """Keeps words past what only runs them, a shell's -c as the line it is."""
