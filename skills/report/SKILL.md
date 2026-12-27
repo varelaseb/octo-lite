@@ -36,10 +36,10 @@ Each page is self-contained HTML that needs no script: `<!doctype html>`, `<meta
 
 ## Summary
 
-A reader who is not an engineer takes it in within minutes, on a phone or a desktop. It carries only what bears on the question.
+A reader who is not an engineer takes it in within minutes, on a phone or a desktop. It carries only what bears on the question. [Decision first](../frontend-design/SKILL.md#decision-first) and [`clean-copy`](../clean-copy/SKILL.md), its words and numbers, always apply, whatever the Look.
 
 - Headline: the answer, in one plain sentence. Under it one plain line and at most three numbers that carry it, each beside what it compares to, such as `62% of teams, against 30% a year ago`.
-- Each section's heading states its finding as a sentence, never a topic label, and shows that finding as its picture (Pictures), visual first (spec `#roles-report-visual`): prose only where its table leaves it, the headline and its line, each heading, a caption, a question's pick and reason, and the closing line. The findings decide the sections and their pictures; there is no fixed template. A question about how a screen should look or work is a Gallery.
+- Each section's heading states its finding as a sentence, never a topic label, and shows that finding as its picture (Pictures), visual first (spec `#roles-report-visual`): prose only where its table leaves it, the headline and its line, each heading, a caption, a question's pick and reason, and the closing line. The findings decide the sections and their pictures; there is no fixed template. A finding that is a change shows before beside after on one scale. A question about how a screen should look or work is a Gallery.
 - Each decision it needs is one question block, a shaping ask (octo-lite spec `#gates-list`), naming its answers, your pick first with its one-line reason, where the reader meets the findings it rests on. The comment control offers the answers as starters.
 - Every claim links its finding.
 - Closing line: how the research was done, what it read and whether it changed anything (`read production without changing it`), what it cost, whose names it shows, and when. A later round links the round before here (Rounds).
@@ -107,7 +107,7 @@ Every finding the research made, whether or not the summary uses it. In this ord
 
 ## Look
 
-Draw both light and dark, through `@media (prefers-color-scheme: dark)`. Draw in the target product's own design system when its root `AGENTS.md` or `CLAUDE.md` declares one, such as a `DESIGN.md`: its type, colors, and shared parts, their tokens and styles copied into the page's `<style>` and any font file into the folder, so the report reads as the product's own document. With none declared, follow `frontend-design` and `clean-copy`.
+Draw both light and dark, through `@media (prefers-color-scheme: dark)`. Draw in the target product's own design system when its root `AGENTS.md` or `CLAUDE.md` declares one, such as a `DESIGN.md`: its type, colors, and shared parts, their tokens and styles copied into the page's `<style>` and any font file into the folder, so the report reads as the product's own document. With none declared, the look is yours, by `frontend-design`.
 
 ## Rounds
 
