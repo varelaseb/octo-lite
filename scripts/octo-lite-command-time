@@ -11,8 +11,9 @@ Claude's PostToolUse and PostToolUseFailure inputs carry duration_ms. Codex's
 PostToolUse input has none, so its PreToolUse stamps the start by tool_use_id.
 Records live in octo-lite's state directory, one file per agent session;
 a new session drops every record older than a week but a disk mark, which
-lasts until the disk is under 80% full, or 10 GiB under its multiple, and a
-memory mark, which lasts until memory is over 20% available.
+lasts until the disk is under 80% full, or 10 GiB under its multiple, a
+memory mark, which lasts until memory is over 20% available, and the operating
+models' texts last seen by a Herdr session's fleet operator, which last.
 
 After each command it also reads how full the box's disk is, and warns the
 session's operator, or with none the agent, as the levels fill; at each new
@@ -29,12 +30,14 @@ agent's, with no wait on it, is told to the session's operator
 
 After each command of the fleet operator, the session in the pane its
 operator.toml names, it names each file the operator or lane owners load at
-start that changed since then, each change once: the change notice
+start that changed since then, each change once, an operating model's as soon
+as the text a spawn would hand an agent changed: the change notice
 (spec/domains/octo-lite.spec.html#roles-contract-notice). It warns it when the
 command was hands-on work (#roles-operator-hands-on), and names each open lane
 whose open ask its asks queue lacks (#roles-operator-asks). Claude also runs it
 on SessionStart, a compaction's included, where it hands the fleet operator the
-product invariants (#roles-operator-invariants).
+product invariants (#roles-operator-invariants), and at a fresh start keeps the
+operating models' texts the change notice compares with.
 """
 
 import hashlib
@@ -404,23 +407,43 @@ def is_operator(event: dict) -> bool:
     return bool(pane) and path.exists() and pane in path.read_text() and operator() == pane
 
 
+def changed_models() -> list:
+    """Each operating model the box's onboarding file keeps whose text, as a
+    spawn would hand it now, differs from the one last seen, kept in the store
+    from then on. octo-lite-state reads it, fetching nothing: a process
+    a file, so only for the fleet operator. One it cannot read, as a gone
+    file, is skipped, and one not seen before has not changed."""
+    import tomllib
+    kept = tomllib.loads((top() / "onboarding.toml").read_text())
+    store = records() / f"models.{name(os.environ.get('HERDR_SESSION') or 'default')}.told"
+    seen = json.loads(store.read_text()) if store.exists() else {}
+    now = {}
+    for model in {kept.get("operating_model"), *kept.get("operating_models", {}).values()} - {None, ""}:
+        read = subprocess.run([HERE / "octo-lite-state", "--model", model], capture_output=True)
+        if read.returncode == 0:
+            now[model] = hashlib.sha256(read.stdout).hexdigest()
+    if now.items() <= seen.items():
+        return []
+    tmp = store.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({**seen, **now}))
+    tmp.replace(store)
+    return sorted(model for model, text in now.items() if seen.get(model, text) != text)
+
+
 def notice(event: dict, since: int | None) -> str | None:
-    """The change notice, the fleet operator's alone: each file it or lane
-    owners load at start whose change is newer than since, the mtime of the
-    session's record before this command rewrote it, so each change is named
-    at the first command after it; before the session's first command, since
-    is its start, in Claude's record of it (octo-lite.spec.html#roles-contract-notice)."""
+    """The change notice, the fleet operator's alone: each contract or part it
+    or lane owners load at start whose change is newer than since, the mtime of
+    the session's record before this command rewrote it, so each change is
+    named at the first command after it; before the session's first command,
+    since is its start, in Claude's record of it. Then each operating model
+    whose text changed (octo-lite.spec.html#roles-contract-notice)."""
     if since is None:
         started = claude_session(event.get("session_id")).get("startedAt")
         since = started * 10**6 if started else time.time_ns()
-    import tomllib
-    kept = tomllib.loads((top() / "onboarding.toml").read_text())
     files = {HERE.parent / path: label for path, label in LOADED.items()}
-    for model in [kept.get("operating_model"), *kept.get("operating_models", {}).values()]:
-        if model:
-            files[Path(model)] = "the operating model"
     changed = [f"{label} ({path})" for path, label in files.items()
                if path.exists() and path.stat().st_mtime_ns > since]
+    changed += [f"the operating model ({model})" for model in changed_models()]
     if changed:
         return f"octo-lite change notice: since your session started, the box took a change to {', '.join(changed)}."
     return None
@@ -700,7 +723,10 @@ def main() -> None:
         stall(event)
         return
     if hook == "SessionStart":
-        inform(hook, invariants() if is_operator(event) else None)
+        if is_operator(event):
+            inform(hook, attempt(invariants))
+            if event.get("source") == "startup":  # what is there now, the session starts with (notice)
+                attempt(changed_models)
         return
     command = event.get("tool_input", {}).get("command")
     if not isinstance(command, str):
