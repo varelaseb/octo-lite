@@ -4843,6 +4843,19 @@ class HerdrWrapperTest(unittest.TestCase):
         goal = self.at(calls, rf"agent prompt {pane} /goal the goal it kept in the background --wait .*")
         self.assertEqual(sorted([stop, home, handover, fresh, goal]), [stop, home, handover, fresh, goal])
 
+    def test_reset_whose_conversation_came_home_though_its_resume_failed_goes_on(self):
+        # transport-reload: the pane decides. The resume gives up on a Claude
+        # slow to boot, which then takes input: the hand-over reaches it.
+        p, pane, space, env = self.live_operator()
+        self.recorded(p, kind="interactive", parkedJobId="job-1")
+        bg = self.claude(f"{space}:p9", f"{space}:t9", space, "s-bg", agent="meta-operator", name="ops-10")
+        self.recorded(bg, kind="bg", jobId="job-1")
+        self.transcript("s-bg")
+        r, calls = self.reset("--now", FAKE_CLAUDE_BOOT="3", HERDR_SPAWN_READY_RETRIES="1", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        home = self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .* --resume s-bg .*")
+        self.assertLess(home, self.at(calls, rf"delivered {pane} Reload for a reset: .*"))
+
     def test_reset_that_cannot_bring_the_conversation_home_shows_the_human(self):
         # transport-reload: the pane's old Claude ended first, and its
         # background conversation starts nowhere.

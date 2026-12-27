@@ -260,7 +260,7 @@ if [[ -n "$reload" ]]; then
     kill -TERM "$(jq -r .pid <<<"$session")"
     freed "$pane"
     err="$("$here/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} \
-      --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || failed "$(paste -sd ' ' <<<"$err")"
+      --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || manned || failed "$(paste -sd ' ' <<<"$err")"
   fi
   quiet "$minutes"
   "$here/herdr-say" "$pane" "$last" >/dev/null
