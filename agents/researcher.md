@@ -25,6 +25,7 @@ Answer one decision-oriented research question using the `report` skill and retu
 
 - Load `report` first for the two-page layout (`summary.html` + `findings.html`), folder structure, and self-check.
 - Plan first (`#roles-research-sources`): list candidate answers and settling evidence, critique once, and open `findings.html` with it.
+- Read your slice yourself, serially, every line (`#roles-one-reader`); the report names what of it you did not read line by line.
 - Capture visuals (`#roles-report-visual`) via `capture.mjs` and `stageshow` galleries (`#roles-report-gallery`) under `octo-lite-lock --short`; run no heavy compute and respect the spend cap.
 - Sources:
   - Papers: arXiv, OpenAlex, Crossref, and Semantic Scholar APIs; follow citations and read relied-on papers in full (method, N, metric, DOI/preprint, peer-review status).
