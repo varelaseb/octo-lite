@@ -11,7 +11,31 @@
 # characters leaves a program 30 of the 62 Chromium allows its TMPDIR.
 # --repo DIR prints the key of the repository whose clone holds DIR
 # (install.spec.html#install-operating-model), the one derivation of that key.
+# --model FILE prints the text of the operating model FILE names, the one
+# reader of it (herdr-transport.spec.html#roles-operating-model): as origin's
+# main was last fetched, unless its clone changed it since it left main, which
+# stderr says when it differs from main's; as it is, when main or a clone of it
+# holds none. It fetches nothing.
 set -euo pipefail
+if [[ "${1:-}" == --model ]]; then
+  # Through links first, as git reads a link's own text, never its target's.
+  file="$(readlink -f -- "${2:?usage: octo-lite-state [--model FILE]}")" main=refs/remotes/origin/main
+  in_clone() { git -C "${file%/*}" "$@" 2>/dev/null; }
+  # The id of the file's text at commit $1, through a link there; none, nothing.
+  text_at() { in_clone cat-file --batch-check --follow-symlinks <<<"$1:$path" | sed -n 's/ blob [0-9]*$//p'; }
+  if path="$(in_clone rev-parse --show-prefix)${file##*/}" && mains="$(text_at "$main")" && [[ -n "$mains" ]]; then
+    own="$(in_clone hash-object -- "${file##*/}" || :)"
+    left="$(in_clone merge-base HEAD "$main" || :)"
+    if [[ -n "$left" && "$own" == "$(text_at "$left")" ]]; then
+      in_clone cat-file blob "$mains"
+      exit
+    fi
+    [[ "$own" == "$mains" ]] ||
+      echo "octo-lite-state: operating model $2 differs from origin's main; using it as it is" >&2
+  fi
+  cat -- "$file"
+  exit
+fi
 if [[ "${1:-}" == --repo ]]; then
   url="$(git -C "${2:?usage: octo-lite-state [--repo DIR]}" config --get remote.origin.url 2>/dev/null)" || exit 0
   if [[ "$url" =~ ^git@[^:]+:(.+)$ || "$url" =~ ^https?://[^/]+/(.+)$ ]]; then

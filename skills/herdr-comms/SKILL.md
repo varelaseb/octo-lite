@@ -86,10 +86,18 @@ pi as the first `--append-system-prompt FILE`.
 `--operating-model FILE` is optional: which model the spawn hands, and which
 given file it keeps, follow
 [operating model](../../spec/domains/herdr-transport.spec.html#roles-operating-model).
+The agent gets the file's text as origin's `main` holds it now, fetched by the
+spawn; stderr says when that fetch fails, when the file is handed as its clone
+changed it, and when no model is handed, with the command that records one.
 Claude gets it after the part in that one file, Codex gets it ahead of the
-contract in `developer_instructions`, pi gets `--append-system-prompt FILE`
-ahead of the contract's. The output's `operating_model=` names the one handed,
+contract in `developer_instructions`, pi gets `--append-system-prompt FILE`, a
+copy in its scratch folder, ahead of the contract's. The output's `operating_model=` names the one handed,
 or `none`.
+
+A `--cwd` checked out on `main` that lacks commits its origin has, or holds
+uncommitted changes, is named on stderr with the `fast-worktree` command that
+gives the agent a current one
+(`spec/domains/herdr-transport.spec.html#transport-spawn-stale`).
 
 A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's

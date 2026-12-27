@@ -20,7 +20,7 @@ come Aside's standing rules (aside.spec.html#aside-rules): octo-lite's Aside
 part, agents/parts/aside.md in the clone the route runs from, then the box's
 entries, the browser agent section, as README's Aside section bounds it, of the
 operating model $OCTO_LITE_OPERATING_MODEL names, the one herdr-spawn handed the
-sender; with no such model or section, a line saying the box names none. Then
+sender, read as main last fetched holds it (octo-lite-state --model); with no such model or section, a line saying the box names none. Then
 the message. It asks Aside to end its answer with a verdict line: `Done`,
 `Question: <question>` for a fact only the sender has, or `Not done: <why>`.
 
@@ -74,6 +74,7 @@ from datetime import datetime, timezone
 
 KEY = "~/.ssh/octo-lite-door"  # Aside's door key on the Mac, one for every box
 RUNNING = ("running", "suspended")
+STATE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "octo-lite-state")
 
 
 def say(report, code):
@@ -99,8 +100,7 @@ def sender():
                                           stdin=subprocess.DEVNULL, timeout=10).stdout)["result"]["agent"]
     except (TypeError, OSError, ValueError, KeyError, subprocess.TimeoutExpired):  # TypeError: no pane
         return None, None
-    lanes = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "octo-lite-state")],
-                           capture_output=True, text=True).stdout.strip()
+    lanes = subprocess.run([STATE], capture_output=True, text=True).stdout.strip()
     lane = None
     for record in sorted(glob.glob(f"{lanes}/lanes/*.toml")):
         try:
@@ -115,10 +115,9 @@ def entries():
     """The box's own entries for Aside (aside.spec.html#aside-rules-entries):
     the browser agent section of the operating model the sender was handed,
     else a line saying the box names none."""
-    try:
-        lines = open(os.environ["OCTO_LITE_OPERATING_MODEL"]).read().splitlines()
-    except (KeyError, OSError):
-        lines = []
+    model = os.environ.get("OCTO_LITE_OPERATING_MODEL")
+    lines = subprocess.run([STATE, "--model", model], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL).stdout.splitlines() if model else []
     section, level, fenced = [], None, False
     for line in lines:
         if line.startswith("```"):

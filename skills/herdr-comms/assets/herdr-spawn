@@ -311,7 +311,7 @@ fi
 # let go, since it takes the lock itself.
 onboarding="$octo/onboarding.toml"
 octo_state="$scripts/octo-lite-state"
-repo="$("$octo_state" --repo "$cwd")" entry="" default=""
+repo="$("$octo_state" --repo "$cwd")" entry="" default="" setter=("$(readlink -f "$scripts/install-octo-lite")" --operating-model)
 if [[ -f "$onboarding" ]]; then
   exec 9<"$onboarding"
   flock 9
@@ -346,8 +346,8 @@ print(d.get("operating_models", {}).get(sys.argv[2], ""), d.get("operating_model
   fi
 fi
 # The model handed is the first there of: the given one, the file the caller's
-# hand-over names when it was made in this repository, or likewise in none, the
-# repository's, the box's default. The hand-over is one value, so it is read
+# hand-over names when it was made in this repository, or in any for a --cwd in
+# none, the repository's, the box's default; none is named. The hand-over is one value, so it is read
 # in place of the model variable, which a shell startup file may have rewritten
 # in every pane: one naming another file is named, with the check that finds
 # that file (herdr-transport.spec.html#roles-operating-model). One whose file
@@ -358,13 +358,55 @@ if [[ -v OCTO_LITE_OPERATING_MODEL_HANDED ]]; then
   [[ "${OCTO_LITE_OPERATING_MODEL-$handed_file}" == "$handed_file" ]] ||
     echo "herdr-spawn: OCTO_LITE_OPERATING_MODEL is $OCTO_LITE_OPERATING_MODEL, not the handed $handed_file:" \
       "a shell startup file exports it, which \`install-octo-lite --check\` finds" >&2
-  [[ "${OCTO_LITE_OPERATING_MODEL_HANDED%%:*}" != "$repo" ]] || inherited="$handed_file"
+  [[ -n "$repo" && "${OCTO_LITE_OPERATING_MODEL_HANDED%%:*}" != "$repo" ]] || inherited="$handed_file"
 fi
 for m in "$model" "$inherited" "$entry" "$default"; do
   [[ -n "$m" ]] || continue
   [[ ! -f "$m" ]] || { model="$m"; break; }
   echo "herdr-spawn: operating model $m is gone; skipping it" >&2
 done
+[[ -n "$model" ]] ||
+  echo "herdr-spawn: $name starts with no operating model; give it one with --operating-model FILE, or record" \
+    "$([[ -n "$repo" ]] && echo its || echo a) repository's with \`$(printf '%q ' "${setter[@]}")FILE${repo:+ --project $(printf %q "$cwd")}\`" >&2
+
+# Fetches main, and nothing else, of the clone holding folder $1 from its
+# origin, once a spawn, by a named refspec, so a clone whose own leaves main out
+# gets it too, one spawn at a time, as two moving one ref fail. It never holds or fails the spawn: it is bounded, has no terminal
+# to ask at, and writes its errors to a file, as an ssh connection kept open
+# past it would hold a pipe.
+fetched=" "
+fetch_main() {
+  local clone err
+  clone="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 0
+  [[ "$fetched" != *" $clone "* ]] && git -C "$1" config --get remote.origin.url >/dev/null || return 0
+  fetched+="$clone "
+  err="$(mktemp -t fetch-main.XXXXXX)"
+  GIT_TERMINAL_PROMPT=0 setsid -w timeout -k 5s "${HERDR_SPAWN_FETCH_SECONDS:-30}s" \
+    flock -o "$clone" git -C "$1" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main </dev/null >/dev/null 2>"$err" ||
+    echo "herdr-spawn: main not fetched in $1; going on with it as last fetched: $(grep -m1 . "$err" || echo "no answer")" >&2
+  rm -f -- "$err"
+}
+# The text handed is the model's as main holds it now (octo-lite-state --model);
+# its file stays its name wherever one is recorded or exported.
+model_text=""
+if [[ -n "$model" ]]; then
+  fetch_main "$(dirname "$(readlink -f "$model")")"
+  model_text="$("$octo_state" --model "$model")"
+fi
+
+# A checkout on main that lacks its origin's commits, or holds changes, is
+# named, with the command for a current one
+# (herdr-transport.spec.html#transport-spawn-stale).
+if [[ "$(git -C "$cwd" symbolic-ref -q HEAD 2>/dev/null)" == refs/heads/main ]]; then
+  fetch_main "$cwd"
+  top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || echo "$cwd")"
+  lacks="$(git -C "$cwd" rev-list --count HEAD..refs/remotes/origin/main 2>/dev/null || echo 0)"
+  changed="$(git --no-optional-locks -C "$cwd" status --porcelain --untracked-files=no 2>/dev/null || :)"
+  [[ "$lacks" == 0 && -z "$changed" ]] ||
+    echo "herdr-spawn: $top, on main, lacks $lacks of its origin's commits${changed:+ and holds uncommitted changes}," \
+      "so $name may read old files; for a current checkout:" \
+      "\`$(printf 'FAST_WT_REPO=%q fast-worktree %q' "$top" "$top-$name")\`, then spawn with --cwd there" >&2
+fi
 
 # The role contract. A Claude agent loads it itself through `--agent ROLE`,
 # derived from --role. Codex has no custom-agent file, so the contract goes
@@ -468,10 +510,11 @@ scratch="$("$octo_state" --scratch "$name")"
 # and the spawn removes as it ends. AGY loads them ahead of the contract body
 # (stripped of Claude frontmatter) through one generated custom mainAgent file
 # in ~/.gemini/config/agents/. Codex takes them ahead of the contract in the
-# one developer_instructions string.
+# one developer_instructions string. Pi takes the model's text as a file in the
+# agent's scratch folder.
 part="$(readlink -f "$here/../../../agents/parts/every-role.md")"
 line="$(printf 'Your scratch folder, `$TMPDIR`, is `%s`.' "$scratch")"
-handed() { cat "$part"; echo; echo "$line"; [[ -z "$model" ]] || { echo; cat "$model"; }; }
+handed() { cat "$part"; echo; echo "$line"; [[ -z "$model" ]] || { echo; printf '%s\n' "$model_text"; }; }
 if [[ "$kind" == claude ]]; then
   prompt="$(mktemp -t system-prompt.XXXXXX)"
   trap 'rm -f -- "$prompt"' EXIT
@@ -489,7 +532,10 @@ elif [[ "$kind" == agy ]]; then
     fi
   } >"$agy_agent_file"
 elif [[ "$kind" == pi ]]; then
-  [[ -z "$model" ]] || launch_argv=(--append-system-prompt "$model" "${launch_argv[@]}")
+  if [[ -n "$model" ]]; then
+    printf '%s\n' "$model_text" >"$scratch/operating-model.md"
+    launch_argv=(--append-system-prompt "$scratch/operating-model.md" "${launch_argv[@]}")
+  fi
   launch_argv=(--append-system-prompt "$part" --append-system-prompt "$line" "${launch_argv[@]}")
 else
   instructions="$({ handed; echo; [[ ! -f "$contract_file" ]] || cat "$contract_file"; } | jq -Rs .)"

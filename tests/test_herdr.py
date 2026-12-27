@@ -519,7 +519,36 @@ def fake_herdr_env(test, d):
     shell = subprocess.Popen([shutil.which("sleep"), "600"], start_new_session=True)
     test.addCleanup(lambda: (shell.kill(), shell.wait()))
     return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1",
-            "FAKE_SHELL_PID": str(shell.pid)}
+            "FAKE_SHELL_PID": str(shell.pid), **offline_origins(d)}
+
+
+def offline_origins(d):
+    """The env under which git reaches no network: each GitHub origin a fixture
+    names is the repository of that path in folder d's origins, none until a
+    test makes it (origin_of)."""
+    return {"GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": "2",
+            **{f"GIT_CONFIG_{at}_{n}": value for n, url in enumerate(("git@github.com:", "https://github.com/"))
+               for at, value in (("KEY", f"url.{d}/origins/.insteadOf"), ("VALUE", url))}}
+
+
+COMMITTER = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True,
+                          env={**os.environ, **COMMITTER}).stdout.strip()
+
+
+def origin_of(d, url):
+    """The repository a clone in folder d reaches at GitHub origin url, its main
+    one empty commit, made once."""
+    path = d / "origins" / re.sub(r"^git@github.com:|^https://github.com/", "", url)
+    if not path.exists():
+        path.mkdir(parents=True)
+        git(path, "init", "-q", "--bare", "-b", "main")
+        git(path, "update-ref", "refs/heads/main",
+            git(path, "commit-tree", "-m", "first", git(path, "hash-object", "-wt", "tree", "/dev/null")))
+    return path
 
 
 # Stand-ins for the archive run and the box lock, at their paths in a copied
@@ -883,7 +912,8 @@ class HerdrWrapperTest(unittest.TestCase):
                     self.assertEqual(argv[argv.index("--") + 1:],
                                      ["--append-system-prompt", str(PART),
                                       "--append-system-prompt", scratch_line(self.folder("a1")),
-                                      "--append-system-prompt", str(model), "--append-system-prompt", str(agents / "r.md")])
+                                      "--append-system-prompt", str(self.folder("a1") / "operating-model.md"),
+                                      "--append-system-prompt", str(agents / "r.md")])
 
     def test_claude_appends_the_operating_model_to_its_system_prompt(self):
         self.dialog.write_text("none\n")
@@ -956,7 +986,193 @@ class HerdrWrapperTest(unittest.TestCase):
         path = Path(self.tmp.name) / name
         subprocess.run(["git", "init", "-q", str(path)], check=True)
         subprocess.run(["git", "-C", str(path), "config", "remote.origin.url", origin], check=True)
+        origin_of(Path(self.tmp.name), origin)
         return path
+
+    # What a spawn that hands no operating model says of it, on stderr.
+    NONE_HANDED = r"herdr-spawn: \S+ starts with no operating model; .*--operating-model FILE.*`.+ --operating-model FILE.*`\n"
+
+    def main_checkout(self, text="# Old\n", **files):
+        # A main checkout of o/lane whose AGENTS.md main held as text, and its
+        # origin, a clone of which main_moves commits to.
+        clone = self.clone("main", "git@github.com:o/lane.git")
+        origin = origin_of(Path(self.tmp.name), "git@github.com:o/lane.git")
+        git(clone, "fetch", "-q", str(origin), "+refs/heads/main:refs/remotes/origin/main")
+        git(clone, "checkout", "-q", "-B", "main", "refs/remotes/origin/main")
+        self.model_in(clone, text)
+        for name, target in files.items():
+            (clone / f"{name}.md").symlink_to(target)
+        git(clone, "add", "-A")
+        git(clone, "commit", "-qm", "model")
+        git(clone, "push", "-q", str(origin), "main")
+        git(clone, "update-ref", "refs/remotes/origin/main", "main")
+        return clone, origin
+
+    def main_moves(self, origin, text, commits=1):
+        # Origin's main takes text as its AGENTS.md, commits commits on.
+        work = Path(self.tmp.name) / "work"
+        if not work.exists():
+            subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+        for n in range(commits):
+            (work / "AGENTS.md").write_text(text if n == commits - 1 else f"{n}\n")
+            git(work, "commit", "-qam", f"move {n}")
+        git(work, "push", "-q", "origin", "main")
+
+    def test_an_agent_in_no_repository_starts_with_its_callers_model(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-scratch:
+        # a lane owner, a box with no default, a reviewer in a scratch folder.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        lane = self.clone("lane", "git@github.com:o/lane.git")
+        own = self.model_in(lane, "# Own\n")
+        self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=lane).returncode, 0)
+        r = self.spawn(**{var: self.tab_env(var) for var in HANDED})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Own\n")
+        self.assertEqual([self.tab_env(var) for var in HANDED], [str(own), f":{own}"])
+
+    def test_a_spawn_that_hands_no_model_says_so_and_how_to_give_one(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-none-named:
+        # in no repository, and in one never given a model; the command said
+        # records one.
+        self.dialog.write_text("none\n")
+        onboarding = self.box_with_onboarding()
+        r = self.spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
+        lane = self.clone("a lane", "git@github.com:o/lane.git")
+        r = self.spawn(cwd=lane)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
+        model = self.model_in(self.cwd, "# Model\n")
+        command = shlex.split(re.search("`(.+)`", r.stderr)[1])
+        command[command.index("FILE")] = str(model)
+        self.assertEqual(subprocess.run(command, env=self.env, capture_output=True).returncode, 0)
+        self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"], {"o/lane": str(model)})
+        r = self.spawn(cwd=lane)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_a_model_is_handed_as_its_repositorys_main_holds_it_now(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-current:
+        # the model is a file of a main checkout behind main, named by itself
+        # or through a link there; each runtime gets main's text, the file
+        # stays its name, and the checkout keeps its files and commit.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout(CLAUDE="AGENTS.md")
+        self.main_moves(origin, "# Now\n")
+        head = git(main, "rev-parse", "HEAD")
+        lane = self.clone("lane", "git@github.com:o/lane.git")
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            for runtime in ("claude", "codex", "pi", "agy"):
+                with self.subTest(name=name, runtime=runtime):
+                    r = self.spawn_as(runtime, ["--operating-model", str(main / name)], cwd=lane)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertNotIn("main", r.stderr.replace(str(main), ""))
+                    self.assertIn(f" operating_model={main / name}\n", r.stdout)
+                    self.assertEqual(self.tab_env(HANDED[0]), str(main / name))
+                    handed = "".join(self.start_argv())
+                    if runtime == "claude":
+                        handed = self.claude_prompt()
+                    elif runtime == "pi":
+                        handed = (self.folder("a1") / "operating-model.md").read_text()
+                    elif runtime == "agy":
+                        handed = next((Path(self.env["HOME"]) / ".gemini/config/agents").glob("*-a1.md")).read_text()
+                    self.assertIn("# Now", handed)
+                    self.assertNotIn("# Old", handed)
+        self.assertEqual((main / "AGENTS.md").read_text(), "# Old\n")
+        self.assertEqual((git(main, "status", "--porcelain"), git(main, "rev-parse", "HEAD")), ("", head))
+
+    def test_a_model_its_clone_changed_is_handed_as_it_is(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-own-change:
+        # a lane's worktree changed it, uncommitted, then committed, while main
+        # moved on; once it is main's text again, nothing is said.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout()
+        lane = Path(self.tmp.name) / "lane"
+        git(main, "worktree", "add", "-q", "-b", "lane", str(lane))
+        self.main_moves(origin, "# Now\n")
+        mine = self.model_in(lane, "# Mine\n")
+        for state in ("uncommitted", "committed"):
+            with self.subTest(state=state):
+                r = self.spawn(["--operating-model", str(mine)], cwd=lane)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Mine\n")
+                self.assertRegex(r.stderr, rf"\A[^\n]*{re.escape(str(mine))} differs from origin's main[^\n]*\n\Z")
+                git(lane, "commit", "-qam", "mine", "--allow-empty")
+        mine.write_text("# Now\n")
+        r = self.spawn(["--operating-model", str(mine)], cwd=lane)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Now\n")
+
+    def test_a_model_main_does_not_hold_is_handed_as_it_is(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, _ = self.main_checkout()
+        lane = self.clone("lane", "git@github.com:o/lane.git")
+        r = self.spawn(["--operating-model", str(self.model_in(main, "# Box's\n", "box.md"))], cwd=lane)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Box's\n")
+
+    def test_a_spawn_whose_fetch_fails_says_so_and_goes_on(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-unfetched:
+        # the origin is gone, then answers nothing, held open past the bound;
+        # the agent, in the clone holding the model, gets main as last fetched,
+        # and that clone is fetched, and named, once.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout()
+        self.main_moves(origin, "# Fetched\n")
+        git(main, "fetch", "-q", str(origin), "+refs/heads/main:refs/remotes/origin/main")
+        self.main_moves(origin, "# Unfetched\n")
+        shutil.rmtree(origin)
+        silent = Path(self.tmp.name) / "silent"
+        silent.write_text('#!/bin/sh\necho "$$" >>"$0.ran"\nexec sleep 600\n')
+        silent.chmod(0o755)
+        hung = {"GIT_ALLOW_PROTOCOL": "ssh", "GIT_SSH": str(silent), "GIT_CONFIG_COUNT": "0", "HERDR_SPAWN_FETCH_SECONDS": "1"}
+        for state, env in (("gone", {}), ("silent", hung)):
+            with self.subTest(state=state):
+                r = self.spawn(["--operating-model", str(main / "AGENTS.md")], cwd=main, **env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Fetched\n")
+                self.assertEqual(r.stderr.count("main not fetched"), 1, r.stderr)
+                self.assertIn(" lacks 1 of its origin's commits", r.stderr)
+        [pid] = Path(f"{silent}.ran").read_text().split()
+        self.assertFalse(alive(int(pid)), "the fetch outlived its bound")
+
+    def test_a_spawn_in_a_main_checkout_behind_main_or_changed_names_it(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-spawn-stale-checkout,
+        # #transport-spawn-stale: the command said gives the agent a current
+        # checkout. One on another branch fetches nothing and is not named.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout()
+        model = self.model_in(self.cwd, "# Model\n")
+        spawn = lambda cwd=main: self.spawn(["--operating-model", str(model)], cwd=cwd)
+        (main / "untracked").write_text("mine")
+        r = spawn()
+        self.assertEqual((r.returncode, r.stderr), (0, ""), "a current one")
+        self.main_moves(origin, "# Now\n", commits=2)
+        r = spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count("\n"), 1, r.stderr)
+        self.assertIn(f"{main}, on main, lacks 2 of its origin's commits, ", r.stderr)
+        command = re.search("`(.+)`", r.stderr)[1]
+        subprocess.run(["bash", "-c", command], check=True, capture_output=True, cwd=self.cwd,
+                       env={**self.env, "PATH": f"{ROOT / 'scripts'}:{self.env['PATH']}"})
+        current = Path(shlex.split(command)[-1])
+        self.assertEqual((current / "AGENTS.md").read_text(), "# Now\n")
+        git(main, "merge", "-q", "--ff-only", "refs/remotes/origin/main")
+        (main / "AGENTS.md").write_text("# Changed\n")
+        r = spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{main}, on main, lacks 0 of its origin's commits and holds uncommitted changes, ", r.stderr)
+        git(main, "checkout", "-q", "-b", "other")
+        shutil.rmtree(origin)
+        r = spawn()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def model_in(self, folder, text, name="AGENTS.md"):
         model = folder / name
@@ -1096,7 +1312,8 @@ class HerdrWrapperTest(unittest.TestCase):
                       {"OCTO_LITE_OPERATING_MODEL_REPO": "o/lane"}):
             with self.subTest(stamp=stamp):
                 r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model), **stamp)
-                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
                 self.assertRegex(r.stdout, r" operating_model=none\n$")
 
     def test_a_shell_exported_model_never_replaces_the_one_a_spawn_handed(self):
@@ -1242,8 +1459,9 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--") + 1:],
                          ["--append-system-prompt", str(PART),
                           "--append-system-prompt", scratch_line(self.folder("a1")),
-                          "--append-system-prompt", str(model.resolve()),
+                          "--append-system-prompt", str(self.folder("a1") / "operating-model.md"),
                           "--append-system-prompt", str(agents / "r.md")])
+        self.assertEqual((self.folder("a1") / "operating-model.md").read_text(), "# Model\n")
 
     def test_claude_starts_under_its_name_with_its_role(self):
         # spec/domains/herdr-transport.spec.html#acceptance-lane-claude-names,
@@ -3113,8 +3331,8 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.say("implementer-ann-1", "hi", HERDR_WORKSPACE_ID="w1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, "pane=w1:p1 model=default\n")
-        self.assertEqual(r.stderr, f"herdr-say: {bad}: line 2 is not a JSON object; skipped\n"
-                                   f"herdr-say: {bad}: line 3 is not a JSON object; skipped\n")
+        skipped = "".join(f"herdr-say: {bad}: line {n} is not a JSON object; skipped\n" for n in (2, 3))
+        self.assertRegex(r.stderr, rf"\A{re.escape(skipped)}{self.NONE_HANDED}\Z")
         argv = self.start_argv()
         self.assertEqual(argv[2], "implementer-ann-1")
         self.assertEqual(argv[-8:], ["--agent", "implementer", "--resume", "s-1", "--model", "default", "--system-prompt-snapshot", "off"])
@@ -3205,7 +3423,8 @@ class HerdrWrapperTest(unittest.TestCase):
         replies.write_text("ok\n")
         r = self.say("w9:p2", "PR merged: close out", FAKE_CLAUDE_BOOT="2", FAKE_REPLIES=str(replies),
                      FAKE_TRANSCRIPT=f"{self.env['HOME']}/.claude/projects/-p-s-1/s-1.jsonl")
-        self.assertEqual((r.returncode, r.stderr, r.stdout), (0, "", "pane=w1:p1 model=default\n"))
+        self.assertEqual((r.returncode, r.stdout), (0, "pane=w1:p1 model=default\n"), r.stderr)
+        self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
         self.assertEqual(self.calls().count("delivered w1:p1 PR merged: close out"), 1)
 
     def say_to_resumed(self, *goals):

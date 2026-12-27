@@ -93,8 +93,9 @@ earlier install, a pinned skill not installed or linked from two clones,
 missing hook entries, a version floor not met, a stale project skill link, a
 [key](#onboarding) missing or refused, a part of [Aside's rails](#aside)
 missing, a part of octo-lite's [restart in Herdr](spec/domains/install.spec.html#install-herdr-restore)
-missing, or an open lane's repository left to
-[another repository's default operating model](spec/domains/install.spec.html#install-operating-model-check).
+missing, an open lane's repository left to
+[another repository's default operating model](spec/domains/install.spec.html#install-operating-model-check),
+or a recorded operating model whose file is gone.
 Each is one stderr line, the problem then `; fix: ` and the step that fixes it, and the check exits non-zero
 when it finds any. Where one command fixes it, the step is that command alone,
 between backticks, quoted so a host can run it with no shell; any other step is
@@ -200,7 +201,8 @@ repository whose clone holds it, in the `operating_models` table beside
 `operating_model`, the box's default
 ([operating model](spec/domains/install.spec.html#install-operating-model)),
 which only `install-octo-lite --clear-operating-model` writes, removing it;
-`--check` names each open lane's repository left to another repository's default
+`--check` names each open lane's repository left to another repository's
+default, and each recorded model whose file is gone
 ([check](spec/domains/install.spec.html#install-operating-model-check)).
 Each run that rewrites `after_pull` rewrites each beside it; `--check` and
 `--undo` leave the onboarding file as it is.
@@ -249,7 +251,7 @@ its sender, `<Herdr session>/<agent name>`, its lane, and the box. After it
 come [Aside's standing rules](spec/domains/aside.spec.html#aside-rules),
 [`agents/parts/aside.md`](agents/parts/aside.md), then the
 [box's entries](spec/domains/aside.spec.html#aside-rules-entries): the section
-of the sender's operating model under the Markdown heading reading
+of the sender's operating model, as `main` last fetched holds it, under the Markdown heading reading
 `Browser agent`, at any level, through the next heading of its level or above;
 with no such section, one line saying the box names none. Then the job, written
 as the [browser job](spec/domains/octo-lite.spec.html#gates-browser-job) rule

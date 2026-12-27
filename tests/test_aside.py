@@ -223,6 +223,26 @@ echo '{agent}'
             self.assertTrue(task.startswith(f"{header}\n\n{RULES}\n\n{NONE}\n\n---\nAdd the fixture staging-db.\n\n"),
                             task)
 
+    def test_the_entries_are_read_as_main_holds_them(self) -> None:
+        # herdr-transport.spec.html#roles-operating-model: the model is a file
+        # of a checkout behind main as last fetched
+        self.model("## Browser agent\n\nOld host.\n")
+        git = lambda *args: subprocess.run(["git", "-C", str(self.tmp), *args], check=True, capture_output=True,
+                                           env={**self.env, **{f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER")
+                                                               for what in ("NAME", "EMAIL")}})
+        git("init", "-q", "-b", "main")
+        git("add", "AGENTS.md")
+        git("commit", "-qm", "old")
+        git("checkout", "-q", "-b", "now")
+        self.model("## Browser agent\n\nHost now.\n")
+        git("commit", "-qam", "now")
+        git("update-ref", "refs/remotes/origin/main", "now")
+        git("checkout", "-q", "main")
+        self.route("Add the fixture staging-db.")
+        [task] = self.tasks()
+        self.assertIn("Host now.", task)
+        self.assertNotIn("Old host.", task)
+
     def test_an_answer_carries_neither_rules_nor_entries(self) -> None:
         # #aside-route-names: an answer that continues a task carries neither again
         self.model("# Operating model\n\n## Browser agent\n\nTest identity dev@example.com.\n")
