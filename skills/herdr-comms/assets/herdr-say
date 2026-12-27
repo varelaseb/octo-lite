@@ -84,20 +84,25 @@ export PATH="$PATH:$HOME/.local/bin" # a job's may lack it, where Herdr installs
 # The latest parked line naming TARGET by pane or name. A line without name is
 # the lane owner: the lane's name, its log's stem. Each log is read on its own
 # and numbered by its own lines, so a line cut off before its newline is named
-# by its number and joins no line of the next log. Each line that is not one
-# JSON object is named once on stderr and skipped, so it hides nothing else.
+# by its number and joins no line of the next log. A line appended after one so
+# cut lands on it, so a line that is not one JSON object is read in pieces, each
+# from where a hand-off object begins, `{"at"`, which a string in one only holds
+# escaped. A line with a piece still no JSON object is named once on stderr and
+# that piece skipped, so it hides nothing else.
 parked() {
   local log out logs=("$("$here/../../../scripts/octo-lite-state")"/lanes/*.handoffs.jsonl)
   [[ -f "${logs[0]}" ]] || return 1
   out="$(for log in "${logs[@]}"; do
-    jq -nRr --arg log "$log" '[inputs] | to_entries[] | (.value | try fromjson catch null) as $o
-      | if $o | type == "object"
-        then $o | .lane = ($log | split("/") | last | rtrimstr(".handoffs.jsonl")) | tojson
-        else "herdr-say: \($log): line \(.key + 1) is not a JSON object; skipped" end' "$log"
+    jq -nRr --arg log "$log" --arg t "$1" 'def object: (try fromjson catch null) | objects;
+      [inputs] | to_entries[] | .key as $n
+      | [.value | object // (split("{\"at\"") | (.[0] | select(. != "")), (.[1:][] | "{\"at\"" + .) | object // false)]
+      | (.[] | objects | .lane = ($log | split("/") | last | rtrimstr(".handoffs.jsonl"))
+          | select(.kind == "parked") | .name //= .lane | select(.pane == $t or .name == $t) | tojson),
+        (if . != [] and all(type == "object") then empty
+         else "herdr-say: \($log): line \($n + 1) is not a JSON object; skipped" end)' "$log"
   done)"
   sed -n '/^herdr-say: /p' <<<"$out" >&2
-  grep '^{' <<<"$out" | jq -sc --arg t "$1" '[.[] | select(.kind == "parked") | .name //= .lane
-    | select(.pane == $t or .name == $t)] | sort_by(.at) | last // empty' | grep .
+  grep '^{' <<<"$out" | jq -sc 'sort_by(.at) | last // empty' | grep .
 }
 
 while (($#)); do

@@ -3595,6 +3595,26 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.say("--parked", "implementer-ann-2")
         self.assertEqual((r.returncode, json.loads(r.stdout)["pane"], r.stderr), (0, "w2:p3", named))
 
+    def test_a_parked_line_appended_after_a_cut_off_one_is_read_whole(self):
+        # spec/domains/octo-lite.spec.html#handoff-lines-json: the line after a
+        # cut-off one lands on it. The piece cut off is named once, and a line
+        # that lacked only its newline loses nothing, nor does a line quoting
+        # another's start.
+        log = self.session_dir() / "lanes/ann45.handoffs.jsonl"
+        log.parent.mkdir(parents=True)
+        before = '{"at": "2026-10-14T09:00:00Z", "kind": "note"}\n'
+        named = f"herdr-say: {log}: line 2 is not a JSON object; skipped\n"
+        whole = json.dumps({"at": "2026-10-14T09:30:00Z", "kind": "parked", "pane": "w1:p9", "name": "helper-ann-1"})
+        for cut, said in (('{"at": "2026-10-14T09', named), ('{"kind": "gate", "why": "cut {\\"at\\": o', named), (whole, "")):
+            with self.subTest(cut=cut):
+                log.write_text(before + cut)
+                self.parked_line("ann45", pane="w1:p7", name="implementer-ann-1", role='a role quoting {"at": 1}')
+                r = self.say("--parked", "implementer-ann-1")
+                self.assertEqual((r.returncode, r.stderr), (0, said))
+                self.assertEqual((json.loads(r.stdout)["pane"], json.loads(r.stdout)["role"]), ("w1:p7", 'a role quoting {"at": 1}'))
+        r = self.say("--parked", "helper-ann-1")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["pane"]), (0, "w1:p9"))
+
     def test_say_resumes_a_parked_worker_whose_line_names_no_role(self):
         # spec/domains/herdr-transport.spec.html#acceptance-park-no-role,
         # transport-resume (ANN-1347): the line's role is the only one, none
@@ -3974,6 +3994,16 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertEqual(lines[1]["sent"], "native w5:p2")
         self.assertEqual((lines[1]["kind"], lines[1]["event"], lines[1]["gate"]), ("gate", "asked", "spec review"))
+
+    def test_ask_after_a_line_cut_off_before_its_end_starts_a_line_of_its_own(self):
+        # handoff-lines-json: so every reader sees the ask.
+        log = self.asked()
+        log.write_text('{"at": "2026-12-10T18:00:00Z", "kind": "integ')
+        r = self.ask("--sent", "ann1", json.dumps(self.FIELDS))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(json.loads(lines[1])["event"], "asked")
 
     def test_ask_refuses_fields_without_gate_link_or_verb_or_a_message_without_the_link(self):
         log = self.asked()
