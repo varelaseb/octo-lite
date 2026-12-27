@@ -675,7 +675,8 @@ It only clarifies and routes with the human, spawns, monitors, and closes dedica
 <p data-anchor="roles-operator-hands-on" id="roles-operator-hands-on">When the fleet operator does hands-on work in its own pane all the same, octo-lite's <a href="./command-time.spec.html#boundary-command-time">command-time hook</a> warns it beside that command's result, at each such command, naming the kind of work and that it goes to a peer.
 The warning only informs, as every hook octo-lite registers does (<a href="./command-time.spec.html#acceptance-hooks-inform-rule">rule</a>): the command runs, and its result is what it would be without the warning.
 Only the fleet operator is warned, since the same command is a peer's own work.
-The hook judges the programs a command line runs, so text that only names one, such as a message quoting it, draws no warning, and neither does a command run from inside double quotes, which it reads as text, or a line it cannot read.</p>
+The hook judges the programs a command line runs, so text that only names one, such as a message quoting it, draws no warning, and neither does a command run from inside double quotes, which it reads as text, or a line it cannot read.
+A database client that opens a command substitution draws the warning inside double quotes too, as in <code>X="$(prod-psql ...)"</code>, since that is a common way to run a query and keep its result; text that only quotes such a substitution may draw it as well.</p>
 <figure data-anchor="roles-operator-hands-on-figure">
 <h3 data-anchor="roles-operator-hands-on-heading">What draws the hands-on warning</h3>
 <div class="table-scroll" data-anchor="roles-operator-hands-on-wrap">
