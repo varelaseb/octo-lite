@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_box_lock import DOCTOR
-from tests.test_herdr import FAKE_HERDR, fake_herdr_env, part_handed
+from tests.test_herdr import FAKE_HERDR, fake_herdr_env, origin_of, part_handed
 from tests.test_install_keys import give_keys, install_command, main_installer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -658,7 +658,7 @@ class AfterPullTest(unittest.TestCase):
         shutil.copy2(ROOT / "scripts/octo-lite-state", self.upstream / "scripts/octo-lite-state")  # a repository's key
         shutil.copy2(ROOT / "scripts/octo-lite-aside-route", self.upstream / "scripts/octo-lite-aside-route")  # the route it links
         shutil.copy2(ROOT / "scripts/octo-lite-lock", self.upstream / "scripts/octo-lite-lock")  # its doctor read
-        self.git(self.upstream, "init", "-q")
+        self.git(self.upstream, "init", "-q", "-b", "main")
         self.commit("installer")
         self.clone = base / "clone"
         self.git(base, "clone", "-q", str(self.upstream), str(self.clone))
@@ -877,6 +877,7 @@ class AfterPullTest(unittest.TestCase):
         clone = self.prefix.parent / name
         self.git(self.prefix.parent, "init", "-q", str(clone))
         self.git(clone, "config", "remote.origin.url", f"git@github.com:o/{name}.git")
+        origin_of(self.prefix.parent, f"git@github.com:o/{name}.git")
         return clone
 
     def lane(self, path, repository):
@@ -994,6 +995,43 @@ class AfterPullTest(unittest.TestCase):
         self.run_ok(shlex.split(clear[1:-1]))
         r = self.check()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_check_names_a_recorded_model_whose_file_is_gone(self):
+        # spec/domains/install.spec.html#acceptance-check-model-gone,
+        # #install-operating-model-check: the box's default, then a
+        # repository's entry; the default's fix clears it.
+        self.assertEqual(self.after_pull().returncode, 0)
+        text = self.onboarding.read_text()
+        gone, kept = self.prefix / "gone.md", self.model_in(self.prefix, "# Kept\n")
+        self.onboarding.write_text(f'operating_model = "{gone}"\n{text}\n[operating_models]\n'
+                                   f'"o/gone" = "{gone}"\n"o/kept" = "{kept}"\n')
+        self.lane("lanes/ann1-project.toml", "o/project")
+        installer = self.clone / "scripts/install-octo-lite"
+        set_model = install_command(installer, self.prefix, "--operating-model")[:-1]
+        clear = install_command(installer, self.prefix, "--clear-operating-model")
+        entry = (f"recorded operating model gone: {gone} (o/gone); fix: record o/gone's again with {set_model}"
+                 " <its file> --project <a clone of o/gone>`")
+        r = self.check()
+        self.assertEqual((r.returncode, r.stderr.splitlines()), (1, [entry, f"default operating model gone: {gone}; fix: {clear}"]))
+        # project rule #acceptance-update-keeps-box: the after-pull step leaves it out
+        r = self.after_pull()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.run_ok(shlex.split(clear[1:-1]))
+        r = self.check()
+        self.assertEqual((r.returncode, r.stderr.splitlines()), (1, [entry]))
+
+    def test_check_says_a_box_keeps_no_default_model(self):
+        # spec/domains/install.spec.html#acceptance-check-no-default-model
+        said = "no default operating model: an agent starts without one when its repository keeps none"
+        self.assertNotIn(said, self.after_pull().stdout)
+        r = self.check()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn(said, r.stdout)
+        default = self.model_in(self.prefix, "# Default\n")
+        self.onboarding.write_text(f'operating_model = "{default}"\n{self.onboarding.read_text()}')
+        r = self.check()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertNotIn(said, r.stdout)
 
     def test_check_names_a_shell_startup_file_that_exports_an_operating_model(self):
         # spec/domains/install.spec.html#acceptance-check-shell-model: the box
@@ -1189,8 +1227,14 @@ class AfterPullTest(unittest.TestCase):
         self.assertEqual(len(lines), len(set(lines)), r.stderr)
         self.assertEqual(1, r.stdout.count("dangling link (not ours)"), r.stdout)
 
+    def with_a_default_model(self):
+        # So a spawn given none has nothing to say of its model.
+        default = self.model_in(self.prefix, "# Default\n")
+        self.onboarding.write_text(f'operating_model = "{default}"\n{self.onboarding.read_text()}')
+
     def test_a_declared_skill_gone_is_printed_by_the_first_spawn_only(self):
         named = self.with_a_declared_skill_gone()
+        self.with_a_default_model()
         self.assertIn(named, self.started(self.spawn("w1")))
         self.assertEqual(self.started(self.spawn("w2")), "")
 
@@ -1200,6 +1244,7 @@ class AfterPullTest(unittest.TestCase):
         log, wrapper = self.prefix / "steps.log", self.prefix / "step"
         wrapper.write_text(f'#!/bin/sh\necho run >>"{log}"\nsleep 1\nexec "$@"\n')
         wrapper.chmod(0o755)
+        self.with_a_default_model()
         text = self.onboarding.read_text()
         self.onboarding.write_text(text.replace("after_pull = [", f'after_pull = ["{wrapper}", ', 1))
         for spawn in [self.spawn(f"w{i}") for i in range(3)]:

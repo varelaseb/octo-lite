@@ -86,10 +86,18 @@ pi as the first `--append-system-prompt FILE`.
 `--operating-model FILE` is optional: which model the spawn hands, and which
 given file it keeps, follow
 [operating model](../../spec/domains/herdr-transport.spec.html#roles-operating-model).
+The agent gets the file's text as origin's `main` holds it now, fetched by the
+spawn; stderr says when that fetch fails, when the file is handed as its clone
+changed it, and when no model is handed, with the command that records one.
 Claude gets it after the part in that one file, Codex gets it ahead of the
-contract in `developer_instructions`, pi gets `--append-system-prompt FILE`
-ahead of the contract's. The output's `operating_model=` names the one handed,
+contract in `developer_instructions`, pi gets `--append-system-prompt FILE`, a
+copy in its scratch folder, ahead of the contract's. The output's `operating_model=` names the one handed,
 or `none`.
+
+A `--cwd` checked out on `main` that lacks commits its origin has, or holds
+uncommitted changes, is named on stderr with the `fast-worktree` command that
+gives the agent a current one
+(`spec/domains/herdr-transport.spec.html#transport-spawn-stale`).
 
 A new tab gets the Herdr server's environment, so the spawn always exports the
 caller's `HOME` into it. The agent and every child it spawns keep the caller's
@@ -249,8 +257,8 @@ or model in its own pane
 (`spec/domains/herdr-transport.spec.html#transport-replace`). Never close its
 tab for that: a close removes its worktree. Prints `herdr-spawn`'s line; then
 send the brief, then the goal, as after any spawn. A working agent is refused
-with exit 75; the caller's own pane, or an agent with no name or role on
-record or given, with 65; nothing is ended. After a failed start, run it again.
+with exit 75; the caller's own pane, an agent with no name or role on
+record or given, or a name Herdr would not take, with 65; nothing is ended. After a failed start, run it again.
 
 ## Reload an agent
 
@@ -273,11 +281,15 @@ check to be lost with it; until the fresh start, a send to the pane fails at
 its sender. It then goes on as a spawn into the pane in place of a new tab: it
 waits up to a minute until Herdr, which holds an ended agent's name a while,
 finds no agent in the pane, brings the box current (the after-pull step), and
-starts Claude fresh there under the old session's name (its
-record's), role (its transcript's latest `agent-setting`), and goal (its
+starts Claude fresh there under the name it settled before it returned, the
+role (its transcript's latest `agent-setting`), and goal (its
 latest `goal_status`; none once met or failed), then sends FIRST, then
-`/goal GOAL`. Its errors print to the pane's terminal, so a failure once that
-Claude has ended shows at the shell prompt left in the pane. The
+`/goal GOAL`. That name, printed as `reload name= pane=`, is Herdr's own for the
+agent, else one Herdr accepts and no other agent holds, given to the running
+agent at once; which one, and what role an operator with none gets:
+`#transport-reload`. A start that fails once that Claude has ended resumes the
+old conversation in the pane and tells it why; with no agent back there, it
+tells the fleet operator, else shows a Herdr notification. The
 pane keeps its id, so no record naming it changes. The old session's
 background tasks, its waits included, end with it, and its conversation stays
 in its transcript, unread by the fresh session. A pane with no Claude session
