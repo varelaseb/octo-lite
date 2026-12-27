@@ -544,7 +544,6 @@ class OnboardingTest(unittest.TestCase):
         (p / ".claude/skills/commit").unlink()
         (p / ".codex/agents/implementer.md").unlink()
         (p / ".codex/agents/implementer.md").write_text("mine\n")
-        (p / ".claude/agents/qa-capture.md").symlink_to(root / "agents/implementer.md")
         (p / ".agents/skills/commit").unlink()
         (p / ".agents/skills/commit").symlink_to(root / "skills/gone")
         (p / ".codex/hooks.json").unlink()
@@ -552,7 +551,8 @@ class OnboardingTest(unittest.TestCase):
         (p / ".claude/skills/ui-rules").unlink()
         (p / ".claude/skills/ui-rules").symlink_to(other / "skills/ui-rules")
         (p / ".config/workbench/x.env").unlink()
-        (checkout / "AGENTS.md").write_text("- Repo skills: skills/ui-rules, skills/gone\n")
+        (checkout / "AGENTS.md").write_text("- Repo skills: skills/ui-rules, skills/gone, own/commit\n")
+        (checkout / "own/commit").mkdir(parents=True)
         (p / ".claude/skills/tdd").unlink()
         (p / ".claude/skills/tdd").symlink_to(twin / "agents/skills/tdd")
         foreign = p / ".claude/skills/someone-elses"
@@ -569,12 +569,12 @@ class OnboardingTest(unittest.TestCase):
         named = [re.fullmatch(r"((?:(?!; fix: ).)+?)(?::| \()(?:(?!; fix: ).)*; fix: ((?:(?!; fix: ).)+)",
                               line).groups()
                  for line in r.stderr.splitlines()]
-        one_command = ["missing link", "bad link", "leftover legacy link", "dangling legacy link",
+        one_command = ["missing link", "bad link", "dangling legacy link",
                        "stale link", "pinned skill linked from two clones", "missing command-time hook",
                        "prototype-video not installed", "Stageshow not installed",
                        "octo-lite's Herdr plugin not linked and enabled", "Herdr's own resume of agents on restart on"]
         self.assertCountEqual([problem for problem, _ in named], [
-            *one_command, "missing source", "hook settings not readable as settings, left untouched",
+            *one_command, "missing source", "project skill named as one of octo-lite's own, not linked", "hook settings not readable as settings, left untouched",
             "gh missing", "missing X token", "lanes left to another repository's default operating model",
             "shell startup file exports an operating model"],
             r.stderr)
@@ -1237,6 +1237,51 @@ class AfterPullTest(unittest.TestCase):
         self.with_a_default_model()
         self.assertIn(named, self.started(self.spawn("w1")))
         self.assertEqual(self.started(self.spawn("w2")), "")
+
+    def stand_in(self, name, body):
+        """A stand-in for command NAME that runs BODY, then the real one."""
+        real = shutil.which(name, path=self.env["PATH"])
+        (self.bin / name).write_text(f'#!/bin/bash\n{body}\nexec {real} "$@"\n')
+        (self.bin / name).chmod(0o755)
+
+    def test_a_model_set_while_an_install_runs_is_kept(self):
+        # spec/domains/install.spec.html#install-onboarding,
+        # ANN-2053: the install is held between its read of the onboarding file
+        # and its rewrite, as it asks git for the clone's commit.
+        at, gate = self.prefix / "at", self.prefix / "gate"
+        self.addCleanup(gate.touch)
+        self.stand_in("git", f'[[ "$*" != *" rev-parse HEAD" ]] || {{ touch "{at}"; until [[ -e "{gate}" ]]; do sleep 0.05; done; }}')
+        model = self.model_in(self.prefix, "# Lane\n")
+        project = self.other_repository("lane")
+        run = lambda *argv: subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL, env=self.env)
+        def until(check, what):
+            for _ in range(2400):
+                if check():
+                    return
+                time.sleep(0.05)
+            self.fail(f"never {what}")
+        state = tomllib.loads(self.onboarding.read_text())
+        install = run(str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix))
+        until(at.exists, "read the onboarding file")
+        setter = run(*state["set_operating_model"], str(model), "--project", str(project))
+        def waits():
+            children = Path(f"/proc/{setter.pid}/task/{setter.pid}/children").read_text().split()
+            return any(Path(f"/proc/{c}/cmdline").read_bytes().startswith(b"flock\0") for c in children)
+        until(lambda: setter.poll() is not None or waits(), "set the model or waited for the install")
+        gate.touch()
+        self.assertEqual((install.wait(), setter.wait()), (0, 0))
+        self.assertEqual(list(tomllib.loads(self.onboarding.read_text())["operating_models"].values()), [str(model)])
+
+    def test_a_spawns_step_writes_under_the_lock_the_spawn_holds(self):
+        # ANN-2053: the installer, which the spawn runs holding the file's
+        # lock, never waits for it, and no process either leaves holds it.
+        refused = self.prefix / "refused"
+        self.stand_in("flock", f'/usr/bin/flock "$@" || {{ rc=$?; echo "$*" >>"{refused}"; exit $rc; }}; exit 0')
+        self.started(self.spawn("w1"))
+        self.assertTrue(self.linked.exists(), "the step never ran")
+        self.assertFalse(refused.exists(), "the step waited for its own spawn's lock")
+        self.assertEqual(subprocess.run(["/usr/bin/flock", "-n", str(self.onboarding), "true"]).returncode, 0)
 
     def test_parallel_spawns_run_the_step_once(self):
         # An owner spawns several workers at once: one runs the step, the

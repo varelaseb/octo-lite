@@ -331,6 +331,8 @@ case "$sub" in
       codexyes) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Yes, continue\n   2. No, quit\n' ;;
       codexquit)  printf ' Do you trust the contents of this directory?\n   1. Trust and continue\n \xe2\x80\xba 2. Quit\n' ;;
       codextrust) printf ' Do you trust the contents of this directory?\n \xe2\x80\xba 1. Trust and continue\n   2. Quit\n' ;;
+      hookskey) printf ' Hooks need review\n Press t to trust all hooks\n' ;;
+      hookslist) printf '  Hooks\n  6 hooks need review before they can run.\n\xe2\x80\xba PreToolUse   1  0  1\n  t trust all \xc2\xb7 enter review \xc2\xb7 esc close\n' ;;
       hooks[123]|hooksonly) hook_review "$(dialog_state)" ;;
       agyyes)     printf 'Accessing workspace:\n/root/workbench/wt/new-lane\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n> Yes, I trust this folder\n  No, exit\n  \xe2\x86\x91/\xe2\x86\x93 Navigate \xc2\xb7 enter Confirm\n' ;;
       agyno)      printf 'Accessing workspace:\n/root/workbench/wt/new-lane\nDo you trust the contents of this project?\nAntigravity CLI requires permission to read, edit, and execute files here.\n  Yes, I trust this folder\n> No, exit\n  \xe2\x86\x91/\xe2\x86\x93 Navigate \xc2\xb7 enter Confirm\n' ;;
@@ -458,6 +460,8 @@ case "$sub" in
       echo '{"error":{"code":"agent_not_ready","message":"agent is no longer the pane foreground process"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
     take_in "$4"
+    # FAKE_LATE holds records Claude writes once after the message it took in.
+    [[ ! -s "${FAKE_LATE:-}" ]] || { cat "$FAKE_LATE" >>"$FAKE_TRANSCRIPT"; : >"$FAKE_LATE"; }
     echo "delivered $3 $4" >>"$FAKE_LOG"
     echo '{"result":{"agent":{"agent_status":"working"}}}' ;;
   "agent wait")
@@ -1056,6 +1060,15 @@ class HerdrWrapperTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertFalse(self.wrong.exists(), "confirmed a row other than going on without trust")
                 self.assertEqual(self.dialog.read_text().strip(), "untrusted")
+
+    def test_a_spawn_never_types_the_key_that_trusts_hooks(self):
+        # transport-spawn-fail (ANN-2671): an older Codex's single-key trust,
+        # and the screen Codex 0.180.0 draws behind "Review hooks".
+        for drawn in ("hookskey", "hookslist"):
+            with self.subTest(drawn=drawn):
+                self.dialog.write_text(drawn + "\n")
+                self.spawn_codex(HERDR_SPAWN_READY_RETRIES="2")
+                self.assertNotRegex(self.calls(), r"(?m)^pane send-(text|keys) ")
 
     def test_a_hook_review_drawn_once_codex_has_loaded_is_answered_too(self):
         # Codex 0.180.0 loads for seconds, its status unknown to Herdr, before
@@ -2917,6 +2930,65 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(len([c for c in calls if c.startswith("agent start ")]), 1, "it started twice")
         self.assertFalse([c for c in calls if c.startswith(("tab ", "workspace "))], "it opened or closed a tab")
 
+    def reloaded_past(self, *records):
+        # A reload whose agent's transcript holds records after the hand-over
+        # it asked for first; the hand-over sends, and Herdr's calls.
+        d = Path(self.tmp.name)
+        (d / "late").write_text("".join(json.dumps({"isSidechain": False, "timestamp": "2099-01-01T00:00:00.000Z", **r}) + "\n"
+                                        for r in records))
+        (d / "replies").write_text("ok\n" * 9)
+        _, pane, calls, _ = self.reloaded({}, FAKE_LATE=str(d / "late"), FAKE_REPLIES=str(d / "replies"),
+                                          FAKE_TRANSCRIPT=f"{self.env['HOME']}/.claude/projects/-home-admin-ops/s-op.jsonl")
+        self.at(calls, rf"delivered {pane} contract changed: read your brief")
+        return [i for i, c in enumerate(calls) if c == f"delivered {pane} write your brief"], calls
+
+    def test_reload_asks_for_the_hand_over_again_after_anything_taken_in_since(self):
+        # acceptance-reload-late-message, transport-reload (ANN-1917): a
+        # message after the hand-over's turn ended, one taken in during that
+        # turn, Herdr showing no idle between, a peer's, and a background
+        # task's notice. The agent ends only on a hand-over nothing follows.
+        reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": "on it"}]}}
+        said = {"type": "user", "origin": {"kind": "human"}, "message": {"role": "user", "content": "ANN-9 too"}}
+        peer = {**said, "isMeta": True, "origin": {"kind": "peer"}}
+        queued = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "ANN-9 too"}}
+        notice = {"type": "attachment", "attachment": {"type": "queued_command", "commandMode": "task-notification",
+                                                       "prompt": "<task-notification>done</task-notification>"}}
+        image = {**said, "message": {"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "see"}]}}
+        for n, records in enumerate(((said, reply), (queued, reply), (notice, reply), (peer, reply), (image,))):
+            with self.subTest(records=records):
+                if n:
+                    self.doCleanups()
+                    self.setUp()
+                sent, calls = self.reloaded_past(*records)
+                self.assertEqual(len(sent), 2, "the late message was lost" if len(sent) < 2 else "asked again for nothing")
+                self.assertLess(sent[1], calls.index("ended"))
+
+    def test_reload_asks_for_the_hand_over_once_when_nothing_was_taken_in_since(self):
+        # What Claude writes itself is no message: a tool's result, a skill's
+        # text or a hook's, and a compaction's summary.
+        user = lambda content, **r: {"type": "user", "message": {"role": "user", "content": content}, **r}
+        sent, _ = self.reloaded_past(
+            user([{"type": "tool_result", "content": "done"}]), user("Stop hook feedback: go on", isMeta=True),
+            user("This session is being continued", isCompactSummary=True))
+        self.assertEqual(len(sent), 1)
+
+    def test_reload_of_an_agy_agent_asks_again_once_it_worked_after_its_hand_over(self):
+        # AGY keeps no transcript: Herdr's number of its state's last change
+        # was 42 as the hand-over's turn ended, and 44 once it stood idle.
+        self.operator("w5:p2")
+        a = self.agent_of("agy")
+        a.file.write_text('description: "octo-lite orchestrator agent"\n')
+        agent = {"name": a.name, "pane_id": a.pane, "agent_status": "idle", "state_change_seq": 44}
+        env = self.reset_env(f"w-shell:t-{uuid.uuid4()}", FAKE_AGENT_GET=json.dumps({"result": {"agent": agent}}),
+                             FAKE_WORKS_AFTER_WAIT="1", **self.herdr_of(a.p.claude))
+        r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.until(lambda: not self.tagged_pids(env["HERDR_TAB_ID"], "--reload")), "the reload never ended")
+        calls = self.calls().splitlines()
+        self.assertEqual(calls.count(f"delivered {a.pane} write your brief"), 2)
+        self.at(calls, rf"agent start ann45 --kind agy --pane {a.pane} .*")
+
     def test_reload_carries_no_goal_once_met(self):
         # Sent a message at the seventh minute, between two reads, it is quiet
         # from there; a goal met is none.
@@ -3001,7 +3073,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.operator("w5:p2")
         a = self.agent_of("agy")
         a.file.write_text('description: "octo-lite orchestrator agent"\n')
-        agent = {"name": a.name, "pane_id": a.pane, "agent_status": "idle", "state_change_seq": 1}
+        agent = {"name": a.name, "pane_id": a.pane, "agent_status": "idle", "state_change_seq": 42}
         env = self.reset_env(f"w-shell:t-{uuid.uuid4()}", FAKE_AGENT_GET=json.dumps({"result": {"agent": agent}}),
                              FAKE_START_FAIL_OTHER="1", **self.herdr_of(a.p.claude))
         r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],

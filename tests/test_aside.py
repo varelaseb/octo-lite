@@ -18,6 +18,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -979,6 +980,21 @@ class InstallTest(StubCase):
         self.assertEqual(problems(r), [], r.stderr)
         self.assertIn("Aside sign-in proved by Aside", r.stdout)
         self.assertIn("Aside's Mac reachable: Stub-MacBook.local", r.stdout)
+
+    def test_onboarding_records_the_mac_under_the_onboarding_files_lock(self) -> None:
+        # spec/domains/install.spec.html#install-onboarding, ANN-2053: python3
+        # stands in to say whether another run could take the lock as it is run
+        # to write the file.
+        onboarding, seen = self.state / "onboarding.toml", self.tmp / "seen"
+        python = self.tmp / "python-bin/python3"
+        python.parent.mkdir()
+        self.env["PATH"] = f"{python.parent}:{self.env['PATH']}"
+        python.write_text(f'#!/bin/bash\n[[ "$1 $2" != "- {onboarding}" ]] || flock -n "{onboarding}" echo free >"{seen}"'
+                          f' || echo held >"{seen}"\nexec {sys.executable} "$@"\n')
+        python.chmod(0o755)
+        self.assertEqual(problems(self.run_installer("--onboard")), [])
+        self.assertEqual(self.aside_table()["host"], "stub-mac")
+        self.assertEqual(seen.read_text(), "held\n")
 
     def test_onboarding_again_asks_nothing_and_keeps_one_door(self) -> None:
         # #acceptance-aside-onboard-again, #acceptance-install-again

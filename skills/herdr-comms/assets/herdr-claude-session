@@ -41,6 +41,23 @@ freed() { for _ in {1..60}; do herdr agent get "$1" >/dev/null 2>&1 || return 0;
 # reader: herdr-spawn --reload reads an ended session's role and goal by it,
 # last_goal a resumed session's goal.
 latest() { grep -F "\"type\":\"$2\"" "$1" 2>/dev/null | tail -1 || :; }
+# jq: taken_in is the text of the message a transcript record shows Claude took
+# in, a user record or the queued_command a running turn took one in by, a
+# peer's message and a background task's notice included; a tool's result and
+# what Claude writes itself, a skill's text, a hook's, or a compaction's
+# summary, are none. carries($m) is true of a text holding message $m, a slash
+# command as Claude records it, its name and args in tags. The one such reading:
+# herdr-say finds its message by it, herdr-spawn --reload what came after its
+# hand-over (herdr-transport.spec.html#transport-reload).
+taken_in='def taken_in:
+    if .type == "user" then select((.isMeta != true or (.origin.kind? // null) != null)
+        and .isCompactSummary != true and .isSidechain != true) | .message.content
+      elif .attachment.type? == "queued_command" then .attachment.prompt else empty end
+    | if type == "array" then select(all(.type != "tool_result")) | map(.text // "") | join("\n") else strings end;
+  def carries($m): type == "string" and (. as $s | contains($m) or
+    ([$m | capture("^(?<n>/\\S+)\\s*(?<a>[\\s\\S]*)") | "<command-name>\(.n)</command-name>", "<command-args>\(.a)</command-args>"]
+      | . != [] and all(. as $x | $s | contains($x))));
+'
 # The latest goal pane $1's Claude session ran under, met or not, or nothing
 # when Claude judged it failed or it had none: what an agent resumed from a
 # park or a restart is sent back (herdr-transport.spec.html

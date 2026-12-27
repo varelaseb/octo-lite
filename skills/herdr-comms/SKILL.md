@@ -279,7 +279,10 @@ the Claude it ends. Once the agent has gone quiet, idle for ten minutes at one
 Herdr state with nothing typed into its prompt, it sends LAST, which asks for
 the hand-over, by `herdr-say`. Any message the agent is sent, or text typed into
 its prompt, starts the ten minutes again, so it never starts while a human is
-in dialogue with it; Claude's own suggestion, drawn dim, is nothing typed. Once
+in dialogue with it; Claude's own suggestion, drawn dim, is nothing typed. When
+the agent took anything in after LAST, a peer's message or a background task's
+notice included, as its transcript shows, or, for AGY, Herdr's number of its
+last change of state, LAST is sent again. Once
 the agent is idle again with nothing typed, it ends that Claude at once (TERM
 to the pid of the pane's Claude session), so nothing reaches it after that
 check to be lost with it; until the fresh start, a send to the pane fails at

@@ -26,7 +26,7 @@
 # a box restart resumes from (#transport-restart).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_for, agent_key, agent_file
+. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_for, agent_key, agent_file, taken_in
 
 argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" agy_model="" minutes=10
 
@@ -170,9 +170,10 @@ if [[ -n "$reload" ]]; then
   # Until the agent has stayed idle at one Herdr state, with nothing typed, for
   # $1 reads a minute apart after the first: a read that finds it working, at
   # a new state (it worked between two reads), or with text typed starts them
-  # again. A pane Herdr no longer finds leaves nothing to reload.
+  # again. A pane Herdr no longer finds leaves nothing to reload. That state
+  # and its number stay in $at.
   quiet() {
-    local at="" s n=0
+    local s n=0; at=""
     while :; do
       s="$(herdr agent get "$pane" 2>/dev/null | jq -r '.result.agent | "\(.agent_status) \(.state_change_seq)"')" || exit 1
       if [[ "$s" != @(idle|done)\ * ]] || typed; then at=""
@@ -228,8 +229,18 @@ if [[ -n "$reload" ]]; then
     role="${prev_role:-$orphan}"
     goal=""
     quiet "$minutes"
-    "$here/herdr-say" "$pane" "$last" >/dev/null
-    quiet 0
+    # AGY keeps no transcript, so Herdr's number of its last change of state
+    # decides: another once it is idle than as the hand-over's turn ended means
+    # it worked on something since, so it is asked again (#transport-reload).
+    while :; do
+      "$here/herdr-say" "$pane" "$last" >/dev/null
+      until ended="$(herdr agent wait "$pane" --until idle --until done --timeout 60000 2>/dev/null)"; do
+        herdr agent get "$pane" >/dev/null 2>&1 || exit 1
+        sleep 1
+      done
+      quiet 0
+      [[ "${at#* }" != "$(jq -r .result.agent.state_change_seq <<<"$ended")" ]] || break
+    done
     [[ -z "$agypid" ]] || kill -TERM "$agypid" 2>/dev/null || :
     freed "$pane"
   else
@@ -263,16 +274,28 @@ if [[ -n "$reload" ]]; then
       --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || manned || failed "$(paste -sd ' ' <<<"$err")"
   fi
   quiet "$minutes"
-  "$here/herdr-say" "$pane" "$last" >/dev/null
-  # Its role is its transcript's latest, which the send above made sure exists.
-  session="$("$here/herdr-claude-session" "$pane")"
-  sid="$(jq -r .sessionId <<<"$session")"
-  transcript="$(jq -r '.transcript // empty' <<<"$session")"
-  role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
-  role="${role:-$orphan}"
-  quiet 0
-  # It ends the agent at once, so nothing reaches it between the last quiet
-  # read and its end, to be lost with it. Its transcript, read after, is final.
+  # True when the agent took a message in after LAST, as its transcript shows
+  # past its size $from before LAST was sent, a turn of its own or the
+  # hand-over's, so the hand-over may leave it out.
+  outrun() {
+    tail -c "+$((from + 1))" "$transcript" 2>/dev/null | jq -nRe --arg m "$last" "$taken_in"'
+      [inputs | fromjson? | taken_in | carries($m)] | any and (last | not)' >/dev/null
+  }
+  while :; do
+    transcript="$("$here/herdr-claude-session" "$pane" | jq -r '.transcript // empty')"
+    from="$(stat -c %s "$transcript" 2>/dev/null || echo 0)"
+    "$here/herdr-say" "$pane" "$last" >/dev/null
+    # Its role is its transcript's latest, which the send above made sure exists.
+    session="$("$here/herdr-claude-session" "$pane")"
+    sid="$(jq -r .sessionId <<<"$session")"
+    transcript="$(jq -r '.transcript // empty' <<<"$session")"
+    role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
+    role="${role:-$orphan}"
+    quiet 0
+    outrun || break
+  done
+  # It ends the agent at once, so nothing reaches it between the last check
+  # and its end, to be lost with it. Its transcript, read after, is final.
   kill -TERM "$(jq -r .pid <<<"$session")"
   # A goal Claude ended, met or failed, is none.
   goal="$(latest "$transcript" goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition' || :)"
@@ -302,7 +325,8 @@ fi
 # the octo-lite clone moved since the install last ran, run the after-pull step
 # the install published (install.spec.html#install-after-pull). The step records
 # the commit it ran at, so it runs once per move. Parallel spawns queue on the
-# onboarding file's lock, and those after the first find nothing to do. A
+# onboarding file's lock, which the step writes that file under, handed down on
+# descriptor 9, and those after the first find nothing to do. A
 # failing step is printed and the spawn goes on. No onboarding file, no step.
 # The same file keeps each repository's operating model and the box's default
 # (herdr-transport.spec.html#roles-operating-model): a given one from a clone
@@ -321,7 +345,7 @@ d = tomllib.load(open(sys.argv[1], "rb"))
 print(d.get("commit", ""), *d.get("after_pull", []), sep="\n")' "$onboarding")
   step=("${record[@]:1}")
   if ((${#step[@]})) && [[ "$(git -C "$(dirname "${step[0]}")" rev-parse HEAD 2>/dev/null)" != "${record[0]}" ]]; then
-    err="$("${step[@]}" 2>&1 >/dev/null </dev/null 9<&-)" ||
+    err="$("${step[@]}" 2>&1 >/dev/null </dev/null)" ||
       printf '%s\nherdr-spawn: after-pull step failed; spawning anyway\n' "$err" >&2
   fi
   # Under the same lock, the archive run starts apart from the agent, at most
@@ -642,8 +666,7 @@ done
 #
 # Three agents, three shapes. Claude marks the selected row with U+276F and
 # offers "Yes, I trust this folder"; Codex marks it with U+203A and offers
-# "1. Yes, continue" or, since 2026-09, "1. Trust and continue" (plus single-key
-# hook trust); AGY marks the selected row with ASCII ">" and asks "Do you trust
+# "1. Yes, continue" or, since 2026-09, "1. Trust and continue"; AGY marks the selected row with ASCII ">" and asks "Do you trust
 # the contents of this project?" offering "Yes, I trust this folder".
 #
 # Never confirm blindly. The highlighted row is whatever the CLI last left
@@ -662,7 +685,7 @@ pane_text() { herdr pane read "$pane" --source visible --lines 60 2>/dev/null; }
 screen=""
 dialog_state() {
   screen="$(pane_text)" || return 2
-  grep -qiE 'Quick safety check|trust this folder|trust the contents of this (directory|project)|Trust and continue|Trust folders in|Press t to trust' <<<"$screen" && return 0
+  grep -qiE 'Quick safety check|trust this folder|trust the contents of this (directory|project)|Trust and continue|Trust folders in' <<<"$screen" && return 0
   is_auto_mode_offer <<<"$screen" && return 0
   is_hook_review <<<"$screen" && return 0
   is_appearance_wizard <<<"$screen" && return 0
@@ -677,6 +700,8 @@ is_auto_mode_offer() { grep -qiE 'Teach auto mode about your environment\?'; }
 # Codex's review of new or changed hooks. A hook's trust is the operator's to
 # give, so only the row that goes on without it is ever confirmed, and a review
 # with no such row gets no key and fails the spawn (#transport-spawn-fail).
+# "Review hooks", never confirmed, is the one way to the screens whose key `t`
+# trusts them (Codex 0.180.0), so no spawn meets those, or types it.
 is_hook_review() { grep -qiE 'Trust all and continue|Continue without trusting'; }
 
 # Claude's first-run appearance wizard. Every option is a preference and none of
@@ -703,10 +728,7 @@ answer_dialog() {
   local state=0
   dialog_state || state=$?
   [[ "$state" == 0 ]] || return "$state"
-  if grep -qiE 'Press t to trust' <<<"$screen"; then
-    # hook trust: a single key, not a menu
-    herdr pane send-text "$pane" "t" >/dev/null 2>&1 || send_key t
-  elif is_auto_mode_offer <<<"$screen"; then
+  if is_auto_mode_offer <<<"$screen"; then
     send_key esc
   elif is_hook_review <<<"$screen"; then
     if grep -qi 'Continue without trusting' <<<"$(selected_row)"; then send_key Enter

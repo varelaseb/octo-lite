@@ -517,13 +517,13 @@ class NoSkillfileTest(CloneCase):
 
     def test_check_names_every_problem_with_its_fix(self):
         self.run_installer()
-        leftover = self.prefix / ".claude/agents/qa-capture.md"
-        leftover.symlink_to(self.clone / "agents/role.md")
+        missing = self.prefix / ".claude/agents/role.md"
+        missing.unlink()
         r = self.run_installer("--check")
         self.assertEqual(r.returncode, 1, r.stderr)
         problems = [line for line in r.stderr.splitlines() if "; fix: " in line]
         self.assertEqual(problems, [
-            f"leftover legacy link: {leftover}; fix: {self.fix}",
+            f"missing link: {missing}; fix: {self.fix}",
             f"Stageshow not installed: skillfile not found; fix: {self.skillfile_fix}",
         ])
 

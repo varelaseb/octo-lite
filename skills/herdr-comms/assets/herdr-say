@@ -78,7 +78,7 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale
+. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale, taken_in
 export PATH="$PATH:$HOME/.local/bin" # a job's may lack it, where Herdr installs
 
 # The latest parked line naming TARGET by pane or name. A line without name is
@@ -195,14 +195,11 @@ reply() {
   local transcript="" r n=0
   while ((n < 10)); do
     [[ -n "$transcript" ]] || transcript="$("$here/herdr-claude-session" "$1" | jq -r '.transcript // empty')" || return 1
-    r="$(tail -n 100 "$transcript" 2>/dev/null | jq -cn --arg at "$at" --arg m "$message" '
-      ($m | [capture("^(?<n>/\\S+)\\s*(?<a>[\\s\\S]*)") | "<command-name>\(.n)</command-name>", "<command-args>\(.a)</command-args>"]) as $cmd
-      | def carries: type == "string" and (contains($m) or $cmd != [] and (. as $s | all($cmd[]; . as $x | $s | contains($x))));
+    r="$(tail -n 100 "$transcript" 2>/dev/null | jq -cn --arg at "$at" --arg m "$message" "$taken_in"'
       [inputs | select(.timestamp >= $at)] as $t
-      | ($t | map(.type == "user" and (.message.content | carries)
-          or .attachment.type == "queued_command" and (.attachment.prompt | carries)) | index(true)) as $i
+      | ($t | map(any(taken_in; carries($m))) | index(true)) as $i
       | if $i then first($t[$i:][] | select(.type == "assistant" and .isSidechain == false)) // "taken"
-        elif any($t[]; .operation == "enqueue" and (.content | carries)) then "queued" else empty end' 2>/dev/null)"
+        elif any($t[]; .operation == "enqueue" and (.content | carries($m))) then "queued" else empty end' 2>/dev/null)"
     case "$r" in
       '"queued"') herdr agent get "$1" 2>/dev/null |
           jq -e '.result.agent.agent_status | IN("working", "blocked")' >/dev/null || n=$((n + 1)) ;;
