@@ -39,6 +39,8 @@ FLAP = timedelta(minutes=30)  # at most one failover per desk this often
 RETRIES = 2  # `continue` sends before a short window fails over
 GONE = timedelta(hours=24)  # an owner's pane gone longer than this archives its lane
 TAIL = 40  # pane lines read
+HELD = 75  # herdr-say's exit for a message not delivered: the target's prompt holds unsent text, or it is blocked
+HOLD_READS = 20  # herdr-say's reads, two seconds apart, before it gives up its hold, inside Box.say's 90 seconds
 # Matched on the pane tail with line wraps joined, so `\s*` stands where a wrap may fall.
 OUTAGE = re.compile(r"Error\s*429|model_cooldown|hit\s*your\s*(?:usage\s*)?limit|usage\s*limit\s*reached"
                     r"|Exceeded\s*retry\s*limit|rate_limit_error", re.I)
@@ -190,9 +192,11 @@ class Box:
         except (ValueError, KeyError, TypeError):
             return None
 
-    def say(self, target: str, text: str) -> bool:
+    def say(self, target: str, text: str, hold_reads: int | None = None) -> int:
+        """herdr-say's exit, 124 once cut off."""
         # herdr-say re-sends a rate-limited message for hours; one send is all a watchdog pass wants.
-        return self.run(["herdr-say", target, text], timeout=90)[0] == 0
+        hold = [] if hold_reads is None else ["env", f"HERDR_SAY_HOLD_READS={hold_reads}"]
+        return self.run([*hold, "herdr-say", target, text], timeout=90)[0]
 
     def replace(self, pane: str, name: str, runtime: str) -> str | None:
         argv = ["herdr-close", "--replace", pane, "--name", name, "--", runtime]
@@ -354,6 +358,11 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
                 if (state / "operator.toml").exists() else None)
     tag = " [dry run]" if args.dry_run else ""
 
+    def tell(text: str) -> bool:
+        """Sends the operator text; False when it is not delivered and the next pass sends it again. One cut off
+        counts as told, since herdr-say may be waiting on a message already queued."""
+        return bool(operator) and box.say(operator, f"Desk watchdog: {text}", hold_reads=HOLD_READS) != HELD
+
     for desk in desks(state, agents):
         mem = memory["desks"].setdefault(desk["lane"], {})
         agent = desk["agent"]
@@ -378,10 +387,9 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
             runtime = pick(desk, up)
             if runtime is None:
                 print(f"{line} -> every fallback runtime down, operator told once{tag}")
-                if not args.dry_run and not memory.get("all_down") and operator:
-                    box.say(operator, f"Desk watchdog: standing desk {desk['name']} is down on {desk['runtime']} "
-                                      f"({detail}) and no fallback runtime ({', '.join(desk['fallback'])}) is up. "
-                                      f"It fails over on its own once one is back.")
+                if not args.dry_run and not memory.get("all_down") and tell(
+                        f"standing desk {desk['name']} is down on {desk['runtime']} ({detail}) and no fallback "
+                        f"runtime ({', '.join(desk['fallback'])}) is up. It fails over on its own once one is back."):
                     memory["all_down"] = iso(now)
                 continue
             if panes is None:
@@ -390,9 +398,9 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
             held = desk["pane"] in panes
             if not held and not desk["cwd"]:
                 print(f"{line} -> cannot restart: no working folder known{tag}")
-                if not args.dry_run and not mem.get("alerted") and operator:
-                    box.say(operator, f"Desk watchdog: standing desk {desk['name']} ({desk['pane']}) is down "
-                                      f"({detail}) and no record names its working folder; restart it by hand.")
+                if not args.dry_run and not mem.get("alerted") and tell(
+                        f"standing desk {desk['name']} ({desk['pane']}) is down ({detail}) and no record names its "
+                        f"working folder; restart it by hand."):
                     mem["alerted"] = iso(now)
                 continue
             print(f"{line} -> failover to {runtime} ({detail}){tag}")
@@ -424,7 +432,7 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
             memory.pop("all_down", None)
         elif action == "continue":
             print(f"{line} -> continue ({detail}){tag}")
-            if not args.dry_run and box.say(desk["pane"], "continue"):
+            if not args.dry_run and box.say(desk["pane"], "continue") == 0:
                 mem["retries"] = mem.get("retries", 0) + 1
         elif action == "wait":
             print(f"{line} -> wait ({detail})")
@@ -436,12 +444,13 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
         if any(up.values()) and memory.get("all_down") and not args.dry_run:
             memory.pop("all_down", None)
     if panes is not None:
-        told = archive_gone(state, panes, memory, now, args.dry_run)
-        if told and operator:
-            box.say(operator, f"Desk watchdog: archived {'; '.join(told)}: each owner's pane has been gone over 24 hours "
-                              f"with no park. To reopen one, move its files back from {state / 'lanes/archive'} and start "
-                              f"its owner again under the lane's name.")
+        memory["untold"] = memory.get("untold", []) + archive_gone(state, panes, memory, now, args.dry_run)
     if not args.dry_run:
+        if memory.get("untold") and tell(
+                f"archived {'; '.join(memory['untold'])}: each owner's pane has been gone over 24 hours with no park. "
+                f"To reopen one, move its files back from {state / 'lanes/archive'} and start its owner again under "
+                f"the lane's name."):
+            del memory["untold"]
         write_atomic(memory_file, json.dumps(memory, indent=1) + "\n")
     return 0
 
