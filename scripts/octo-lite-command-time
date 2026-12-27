@@ -30,13 +30,18 @@ agent's, with no wait on it, is told to the session's operator
 After each command of the fleet operator, the session in the pane its
 operator.toml names, it names each file the operator or lane owners load at
 start that changed since then, each change once: the change notice
-(spec/domains/octo-lite.spec.html#roles-contract-notice).
+(spec/domains/octo-lite.spec.html#roles-contract-notice). It warns it when the
+command was hands-on work (#roles-operator-hands-on), and names each open lane
+whose open ask its asks queue lacks (#roles-operator-asks). Claude also runs it
+on SessionStart, a compaction's included, where it hands the fleet operator the
+product invariants (#roles-operator-invariants).
 """
 
 import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -72,6 +77,27 @@ STOPPED = "Nothing was stopped."
 LOADED = {"agents/meta-operator.md": "the meta-operator contract",
           "agents/orchestrator.md": "the orchestrator contract",
           "agents/parts/every-role.md": "the every-role part"}
+# The product invariants' cap, lines and characters of each
+# (octo-lite.spec.html#roles-operator-invariants).
+LINES, WIDTH = 25, 200
+# What the hands-on warning reads in a command's words
+# (octo-lite.spec.html#roles-operator-hands-on-table).
+OPERATORS = ";|&()<>\n`"
+# A heredoc, its body cut with what follows on its opening line kept.
+HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*['\"\\]?(\w+)['\"]?([^\n]*\n)(?:.*?\n)??[ \t]*\1(?=\n|$)", re.S)
+ASSIGNED = re.compile(r"\w+\+?=")
+# Words that run the command after them, and their own options and durations.
+RUNNERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time", "sudo", "env", "nohup",
+           "timeout", "nice", "exec", "command", "setsid", "xargs", "octo-lite-lock"}
+OPTION = re.compile(r"-.*|[\d.]+[smhd]?", re.S)
+VALUED = {"-u", "-g", "-I"}
+DATABASE = re.compile(r"(?:[\w.-]*-)?psql|pgcli|mysql|mariadb|sqlite3|mongosh|redis-cli|duckdb|clickhouse-client")
+# A database client opening a command substitution, read in the raw line.
+SUBSTITUTED = re.compile(rf"(?:\$\(\s*|`)(?:\S*/)?({DATABASE.pattern})\s")
+PATCH = re.compile(r"-p|-u|-U\d+|--patch.*|--unified.*")
+NO_PATCH = re.compile(r"-s|-q|--(?:no-patch|quiet|check|raw|web|summary|(?:short|num|dir)?stat|name-only|name-status)(?:=.*)?")
+INTERPRETER = re.compile(r"python[\d.]*|node")
+SCRIPT = re.compile(r".+\.(?:py|[mc]?js)")
 
 
 def top() -> Path:
@@ -366,17 +392,24 @@ def stall(event: dict) -> None:
            f" Resume it: herdr-await {name} continue")
 
 
+def is_operator(event: dict) -> bool:
+    """The session is the fleet operator's: Claude runs it under its contract,
+    as a first start is before operator.toml names its pane, or it is in the
+    pane that file names. Every agent's every command comes here: a plain read
+    rules out each pane the file does not name, sparing it the parse's ~15ms."""
+    if event.get("agent_type") == "meta-operator":
+        return True
+    pane = os.environ.get("HERDR_PANE_ID")
+    path = state() / "operator.toml"
+    return bool(pane) and path.exists() and pane in path.read_text() and operator() == pane
+
+
 def notice(event: dict, since: int | None) -> str | None:
     """The change notice, the fleet operator's alone: each file it or lane
     owners load at start whose change is newer than since, the mtime of the
     session's record before this command rewrote it, so each change is named
     at the first command after it; before the session's first command, since
     is its start, in Claude's record of it (octo-lite.spec.html#roles-contract-notice)."""
-    pane = os.environ.get("HERDR_PANE_ID")
-    # Every agent's every command comes here: a plain read rules out each pane
-    # the operator's file does not name, sparing it the parse's ~15ms.
-    if not pane or pane not in (state() / "operator.toml").read_text() or operator() != pane:
-        return None
     if since is None:
         started = claude_session(event.get("session_id")).get("startedAt")
         since = started * 10**6 if started else time.time_ns()
@@ -391,6 +424,159 @@ def notice(event: dict, since: int | None) -> str | None:
     if changed:
         return f"octo-lite change notice: since your session started, the box took a change to {', '.join(changed)}."
     return None
+
+
+class Line:
+    """A shell command line read into commands, the words of each one it runs,
+    a `sh -c`'s included, and heredoc, whether it has one. shlex reads it once
+    its heredocs' bodies are cut, so a substitution in double quotes is text.
+    A line shlex cannot read raises."""
+
+    def __init__(self, text: str):
+        self.commands = []
+        text, bodies = HEREDOC.subn(r"\2", text)
+        self.heredoc = bodies > 0
+        lexer = shlex.shlex(text.replace("\\\n", ""), posix=True, punctuation_chars=OPERATORS)
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t", True, ""
+        words, target, comment = [], False, False
+        for token in lexer:
+            comment = token.startswith("#") or comment and "\n" not in token
+            if comment:
+                continue
+            if set(token) <= set(OPERATORS):
+                target = token[-1] in "<>" or token in ("<&", ">&")
+                if not target:
+                    self.command(words)
+                    words = []
+            elif target:
+                target = False
+            else:
+                words.append(token)
+        self.command(words)
+
+    def command(self, words: list) -> None:
+        """Keeps words past what only runs them, a shell's -c as the line it is."""
+        while words and (ASSIGNED.match(words[0]) or words[0].rpartition("/")[2] in RUNNERS):
+            if words[0] == "command" and words[1:2] in (["-v"], ["-V"]):
+                return
+            words = words[1:]
+            while words and OPTION.fullmatch(words[0]):
+                words = words[2 if words[0] in VALUED else 1:]
+        if not words:
+            return
+        if words[0].rpartition("/")[2] in ("sh", "bash"):
+            for flag, text in zip(words[1:], words[2:]):
+                if re.fullmatch(r"-[a-z]*c", flag):
+                    inner = Line(text)
+                    self.commands += inner.commands
+                    self.heredoc |= inner.heredoc
+                    return
+        self.commands.append(words)
+
+
+def full_diff(name: str, args: list) -> bool:
+    """git or gh run with args prints a change's lines, not its files' names or counts."""
+    options = args[:args.index("--")] if "--" in args else args
+    while options[:1] and options[0].startswith("-"):
+        options = options[2 if options[0] in ("-C", "-c", "-R", "--repo") else 1:]
+    if name == "gh":
+        if options[:2] != ["pr", "diff"]:
+            return False
+        options = options[1:]
+    asked = options[:1]
+    if any(map(PATCH.fullmatch, options)):
+        return asked in (["diff"], ["show"], ["log"])
+    if any(map(NO_PATCH.fullmatch, options)):
+        return False
+    # `git show <commit>:<path>` prints a file.
+    return asked == ["diff"] or asked == ["show"] and not any(":" in o for o in options if o[0] != "-")
+
+
+def own_script(name: str, args: list, cwd: Path) -> bool:
+    """A Python or Node program typed in, or in a file no repository tracks,
+    so one the agent wrote; a module, or a version asked for, is none."""
+    script = name if SCRIPT.fullmatch(name) else None
+    for arg in [] if script else args:
+        if re.fullmatch(r"-|-[A-Za-z]*c|-e|-p|-pe|--eval(=.*)?|--print(=.*)?", arg, re.S):
+            return True
+        if re.fullmatch(r"-[A-Za-z]*m|-V|-v|-h|--version|--help|--test", arg):
+            return False
+        if not arg.startswith("-"):
+            script = arg
+            break
+    if not script:
+        return True  # read from standard input
+    path = Path(cwd, os.path.expanduser(script)).resolve()
+    return not git(str(path.parent), "ls-files", "--", path.name, check=False)
+
+
+def hands_on(command: str, cwd: str) -> str | None:
+    """The hands-on warning, for each kind of work the programs command runs
+    are (octo-lite.spec.html#roles-operator-hands-on-table). Line takes double
+    quotes as text, so a database client opening a substitution in them is
+    found in the raw command, one that single quotes only quote included."""
+    line, at = Line(command), Path(cwd)
+    kinds = {"a database query": client for client in SUBSTITUTED.findall(command)}
+    for program, *args in line.commands:
+        name = program.rpartition("/")[2]
+        if name == "cd" and args:
+            at = Path(at, os.path.expanduser(args[-1]))
+        elif DATABASE.fullmatch(name):
+            kinds["a database query"] = name
+        elif name in ("git", "gh") and full_diff(name, args):
+            kinds["reading a full diff"] = name
+        elif (INTERPRETER.fullmatch(name) or SCRIPT.fullmatch(name)) and own_script(
+                program if SCRIPT.fullmatch(name) else name, args, at):
+            kinds["running a script of your own"] = name
+    if line.heredoc:
+        kinds["writing from the shell"] = "heredoc"
+    if not kinds:
+        return None
+    return ("octo-lite hands-on warning: this command is hands-on work, "
+            + ", ".join(f"{kind} ({name})" for kind, name in kinds.items())
+            + ": hand such work to a peer in its own workspace.")
+
+
+def missing_asks() -> str | None:
+    """Each open lane whose hand-off log holds a gate asked with no later
+    answer, while no ask in the asks queue names the lane
+    (octo-lite.spec.html#roles-operator-asks)."""
+    import tomllib
+    queue = state() / "operator.asks.toml"
+    asks = tomllib.loads(queue.read_text()).get("ask", []) if queue.exists() else []
+    queued, missing = {ask.get("lane") for ask in asks}, []
+    for record in sorted(state().glob("lanes/*.toml")):
+        log = record.with_suffix(".handoffs.jsonl")
+        if record.stem in queued or not log.exists():
+            continue
+        gates = {}
+        for text in log.read_text().splitlines():
+            try:
+                line = json.loads(text)
+            except ValueError:
+                continue  # one torn line hides no lane's ask
+            if isinstance(line, dict) and line.get("kind") == "gate":
+                gates[line.get("gate")] = line.get("event")
+        asked = [str(gate) for gate, event in gates.items() if event == "asked"]
+        if asked:
+            missing.append(f"{record.stem} ({', '.join(asked)})")
+    if missing:
+        return (f"octo-lite missing ask notice: your asks queue ({queue}) has no ask for {', '.join(missing)},"
+                " whose gate line is open: queue it, or append its answered line.")
+    return None
+
+
+def invariants() -> str | None:
+    """The product invariants, word for word up to their cap, None with none
+    (octo-lite.spec.html#roles-operator-invariants)."""
+    path = state() / "operator.invariants.md"
+    lines = [line for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+    if not lines:
+        return None
+    held = [line[:WIDTH] for line in lines[:LINES]]
+    over = "" if held == lines else (f"\nThe file is over its cap of {LINES} lines of {WIDTH} characters each,"
+                                     " and what is past it is left out here: cut the file.")
+    return f"octo-lite product invariants ({path}):\n" + "\n".join(held) + over
 
 
 def herdr_env(session: str | None) -> dict:
@@ -487,6 +673,20 @@ def low(pane: str, mark: str, state: str) -> None:
         os.utime(mark, (due, due))
 
 
+def attempt(check) -> str | bool | None:
+    """What check tells, None when it fails: it adds nothing (#inform-only)."""
+    try:
+        return check()
+    except Exception:
+        return None
+
+
+def inform(hook: str, *told: str | None) -> None:
+    """Adds what is told, if anything, to the agent's context."""
+    if line := " ".join(filter(None, told)):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": hook, "additionalContext": line}}))
+
+
 def main() -> None:
     if sys.argv[1:2] == ["--scratch-sizing"]:
         tell(sys.argv[2])
@@ -499,34 +699,27 @@ def main() -> None:
     if hook == "StopFailure":
         stall(event)
         return
+    if hook == "SessionStart":
+        inform(hook, invariants() if is_operator(event) else None)
+        return
     command = event.get("tool_input", {}).get("command")
     if not isinstance(command, str):
         command = json.dumps(command)
-    if running(event.get("tool_response")):
-        return  # not finished when its call returns: no line, no record (#time-line)
-    store = records()
     if hook == "PreToolUse":
-        (store / f"{name(event.get('tool_use_id', ''))}.start").write_text(str(time.time()))
+        (records() / f"{name(event.get('tool_use_id', ''))}.start").write_text(str(time.time()))
         return
+    mine = attempt(lambda: is_operator(event))
+    work = attempt(lambda: hands_on(command, event.get("cwd") or ".")) if mine else None
+    if running(event.get("tool_response")):
+        inform(hook, work)  # not finished when its call returns: no line, no record (#time-line)
+        return
+    store = records()
     session = store / f"{name(event.get('session_id', ''))}.json"
     since = session.stat().st_mtime_ns if session.exists() else None  # its last command (notice)
     line = post(event, command, store, session)
-    try:
-        warning = disk(store)
-    except Exception:
-        warning = None  # inform only: a failed check adds nothing (disk.spec.html#warning-inform)
-    try:
-        short = memory(store)
-    except Exception:
-        short = None  # inform only: a failed check adds nothing (memory.spec.html#warning-inform)
-    try:
-        change = notice(event, since)
-    except Exception:
-        change = None  # inform only: a failed notice adds nothing (command-time.spec.html#time-row-contract-notice)
-    line = " ".join(filter(None, (line, warning, short, change)))
-    if line:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": hook, "additionalContext": line}}))
+    inform(hook, line, attempt(lambda: disk(store)), attempt(lambda: memory(store)),
+           attempt(lambda: notice(event, since)) if mine else None, work,
+           attempt(missing_asks) if mine else None)
 
 
 if __name__ == "__main__":

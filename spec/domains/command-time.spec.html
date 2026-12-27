@@ -13,7 +13,7 @@
 <h1>Command time</h1>
 <nav><a href="../index.spec.html">Specifications</a> / Command time</nav>
 <p data-anchor="header-scope" id="header-scope">This spec states what every agent octo-lite installs, Claude Code or Codex, is told after each shell command it runs: how long the command took, and a warning when it is repeating a slow command after an edit.</p>
-<p data-anchor="header-related" id="header-related">How the installer registers the hook with each agent CLI is in the <a href="./install.spec.html#install-hooks">octo-lite install</a> spec; the same hook checks the box's disk after each command and warns the operator, and the owner of an agent whose scratch folder holds more than 10 GiB, as the <a href="./disk.spec.html#warning">Disk</a> spec states, checks the box's memory after each command and warns the operator, as the <a href="./memory.spec.html#warning">Memory</a> spec states, and tells the operator of a lane agent whose turn an API error ended with no wait on it, as the <a href="./herdr-transport.spec.html#transport-stall-report">Herdr transport</a> spec states, and tells the fleet operator of a change to what it and lane owners load at start, as the <a href="./octo-lite.spec.html#roles-contract-notice">octo-lite</a> spec states.</p>
+<p data-anchor="header-related" id="header-related">How the installer registers the hook with each agent CLI is in the <a href="./install.spec.html#install-hooks">octo-lite install</a> spec; the same hook checks the box's disk after each command and warns the operator, and the owner of an agent whose scratch folder holds more than 10 GiB, as the <a href="./disk.spec.html#warning">Disk</a> spec states, checks the box's memory after each command and warns the operator, as the <a href="./memory.spec.html#warning">Memory</a> spec states, and tells the operator of a lane agent whose turn an API error ended with no wait on it, as the <a href="./herdr-transport.spec.html#transport-stall-report">Herdr transport</a> spec states, and tells the fleet operator of a change to what it and lane owners load at start, as the <a href="./octo-lite.spec.html#roles-contract-notice">octo-lite</a> spec states, which also states what else the hook tells the fleet operator: a <a href="./octo-lite.spec.html#roles-operator-hands-on">hands-on warning</a>, an <a href="./octo-lite.spec.html#roles-operator-asks">ask missing from its queue</a>, and, as its session starts, the <a href="./octo-lite.spec.html#roles-operator-invariants">product invariants</a>.</p>
 </header>
 
 <section data-spec-section="user-stories" data-anchor="user-stories" id="user-stories">
@@ -43,17 +43,17 @@
 <section data-spec-section="modular-boundaries" data-anchor="modular-boundaries" id="modular-boundaries">
 <h2>Modular boundaries</h2>
 <p data-modular-boundary data-anchor="boundary-command-time" id="boundary-command-time">
-<span data-boundary-responsibility>The command-time hook owns timing each shell command an agent runs, telling a wait for the box lock apart from the run, and judging a slow iteration loop; it also carries the <a href="./disk.spec.html#warning">disk warning</a>, the <a href="./memory.spec.html#warning">memory warning</a>, the <a href="./herdr-transport.spec.html#transport-stall-report">stall report</a>, and the <a href="./octo-lite.spec.html#roles-contract-notice">change notice</a>.</span>
-<span data-boundary-seam>The caller-facing seam is each agent CLI's tool hook: the CLI passes the hook each shell command it ran, and the hook returns the line the agent reads; Claude Code also passes it each turn an API error ended.</span>
+<span data-boundary-responsibility>The command-time hook owns timing each shell command an agent runs, telling a wait for the box lock apart from the run, and judging a slow iteration loop; it also carries the <a href="./disk.spec.html#warning">disk warning</a>, the <a href="./memory.spec.html#warning">memory warning</a>, the <a href="./herdr-transport.spec.html#transport-stall-report">stall report</a>, the <a href="./octo-lite.spec.html#roles-contract-notice">change notice</a>, and the fleet operator's <a href="./octo-lite.spec.html#roles-operator-hands-on">hands-on warning</a>, <a href="./octo-lite.spec.html#roles-operator-asks">missing ask notice</a>, and <a href="./octo-lite.spec.html#roles-operator-invariants">product invariants</a>.</span>
+<span data-boundary-seam>The caller-facing seam is each agent CLI's tool hook: the CLI passes the hook each shell command it ran, and the hook returns the line the agent reads; Claude Code also passes it each turn an API error ended and each session start, a compaction included.</span>
 <span data-boundary-dependency>Direction is external-provider: the hook depends on Claude Code's and Codex's hook contracts; neither CLI, nor any octo-lite role or skill, depends on the hook.</span>
-<span data-boundary-scope>Observable scope: the line added to an agent's context after each shell command, and the messages the operator's and owners' panes receive.</span>
+<span data-boundary-scope>Observable scope: the line added to an agent's context after each shell command, what the fleet operator's context gets as its session starts, and the messages the operator's and owners' panes receive.</span>
 </p>
 </section>
 
 <section data-anchor="time" id="time">
 <h2>Command time</h2>
 <p data-anchor="time-line" id="time-line">After each shell command an agent runs, octo-lite's command-time hook adds one line to the agent's context, beside the command's result, telling how long the command took.
-A command still running when its tool call returns, such as one the agent starts in the background or one moved to the background as it runs, has not finished, so it gets no line.</p>
+A command still running when its tool call returns, such as one the agent starts in the background or one moved to the background as it runs, has not finished, so it gets no line but the fleet operator's <a href="./octo-lite.spec.html#roles-operator-hands-on">hands-on warning</a>, which needs no end.</p>
 <p data-anchor="time-lock" id="time-lock">The <a href="./box-lock.spec.html">box lock</a> admits a box's heavy jobs by the CPUs each asks for.
 A command that takes the box lock may wait for another job before it runs, and that wait is not the command's own run.
 A command reports its wait by printing it on a line of its own, as <code>octo-lite-lock</code> and <code>flock --verbose</code> do.
@@ -71,7 +71,9 @@ A command that took less time than the waits its output reports, in all, did not
 <tr data-anchor="time-row-disk"><td>Finds the box's disk past a warning level, in a session with no operator</td><td>The above, then the <a href="./disk.spec.html#warning-no-operator">disk warning</a>.</td></tr>
 <tr data-anchor="time-row-memory"><td>Finds the box's memory low, in a session with no operator</td><td>The above, then the <a href="./memory.spec.html#warning-no-operator">memory warning</a>.</td></tr>
 <tr data-anchor="time-row-contract-notice"><td>Is the fleet operator's, after a file it or lane owners load at start changed since its session started</td><td>The above, then the <a href="./octo-lite.spec.html#roles-contract-notice">change notice</a>, once per change.</td></tr>
-<tr data-anchor="time-row-background"><td>Is still running when its tool call returns, such as one started in the background</td><td>Nothing: no line.</td></tr>
+<tr data-anchor="time-row-hands-on"><td>Is the fleet operator's, and is hands-on work</td><td>The above, then the <a href="./octo-lite.spec.html#roles-operator-hands-on">hands-on warning</a>.</td></tr>
+<tr data-anchor="time-row-missing-ask"><td>Is the fleet operator's, while a lane's open ask is missing from its asks queue</td><td>The above, then the <a href="./octo-lite.spec.html#roles-operator-asks">missing ask notice</a>.</td></tr>
+<tr data-anchor="time-row-background"><td>Is still running when its tool call returns, such as one started in the background</td><td>Nothing, but the fleet operator's hands-on warning.</td></tr>
 </tbody>
 </table>
 </div>
