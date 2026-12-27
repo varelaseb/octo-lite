@@ -451,6 +451,18 @@ class ServerErrorTest(CloneCase):
         self.assertEqual(len(self.asked()), len(self.waits()) + 1, "a wait only between two tries")
         self.assertTrue(45 <= sum(self.waits()) <= 75, f"about a minute, not {self.waits()}")
 
+    def test_a_clone_holding_the_pins_cache_asks_a_down_server_for_nothing(self):
+        # spec/domains/install.spec.html#install-peers: ci.yml restores the pins'
+        # cache into a clone with no Stageshow deployed
+        self.assertEqual(self.run_installer().returncode, 0)
+        shutil.rmtree(self.stageshow)
+        (self.github / "asked").unlink()
+        self.answer(*[SERVER_ERROR] * 50)
+        r = self.run_installer()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.stageshow / "scripts/browser.mjs").read_text(), "upstream\npatched\n")
+        self.assertFalse((self.github / "asked").exists(), "the cache holds the pin")
+
     def test_a_pin_upstream_lacks_is_asked_for_once(self):
         # spec/domains/install.spec.html#acceptance-pinned-wrong-pin
         self.bump_pin("c" * 40)

@@ -13,6 +13,14 @@ jobs:
         # (tests/test_box_lock.py UpdateTest)
         with:
           fetch-depth: 0
+      # A pin names one commit, whose files never change: each is downloaded once,
+      # not on every run, which a GitHub server error could fail. Saved right after
+      # the install, as actions/cache alone saves only when the whole job passes.
+      - id: pins
+        uses: actions/cache/restore@v4
+        with:
+          path: .skillfile/cache
+          key: skillfile-${{ hashFiles('Skillfile.lock') }}
       # The suite runs in a clone installed as a box's is: skillfile by the command
       # the installer names, then the installer, into a throwaway prefix, fetches
       # Stageshow with its filming dependencies and Chromium, which
@@ -28,6 +36,11 @@ jobs:
           eval "$(grep '^skillfile_install=' scripts/install-octo-lite)" && sh -c "$skillfile_install"
           PATH="$HOME/.local/bin:$PATH" scripts/install-octo-lite --prefix "$RUNNER_TEMP/home"
           npx playwright-core install-deps chromium
+      - if: steps.pins.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .skillfile/cache
+          key: ${{ steps.pins.outputs.cache-primary-key }}
       # The box lock names each process a job's memory limit ended as the kernel's
       # log does (spec/domains/box-lock.spec.html #lock-limit), which Ubuntu keeps
       # from its users; tests/test_box_lock.py LimitTest reads it for real once open.
