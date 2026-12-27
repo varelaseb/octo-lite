@@ -23,7 +23,7 @@ Every wrapper acts only in the caller's Herdr session,
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- claude    # default
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
-  -- agy       # Antigravity CLI (Neon High for meta-operator; Carbon High for all peers)
+  -- agy       # Antigravity CLI (Neon High for meta-operator; Carbon High for peers; --agy-model for light work, below)
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
   -- codex     # non-default alternative
 herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
@@ -57,7 +57,7 @@ One tab, one pane, one agent, at an explicit worktree. Prints:
 name= role= tab= pane= cwd= contract= provider_session_id= operating_model= [model=]
 ```
 
-The runtime comes from the agent definition and each CLI's own defaults, except on `agy` (`spec/domains/herdr-transport.spec.html#transport-model-tiering`), where `herdr-spawn` and `octo-lite-start` pin `--model gemini-4-neon-high` for `meta-operator` and `--model gemini-4-carbon-high` for every peer unless `--agy-model MODEL` overrides it on human request.
+The runtime comes from the agent definition and each CLI's own defaults, except on `agy` (`spec/domains/herdr-transport.spec.html#transport-model-tiering`), where `herdr-spawn` and `octo-lite-start` pin `--model gemini-4-neon-high` for `meta-operator` and `--model gemini-4-carbon-high` for every peer unless `--agy-model MODEL` names another: light work may run on Gemini Helium by `--agy-model` without asking the human, any other model only on human request. `herdr-spawn` registers a Helium name `agy` does not list, so name it and nothing else (`#transport-model-unlisted`).
 A Claude resume runs on the box's model setting, given as `--model`, which
 `model=` names (`spec/domains/herdr-transport.spec.html#transport-resume`).
 

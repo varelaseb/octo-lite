@@ -11,7 +11,8 @@
 # The runtime comes from the agent definition and each CLI's own defaults,
 # except on agy where strict model tiering pins gemini-4-neon-high for
 # meta-operator and gemini-4-carbon-high for all spawned peers unless
-# --agy-model overrides it (herdr-transport.spec.html#transport-model-tiering),
+# --agy-model names another, which for light work may be Gemini Helium without
+# asking the human (herdr-transport.spec.html#transport-model-tiering),
 # and a Claude resume's model: the box's model setting, as Claude resumes a
 # session given none on the model it last ran with (#transport-resume).
 #
@@ -501,6 +502,22 @@ fi
 # alone, whatever the umask.
 scratch="$("$octo_state" --scratch "$name")"
 (umask 077 && mkdir -p -- "$scratch")
+
+# A Helium name `agy models` does not list, or cannot be read to, agy refuses
+# unless registered as a custom model, so it is, for this session only
+# (herdr-transport.spec.html#transport-model-unlisted). --settings replaces the
+# session's customModelsConfig, so the user's own goes along, in a file only he
+# may read, as it may hold keys. A custom model takes its thinking level from
+# --effort alone, not from its name.
+if [[ "$kind" == agy && "$resolved_agy_model" == gemini-helium-* ]]; then
+  listed="$(timeout -k 5s 30s agy models </dev/null 2>/dev/null | cut -f1)" || listed=""
+  if ! grep -Fxq -- "$resolved_agy_model" <<<"$listed"; then
+    custom="$scratch/agy-settings.json"
+    (umask 077 && jq -n --arg m "$resolved_agy_model" '(input? // {}) | {customModelsConfig: (.customModelsConfig // {}
+      | .customModels[$m] //= {modelName: $m, apiProvider: "gemini"})}' "$agy_settings" >"$custom")
+    launch_argv+=(--settings "$custom" --effort "${resolved_agy_model##*-}")
+  fi
+fi
 
 # octo-lite's every-role part (herdr-transport.spec.html#roles-every-role), a
 # line naming the scratch folder by its literal path, as a file tool reads no
