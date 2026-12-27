@@ -318,6 +318,8 @@ herdr_restore() {
 # Claude's StopFailure, a turn any API error ended, carries the stall report
 # (herdr-transport.spec.html#transport-stall-report): its matcher matches the
 # error, so its entry has none; a tool event's matches shell commands.
+# Claude's SessionStart, each start and compaction, hands the fleet operator the
+# product invariants (octo-lite.spec.html#roles-operator-invariants): no matcher.
 # Codex runs a new or changed entry only once the operator trusts it there;
 # nothing here records that trust.
 # Claude's settings also get octo-lite's auto mode allow rules, each marked by
@@ -326,7 +328,7 @@ herdr_restore() {
 # RULES, check names those missing, undo removes them. Codex has no auto mode.
 hook_settings() {
   python3 -I -S - "$1" "$verify" "$prefix/.local/bin/octo-lite-command-time" "$fix" \
-    "$prefix/.claude/settings.json" PostToolUse,PostToolUseFailure,StopFailure \
+    "$prefix/.claude/settings.json" PostToolUse,PostToolUseFailure,StopFailure,SessionStart \
     "$prefix/.codex/hooks.json" PreToolUse,PostToolUse <<'PY'
 import json, os, shlex, shutil, sys
 

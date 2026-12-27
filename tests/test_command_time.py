@@ -1033,6 +1033,179 @@ class ChangeNoticeTests(HookCase):
         self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
 
 
+class OperatorCase(HookCase):
+    """The fleet operator in the pane its operator.toml names."""
+
+    OPERATOR, OWNER, TOOK = "w9:p1", "w9:p5", "octo-lite: this command took 1.2s."
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.dir = self.operator(pane=self.OPERATOR).parent
+        self.env["HERDR_PANE_ID"] = self.OPERATOR
+
+    def beside(self, command: str, **given) -> str:
+        """What the agent is told after its command's time."""
+        told = self.told(self.claude(command, 1234, **given))
+        self.assertTrue(told.startswith(self.TOOK), told)
+        return told[len(self.TOOK):].strip()
+
+
+class HandsOnTests(OperatorCase):
+    """spec/domains/octo-lite.spec.html#roles-operator-hands-on and its table."""
+
+    def warning(self, *kinds: str) -> str:
+        return (f"octo-lite hands-on warning: this command is hands-on work, {', '.join(kinds)}:"
+                " hand such work to a peer in its own workspace.")
+
+    def test_hands_on_work_is_warned(self) -> None:
+        # acceptance-hands-on-warned; each row of the table, at each command.
+        query, diff = "a database query (psql)", "reading a full diff ({})"
+        script, heredoc = "running a script of your own ({})", "writing from the shell (heredoc)"
+        for command, *kinds in (
+                ("psql -c 'select 1'", query),
+                ("psql -c 'select 1'", query),
+                ("cd /tmp && PGUSER=x timeout -k 10s 60 sudo -u postgres /usr/bin/psql app", query),
+                ("prod-psql -c 'select 1' | head", "a database query (prod-psql)"),
+                ('echo "rows: $(psql -Atc \'select 1\')"', query),
+                ("for i in 1 2; do psql -c 'select 1'; done", query),
+                ("bash -lc 'psql -c \"select 1\"'", query),
+                ("git diff", diff.format("git")),
+                ("git -C /tmp diff origin/main...HEAD -- app.py | head -50", diff.format("git")),
+                ("git diff --stat && git diff", diff.format("git")),
+                ("git diff --stat -p", diff.format("git")),
+                ("git show HEAD", diff.format("git")),
+                ("git log -p -2", diff.format("git")),
+                ("gh pr diff 5 -R o/r", diff.format("gh")),
+                ("gh -R o/r pr diff 5", diff.format("gh")),
+                ("python3 -Ic 'print(1)'", script.format("python3")),
+                ("herdr agent list | python3 -", script.format("python3")),
+                ("node -e 'console.log(1)'", script.format("node")),
+                ("python3 fix.py --all", script.format("python3")),
+                ("./fix.py", script.format("fix.py")),
+                ("cat > note.md <<'EOF'\nit's `text\nEOF\n", heredoc),
+                ("gh pr comment 5 --body \"$(cat <<'EOF'\nit's \"ok\" (\nEOF\n)\"", heredoc),
+                ("python3 - <<'EOF'\nprint('psql')\nEOF\ngit diff", script.format("python3"),
+                 diff.format("git"), heredoc)):
+            with self.subTest(command=command):
+                self.assertEqual(self.warning(*kinds), self.beside(command))
+
+    def test_a_light_lookup_is_not_warned(self) -> None:
+        # acceptance-hands-on-light; roles-operator-hands-on: text naming a
+        # program, and a line the hook cannot read, draw none.
+        for command in (
+                "gh pr diff 5 --name-only", "git diff --stat HEAD~1 | tail -5", "git -C . diff --name-only -- app.py",
+                "git show -s --format=%h", "git show HEAD:app.py", "git log -3 --oneline", "gh pr view 5 --json files",
+                'gh issue create --body "run psql, then git diff"', "echo psql # psql", "command -v psql",
+                "grep -rn '<<' psql", "pg_isready", "curl -s localhost/health/db", "jq . <<< '{}'",
+                "cat <(echo psql) 2>&1 >psql", "echo $((1 << 2))", "python3 --version", "python3 -m json.tool x.json",
+                f"cd {self.repo} && python3 app.py", f"octo-lite-lock --cores 2 python3 {self.repo}/app.py",
+                "octo-lite-state", "printf '%s\\n' '{\"kind\": \"note\"}' >> ops.handoffs.jsonl",
+                "psql -c 'select 1", "echo $(psql", "psql && cat <<"):
+            with self.subTest(command=command):
+                self.assertEqual("", self.beside(command, cwd=self.tmp if command.startswith("cd") else None))
+
+    def test_a_peer_is_not_warned(self) -> None:
+        # acceptance-hands-on-peer
+        self.env["HERDR_PANE_ID"] = self.OWNER
+        self.assertEqual("", self.beside("git diff"))
+
+    def test_a_command_still_running_or_failed_is_warned(self) -> None:
+        # time-row-background: the warning alone, no time.
+        warned = self.warning("a database query (psql)")
+        running = self.claude("psql -f big.sql", 12, run_in_background=True, task="b1")
+        self.assertEqual(warned, self.told(running))
+        self.assertEqual("", self.claude("sleep 9", 12, run_in_background=True, task="b2").stdout)
+        failed = self.claude("psql -c x", 1234, event="PostToolUseFailure")
+        self.assertEqual(f"{self.TOOK} {warned}", self.told(failed, "PostToolUseFailure"))
+
+
+class MissingAskTests(OperatorCase):
+    """spec/domains/octo-lite.spec.html#roles-operator-asks, criterion
+    #acceptance-asks-notice."""
+
+    def lane(self, name: str, *lines: dict | str) -> None:
+        lanes = self.dir / "lanes"
+        lanes.mkdir(exist_ok=True)
+        (lanes / f"{name}.toml").write_text('owner = "w9:p5"\n')
+        with (lanes / f"{name}.handoffs.jsonl").open("a") as log:
+            log.writelines(f"{line if isinstance(line, str) else json.dumps(line)}\n" for line in lines)
+
+    def gate(self, gate: str, event: str) -> dict:
+        return {"at": "2026-12-27T00:00:00Z", "kind": "gate", "gate": gate, "event": event}
+
+    def queue(self, *lanes: str) -> None:
+        (self.dir / "operator.asks.toml").write_text(
+            "last = 9\n" + "".join(f'[[ask]]\nn = {n}\nlane = "{lane}"\n' for n, lane in enumerate(lanes)))
+
+    def notice(self, lanes: str) -> str:
+        return (f"octo-lite missing ask notice: your asks queue ({self.dir / 'operator.asks.toml'}) has no ask for"
+                f" {lanes}, whose gate line is open: queue it, or append its answered line.")
+
+    def test_an_open_ask_the_queue_lacks_is_named_until_settled(self) -> None:
+        self.lane("ann1-a", self.gate("spec review", "asked"), "{torn")
+        self.lane("ann2-b", self.gate("spec review", "asked"), self.gate("spec review", "answered"),
+                  self.gate("answer", "asked"), self.gate("merge", "asked"))
+        self.lane("ann3-c", self.gate("merge", "asked"), self.gate("merge", "answered"))
+        for _ in range(2):  # no queue file yet; at each command
+            self.assertEqual(self.notice("ann1-a (spec review), ann2-b (answer, merge)"), self.beside("true"))
+        self.queue("ann2-b")
+        self.assertEqual(self.notice("ann1-a (spec review)"), self.beside("true"))
+        self.lane("ann1-a", self.gate("spec review", "answered"))
+        self.assertEqual("", self.beside("true"))
+        self.lane("ann1-a", self.gate("spec review", "asked"))
+        self.assertEqual(self.notice("ann1-a (spec review)"), self.beside("true"), "asked again")
+
+    def test_only_the_operator_is_told_and_a_failure_adds_nothing(self) -> None:
+        self.lane("ann1-a", self.gate("merge", "asked"))
+        self.env["HERDR_PANE_ID"] = self.OWNER
+        self.assertEqual("", self.beside("true"))
+        self.env["HERDR_PANE_ID"] = self.OPERATOR
+        (self.dir / "operator.asks.toml").write_text("not [toml")
+        self.assertEqual("", self.beside("true"))
+
+
+class InvariantsTests(OperatorCase):
+    """spec/domains/octo-lite.spec.html#roles-operator-invariants."""
+
+    def start(self, source: str = "startup", **event: str) -> subprocess.CompletedProcess:
+        return self.hook({"session_id": "s-op", "transcript_path": "/dev/null", "cwd": str(self.repo),
+                          "hook_event_name": "SessionStart", "source": source, "model": "opus", **event})
+
+    def hold(self, *lines: str) -> str:
+        path = self.dir / "operator.invariants.md"
+        path.write_text("".join(f"{line}\n" for line in lines))
+        return f"octo-lite product invariants ({path}):\n"
+
+    def test_the_operator_is_handed_them_at_each_start(self) -> None:
+        # acceptance-invariants-start, acceptance-invariants-compact
+        line = "Record more, \"never\" remove data."
+        head = self.hold(line)
+        for source in ("startup", "resume", "clear", "compact"):
+            with self.subTest(source=source):
+                self.assertEqual(head + line, self.told(self.start(source), "SessionStart"))
+        (self.dir / "operator.toml").unlink()  # a first start, before it writes its pane
+        self.assertEqual(head + line, self.told(self.start(agent_type="meta-operator"), "SessionStart"))
+
+    def test_past_the_cap_it_is_told_to_cut(self) -> None:
+        # acceptance-invariants-cap: 25 lines of 200 characters.
+        over = ("\nThe file is over its cap of 25 lines of 200 characters each,"
+                " and what is past it is left out here: cut the file.")
+        full = ["x" * 200] * 25
+        head = self.hold(*full)
+        self.assertEqual(head + "\n".join(full), self.told(self.start(), "SessionStart"))
+        for lines in (full + ["y"], ["x" * 201, *full[1:]]):
+            self.hold(*lines)
+            self.assertEqual(head + "\n".join(full) + over, self.told(self.start(), "SessionStart"))
+
+    def test_no_file_or_another_agent_is_handed_nothing(self) -> None:
+        self.assertEqual("", self.start().stdout)
+        self.hold()
+        self.assertEqual("", self.start().stdout)
+        self.hold("Never remove data.")
+        self.env["HERDR_PANE_ID"] = self.OWNER
+        self.assertEqual("", self.start(agent_type="orchestrator").stdout)
+
+
 class HooksInformRuleTests(HookCase):
     """Project rule #acceptance-hooks-inform-rule: every hook octo-lite
     registers, read from the settings the installer writes, only informs."""

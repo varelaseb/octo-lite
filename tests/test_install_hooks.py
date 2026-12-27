@@ -58,10 +58,12 @@ hooks = true
 [hooks.state."/home/op/.codex/hooks.json:stop:0:0"]
 trusted_hash = "sha256:0a9e"
 """
-EVENTS = {".claude/settings.json": ["PostToolUse", "PostToolUseFailure", "StopFailure"],
+EVENTS = {".claude/settings.json": ["PostToolUse", "PostToolUseFailure", "StopFailure", "SessionStart"],
           ".codex/hooks.json": ["PreToolUse", "PostToolUse"]}
-# Tool events run the hook on shell commands; StopFailure on every API error.
-MATCHERS = {"PreToolUse": "Bash", "PostToolUse": "Bash", "PostToolUseFailure": "Bash", "StopFailure": None}
+# Tool events run the hook on shell commands; StopFailure on every API error,
+# SessionStart on every start, a compaction's included.
+MATCHERS = {"PreToolUse": "Bash", "PostToolUse": "Bash", "PostToolUseFailure": "Bash", "StopFailure": None,
+            "SessionStart": None}
 # An operator's own auto mode settings: one allow rule, no "$defaults".
 OPERATOR_RULE = "Deploys: running scripts/deploy against the staging host is allowed."
 AUTO_MODE = {"environment": ["Trusted repo: github.com/op/app"], "allow": [OPERATOR_RULE]}
@@ -151,23 +153,26 @@ class InstallHooksTests(InstallCase):
         self.assertEqual([], problems(self.install("--check")))
         self.without_hooks()
         result = self.install("--check", ok=False)
-        self.assertEqual([f"missing command-time hook (PostToolUse, PostToolUseFailure, StopFailure):"
+        self.assertEqual([f"missing command-time hook (PostToolUse, PostToolUseFailure, StopFailure,"
+                          f" SessionStart):"
                           f" {self.claude}; fix: {install_command(INSTALLER, self.prefix)}"], problems(result))
 
-    def test_an_install_from_before_the_stall_report_gains_it_on_install_again(self) -> None:
+    def test_an_install_from_before_an_entry_gains_it_on_install_again(self) -> None:
         # acceptance-install-again, acceptance-check-lines: a box whose Claude
-        # settings hold the tool entries alone, as an earlier octo-lite wrote them.
+        # settings an earlier octo-lite wrote, without a later entry.
         self.install()
-        data = json.loads(self.claude.read_text())
-        del data["hooks"]["StopFailure"]
-        self.claude.write_text(json.dumps(data, indent=2))
-        self.assertEqual([f"missing command-time hook (StopFailure): {self.claude};"
-                          f" fix: {install_command(INSTALLER, self.prefix)}"],
-                         problems(self.install("--check", ok=False)))
-        self.install()
-        self.assertEqual([{"hooks": [{"type": "command", "command": self.hook}]}],
-                         json.loads(self.claude.read_text())["hooks"]["StopFailure"])
-        self.assertEqual([], problems(self.install("--check")))
+        for event in ("StopFailure", "SessionStart"):
+            with self.subTest(event=event):
+                data = json.loads(self.claude.read_text())
+                del data["hooks"][event]
+                self.claude.write_text(json.dumps(data, indent=2))
+                self.assertEqual([f"missing command-time hook ({event}): {self.claude};"
+                                  f" fix: {install_command(INSTALLER, self.prefix)}"],
+                                 problems(self.install("--check", ok=False)))
+                self.install()
+                self.assertEqual([{"hooks": [{"type": "command", "command": self.hook}]}],
+                                 json.loads(self.claude.read_text())["hooks"][event])
+                self.assertEqual([], problems(self.install("--check")))
 
     def test_check_names_every_settings_file_that_lacks_the_hook(self) -> None:
         self.install()

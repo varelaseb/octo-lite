@@ -8,6 +8,7 @@
      * **Ephemeral High-Core Spot Machines (`gcp-runner.sh` / `~/.config/annotateanything/qa-runner.toml` / target remote runner):** Run QA captures and off-box test machines on high-CPU ephemeral GCP Spot VMs (`16-32+` vCPUs, hard `--max-run-duration` TTL + process-exit reaper, `$0` idle cost), outside `octo-lite-lock`.
 2. **Compound Pipeline Sequencing:**
    - Merge CI, build, deploy, and burst-compute accelerators ahead of feature batches whenever ready so every subsequent PR rides the faster pipeline (`HEADGREEN` 0-wait merge queue + 32-core cached Cloud Builds + 40s tree-reuse).
+   - Ship each ready fix at once, those that merge cleanly together as one batch, live within about 3 h of its checks passing, unless a hold line names why (`spec/domains/octo-lite.spec.html#delivery-ship`).
 3. **Non-Brittle & Permanently Fast Product Engineering:**
    - Use standard, boring primitives (parallel `Promise.all` queries, narrower SQL projections, indexed `O(log N)` bounded queries, lazy React splits, front-loaded MP4 `moov`, direct streaming to GPU STT). No Service Workers, custom IndexedDB feed caches, or background page pre-renders.
    - Lock every speed and bundle gain permanently by lowering `first-load-budget` and `media-speed` CI ceilings in the same PR.

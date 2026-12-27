@@ -136,7 +136,12 @@ slow command after an edit
 get `StopFailure`, no matcher: a lane agent whose turn an API error ended, with
 no `herdr-await` on it, is told to the session's operator with the step that
 resumes it
-([stall report](spec/domains/herdr-transport.spec.html#transport-stall-report)). The hook only informs:
+([stall report](spec/domains/herdr-transport.spec.html#transport-stall-report)),
+and `SessionStart`, no matcher: the fleet operator is handed its
+[product invariants](spec/domains/octo-lite.spec.html#roles-operator-invariants)
+at each start and compaction. After its commands the hook also warns it of
+[hands-on work](spec/domains/octo-lite.spec.html#roles-operator-hands-on) and of an
+[ask missing from its queue](spec/domains/octo-lite.spec.html#roles-operator-asks). The hook only informs:
 it never blocks or changes a command. A file it cannot read as settings, or
 write, is left untouched and reported. `--check` fails naming the settings file
 that lacks the hook, and `--undo` removes only octo-lite's entries.
