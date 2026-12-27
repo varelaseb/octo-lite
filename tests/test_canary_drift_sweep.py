@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.machinery
 import importlib.util
 import json
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -71,7 +72,7 @@ class CanaryDriftSweepUnitTest(unittest.TestCase):
                 "status": {"latestReadyRevisionName": "worker-1", "traffic": [{"revisionName": "worker-1", "percent": 100}]},
             },
         ]
-        findings, _ = self.mod.evaluate_cloud_run_services(clean_svcs)
+        findings, _ = self.mod.evaluate_cloud_run_services(clean_svcs, self.now, self.fail)
         self.assertEqual(findings, [])
 
         split_svcs = [
@@ -88,10 +89,38 @@ class CanaryDriftSweepUnitTest(unittest.TestCase):
                 },
             },
         ]
-        findings, _ = self.mod.evaluate_cloud_run_services(split_svcs)
-        cats = {f["category"] for f in findings}
-        self.assertIn("cloud_run_split_revision", cats)
-        self.assertIn("cloud_run_split_traffic", cats)
+        app, worker = ("app-1", "us-east4"), ("worker-2", "us-east4")
+        both = ["cloud_run_split_traffic", "cloud_run_split_revision"]
+        for name, ages, expected in (
+            ("release under way", {app: 5000, worker: 29}, []),
+            ("other service of the group releasing", {app: 5, worker: 5000}, ["cloud_run_split_traffic"]),
+            ("split outlasts the release", {app: 5000, worker: 30}, both),
+            ("ages unread", {}, both),
+        ):
+            with self.subTest(name):
+                asked = []
+
+                def read_created(revs):
+                    asked.append(revs)
+                    return {rev: self.now - timedelta(minutes=age) for rev, age in ages.items()}
+
+                findings, _ = self.mod.evaluate_cloud_run_services(split_svcs, self.now, read_created)
+                self.assertEqual([f["category"] for f in findings], expected)
+                self.assertEqual(asked, [{app, worker}])
+
+    def test_cloud_run_unpromoted_revision_waits_out_a_release_by_newest_created(self) -> None:
+        svc = {
+            "metadata": {"name": "api", "labels": {"cloud.googleapis.com/location": "us-east4"}},
+            "status": {
+                "latestReadyRevisionName": "api-2",
+                "latestCreatedRevisionName": "api-3",
+                "traffic": [{"revisionName": "api-1", "percent": 100}],
+            },
+        }
+        for age, expected in ((10, []), (45, ["cloud_run_unpromoted_revision"])):
+            created = {("api-3", "us-east4"): self.now - timedelta(minutes=age)}
+            findings, _ = self.mod.evaluate_cloud_run_services([svc], self.now, lambda revs: created)
+            self.assertEqual([f["category"] for f in findings], expected)
 
     def test_ci_vms_flags_non_spot_qa_vm_over_12h_only(self) -> None:
         instances = [
@@ -143,13 +172,15 @@ class CanaryDriftSweepUnitTest(unittest.TestCase):
             ],
             "trim_drain": [
                 {
-                    "key": "ai_pipeline_backfill_subject_trim",
+                    "key": key,
                     "updated_at": "2026-12-18T04:14:26+00",
                     "value_jsonb": {
                         "first_seen_at": "2026-12-18T04:14:24Z",
-                        "report": {"settled_backfill_subject_payload_trim": {"rows": 2507443, "needed": True}},
+                        "report": {"settled_payload_trim": {"rows": 2507443, "needed": True}},
                     },
-                },
+                }
+                for key in ("stuck_payload_trim", "ai_pipeline_backfill_subject_trim")
+            ] + [
                 {
                     "key": "ingestion_history_payload_trim_1206",
                     "updated_at": "2026-12-19T18:59:00+00",
@@ -171,17 +202,58 @@ class CanaryDriftSweepUnitTest(unittest.TestCase):
             "move_settings": [],
             "vertex_usage": [],
         }
-        findings, _ = self.mod.evaluate_prod_db(payload, self.now)
+        findings, _ = self.mod.evaluate_prod_db(payload, self.now, dict)
         cats = [f["category"] for f in findings]
         self.assertIn("rollout_graduated_no_winner", cats)
         self.assertIn("rollout_stuck", cats)
         self.assertIn("trim_drain_stuck_zero", cats)
         self.assertIn("canary_pipeline_zero_calls", cats)
         self.assertEqual(len(findings), 4)
+        # Off for good, so never listed.
+        self.assertNotIn("ai_pipeline_backfill_subject_trim", json.dumps(findings))
+
+
+REPO = "acme/app"
+SERVICES = ("run", "services", "list", "--format=json")
+CLEAN_DB = {"rollouts": [], "trim_drain": [], "move_settings": [], "active_pipelines": [], "vertex_usage": []}
+PIPELINES_TOML = """
+[[pipelines]]
+key = "vertex-judge"
+paused_at_zero = "matching.daily_stop_usd"
+[[pipelines]]
+key = "vertex-plain"
+"""
+
+
+def gcloud(project: str, *args: str) -> tuple[str, ...]:
+    return ("gcloud", "--account=sweeper", f"--project={project}", "--quiet", *args)
+
+
+def describe(revision: str) -> tuple[str, ...]:
+    return gcloud(
+        "prod", "run", "revisions", "describe", revision, "--region", "us-east4",
+        "--format=value(metadata.creationTimestamp)",
+    )
+
+
+def config(name: str) -> tuple[str, ...]:
+    path = f"repos/{REPO}/contents/tools/prospect-report/config/{name}"
+    return ("gh", "api", path, "-H", "Accept: application/vnd.github.raw")
+
+
+def ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 class CanaryDriftSweepCLITest(unittest.TestCase):
-    def _run_cli(self, gh_json: str, db_json: str, extra_args: list[str]) -> tuple[int, str, Path, Path]:
+    def _run_cli(
+        self,
+        gh_json: str,
+        db_json: str,
+        extra_args: list[str],
+        answers: dict[tuple[str, ...], str] | None = None,
+    ) -> tuple[int, str, Path, Path]:
+        """Run the sweep on fakes that answer only the exact command lines listed, and fail any other."""
         tmp = Path(tempfile.mkdtemp(prefix="sweep-test-"))
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)], check=False))
         fake_bin = tmp / "bin"
@@ -191,12 +263,24 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
         (state_dir / "operator.toml").write_text('pane = "wD:p1M4"\n', encoding="utf-8")
         say_log = tmp / "herdr-say.log"
 
-        make_exe(fake_bin / "gh", f"#!/usr/bin/env sh\nprintf '%s' '{gh_json}'\n")
-        make_exe(
-            fake_bin / "gcloud",
-            '#!/usr/bin/env sh\nprintf "[]"\n',
+        vm_format = (
+            "--format=json(name,zone,status,creationTimestamp,"
+            "scheduling.provisioningModel,scheduling.preemptible)"
         )
-        make_exe(fake_bin / "prod-psql", f"#!/usr/bin/env sh\nprintf '%s' '{db_json}'\n")
+        known = {
+            ("gh", "variable", "list", "-R", REPO, "--json", "name,value,updatedAt"): gh_json,
+            gcloud("prod", *SERVICES): "[]",
+            gcloud("ci", "compute", "instances", "list", vm_format): "[]",
+            ("prod-psql", "--ro", "-At", "-v", "ON_ERROR_STOP=1", "-c", load_sweeper().PROD_DB_SQL): db_json,
+            **(answers or {}),
+        }
+        for tool in ("gh", "gcloud", "prod-psql"):
+            make_exe(
+                fake_bin / tool,
+                f"#!{sys.executable}\nimport sys\n"
+                f"out = {known!r}.get(({tool!r}, *sys.argv[1:]))\n"
+                "sys.exit('unexpected call') if out is None else print(out)\n",
+            )
         make_exe(
             fake_bin / "herdr-say",
             f'#!/usr/bin/env sh\nprintf "%s|%s\\n" "$1" "$2" >> "{say_log}"\n',
@@ -207,7 +291,10 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
             "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
         }
         proc = subprocess.run(
-            [str(SWEEPER), "--state-dir", str(state_dir), *extra_args],
+            [
+                str(SWEEPER), "--state-dir", str(state_dir), "--repo", REPO, "--gcp-account", "sweeper",
+                "--gcp-project", "prod", "--ci-project", "ci", *extra_args,
+            ],
             env=env,
             capture_output=True,
             text=True,
@@ -215,18 +302,74 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
         )
         return proc.returncode, proc.stdout, state_dir, say_log
 
+    def _report(self, db: dict, answers: dict[tuple[str, ...], str]) -> tuple[dict, str, bool]:
+        rc, _, state_dir, say_log = self._run_cli("[]", json.dumps(db), [], answers)
+        self.assertEqual(rc, 0)
+        report = json.loads((state_dir / "canary-drift-latest.json").read_text(encoding="utf-8"))
+        markdown = (state_dir / "canary-drift-latest.md").read_text(encoding="utf-8")
+        return report, markdown, say_log.exists()
+
+    def test_split_raises_only_once_it_outlasts_the_release(self) -> None:
+        services = json.dumps([
+            {
+                "metadata": {"name": "api", "labels": {"cloud.googleapis.com/location": "us-east4"}},
+                "status": {
+                    "latestCreatedRevisionName": "api-2",
+                    "latestReadyRevisionName": "api-2",
+                    "traffic": [{"revisionName": "api-1", "percent": 90}, {"revisionName": "api-2", "percent": 10}],
+                },
+            }
+        ])
+        for name, age, raised, errors in (
+            ("release under way", {describe("api-2"): ago(5)}, False, 0),
+            ("outlasts the release", {describe("api-2"): ago(45)}, True, 0),
+            ("age unreadable", {}, True, 1),
+        ):
+            with self.subTest(name):
+                report, _, pinged = self._report(CLEAN_DB, {gcloud("prod", *SERVICES): services, **age})
+                cats = [f["category"] for f in report["findings"]]
+                self.assertEqual(cats, ["cloud_run_split_traffic"] if raised else [])
+                self.assertEqual(len(report["probe_errors"]), errors, report["probe_errors"])
+                self.assertEqual(pinged, raised)
+
+    def test_idle_pipeline_raises_unless_its_limit_is_zero(self) -> None:
+        def files(limit: str) -> dict[tuple[str, ...], str]:
+            return {
+                config("pipeline-paid-operations.toml"): PIPELINES_TOML,
+                config("app.toml"): f"[matching]\ndaily_stop_usd = {limit}\n",
+            }
+
+        for name, key, answers, raised, errors in (
+            ("limit 0", "vertex-judge", files("0"), False, 0),
+            ("limit above 0", "vertex-judge", files("25"), True, 0),
+            ("no limit named", "vertex-plain", files("0"), True, 0),
+            ("limit unreadable", "vertex-judge", {}, True, 1),
+            ("limit file broken", "vertex-judge", files("= 0"), True, 1),
+        ):
+            with self.subTest(name):
+                pipe = {"pipeline_key": key, "model": "gemini", "activated_at": ago(600), "calls_24h": 0}
+                report, markdown, pinged = self._report({**CLEAN_DB, "active_pipelines": [pipe]}, answers)
+                cats = [f["category"] for f in report["findings"]]
+                self.assertEqual(cats, ["canary_pipeline_zero_calls"] if raised else [])
+                self.assertEqual(len(report["probe_errors"]), errors, report["probe_errors"])
+                self.assertEqual(pinged, raised)
+                off = [] if raised else ["vertex-judge (gemini): matching.daily_stop_usd is 0"]
+                self.assertEqual(report["checks"]["prod_db"]["off_on_purpose"], off)
+                self.assertEqual("## Off on Purpose" in markdown, not raised)
+
     def test_clean_sweep_exits_zero_and_stays_quiet(self) -> None:
         gh_json = json.dumps([{"name": "RELEASES_PAUSED", "value": "false", "updatedAt": "2026-12-19T18:00:00Z"}])
-        db_json = json.dumps({"rollouts": [], "trim_drain": [], "move_settings": [], "active_pipelines": [], "vertex_usage": []})
+        db_json = json.dumps(CLEAN_DB)
         rc, _, state_dir, say_log = self._run_cli(gh_json, db_json, [])
         self.assertEqual(rc, 0)
         self.assertTrue((state_dir / "canary-drift-latest.md").is_file())
-        self.assertTrue((state_dir / "canary-drift-latest.json").is_file())
+        report = json.loads((state_dir / "canary-drift-latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["status"], "clean")
         self.assertFalse(say_log.exists())
 
     def test_drift_pings_operator_unless_dry_run(self) -> None:
         gh_json = json.dumps([{"name": "RELEASES_PAUSED", "value": "true", "updatedAt": "2026-12-18T00:00:00Z"}])
-        db_json = json.dumps({"rollouts": [], "trim_drain": [], "move_settings": [], "active_pipelines": [], "vertex_usage": []})
+        db_json = json.dumps(CLEAN_DB)
 
         rc, out, _, say_log = self._run_cli(gh_json, db_json, ["--dry-run"])
         self.assertEqual(rc, 0)

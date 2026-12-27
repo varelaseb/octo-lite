@@ -3,12 +3,15 @@
 
 Runs strictly read-only checks (0 mutations, exits 0 cleanly):
 1. GitHub variable RELEASES_PAUSED=true for >1h.
-2. Cloud Run prod services split across mismatched image digests / traffic.
+2. Cloud Run prod services split across mismatched image digests / traffic,
+   except a release under way (newest revision younger than 30 min).
 3. Non-Spot qa-* VMs in topicfinder-ci living >12h.
 4. Production DB (prod-psql --ro) checks on app_settings & usage_events:
    (a) rollouts stuck >48h past hold/canary or graduated with winner: null,
    (b) waiting_for_go / needed=true background trim/drain stuck at 0 rows,
-   (c) Vertex/canary pipeline moves with 0 live calls over 24h.
+   (c) Vertex/canary pipeline moves with 0 live calls over 24h; a pipeline
+       whose own limit in the repo's config is 0 is listed apart as off on
+       purpose.
 
 Writes canary-drift-latest.json and canary-drift-latest.md to the octo-lite
 state directory and pings the live operator pane via herdr-say ONLY when
@@ -18,6 +21,7 @@ actionable drift is detected (quiet when clean).
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
@@ -36,6 +40,14 @@ DEFAULT_GCP_ACCOUNT = os.environ.get(
 )
 DEFAULT_GCP_PROJECT = os.environ.get("OCTO_SWEEP_GCP_PROJECT", "turbo-video-489407")
 DEFAULT_CI_PROJECT = os.environ.get("OCTO_SWEEP_CI_PROJECT", "topicfinder-ci")
+
+# About how long a production release takes to move all traffic.
+RELEASE_WINDOW = timedelta(minutes=30)
+# Off for good: a one-time clearing of production data that would free under a
+# dollar a month, while new rows are cleared as they settle, so no pile grows.
+# Delete this once the app drops the key.
+TRIM_OFF_FOR_GOOD = "ai_pipeline_backfill_subject_trim"
+PIPELINE_CONFIG_DIR = "tools/prospect-report/config"
 
 PROD_DB_SQL = """
 WITH rollouts AS (
@@ -200,9 +212,13 @@ def split_image_ref(image: str) -> tuple[str, str]:
 
 def evaluate_cloud_run_services(
     services: list[dict[str, Any]],
+    now: datetime,
+    read_created: Callable[[set[tuple[str, str]]], dict[tuple[str, str], datetime]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    findings: list[dict[str, Any]] = []
-    by_repo: dict[str, list[dict[str, str]]] = {}
+    """read_created maps (revision, region) pairs to creation times, leaving out any it cannot read."""
+    # Each candidate finding with the newest revision of every service in it.
+    candidates: list[tuple[dict[str, Any], set[tuple[str, str]]]] = []
+    by_repo: dict[str, list[dict[str, Any]]] = {}
     checked = 0
 
     for svc in services:
@@ -218,6 +234,7 @@ def evaluate_cloud_run_services(
         image = containers[0].get("image", "") if containers else ""
         status = svc.get("status") or {}
         latest_ready = status.get("latestReadyRevisionName") or ""
+        newest = (status.get("latestCreatedRevisionName") or latest_ready, region)
         traffic = status.get("traffic") or []
         checked += 1
 
@@ -227,7 +244,7 @@ def evaluate_cloud_run_services(
                 {
                     "service": f"{name}({region})",
                     "digest": img_id,
-                    "revision": latest_ready,
+                    "newest": newest,
                 }
             )
 
@@ -237,24 +254,22 @@ def evaluate_cloud_run_services(
                 f"{t.get('revisionName', '?')}={t.get('percent')}%"
                 for t in active_traffic
             )
-            findings.append(
-                {
-                    "category": "cloud_run_split_traffic",
-                    "summary": f"{name}({region}) has split traffic: {parts}",
-                }
-            )
+            finding = {
+                "category": "cloud_run_split_traffic",
+                "summary": f"{name}({region}) has split traffic: {parts}",
+            }
+            candidates.append((finding, {newest}))
         elif len(active_traffic) == 1 and latest_ready:
             serving_rev = active_traffic[0].get("revisionName") or ""
             if serving_rev and serving_rev != latest_ready:
-                findings.append(
-                    {
-                        "category": "cloud_run_unpromoted_revision",
-                        "summary": (
-                            f"{name}({region}) serves {serving_rev} (100%) "
-                            f"but latestReady is {latest_ready}"
-                        ),
-                    }
-                )
+                finding = {
+                    "category": "cloud_run_unpromoted_revision",
+                    "summary": (
+                        f"{name}({region}) serves {serving_rev} (100%) "
+                        f"but latestReady is {latest_ready}"
+                    ),
+                }
+                candidates.append((finding, {newest}))
 
     for img_repo, entries in sorted(by_repo.items()):
         digests = sorted({e["digest"] for e in entries})
@@ -263,15 +278,19 @@ def evaluate_cloud_run_services(
             detail = ", ".join(
                 f"{e['service']}={e['digest']}" for e in entries
             )
-            findings.append(
-                {
-                    "category": "cloud_run_split_revision",
-                    "summary": (
-                        f"Prod Cloud Run image {repo_short} split across "
-                        f"{len(digests)} digests: {detail}"
-                    ),
-                }
-            )
+            finding = {
+                "category": "cloud_run_split_revision",
+                "summary": (
+                    f"Prod Cloud Run image {repo_short} split across "
+                    f"{len(digests)} digests: {detail}"
+                ),
+            }
+            candidates.append((finding, {e["newest"] for e in entries}))
+
+    suspects = {rev for _, revs in candidates for rev in revs}
+    created = read_created(suspects) if suspects else {}
+    releasing = {rev for rev, at in created.items() if now - at < RELEASE_WINDOW}
+    findings = [finding for finding, revs in candidates if not revs & releasing]
 
     return findings, {
         "services_checked": checked,
@@ -346,9 +365,26 @@ def _report_needs_work(report: Any) -> tuple[bool, int]:
     return needed, est_rows
 
 
+def paused_pipelines(pipelines: dict[str, Any], app: dict[str, Any]) -> dict[str, str]:
+    """Pipelines whose own limit is 0, by key, each with the limit's app.toml name.
+
+    paused_at_zero reads as in Turbo-Outreach's src/lib/aiPipelineRegistry.js.
+    """
+    paused = {}
+    for row in pipelines.get("pipelines", []):
+        limit = row.get("paused_at_zero")
+        if not limit:
+            continue
+        section, _, field = limit.partition(".")
+        if app.get(section, {}).get(field) == 0:
+            paused[row["key"]] = limit
+    return paused
+
+
 def evaluate_prod_db(
     payload: dict[str, Any],
     now: datetime,
+    read_paused: Callable[[], dict[str, str]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     findings: list[dict[str, Any]] = []
 
@@ -404,6 +440,8 @@ def evaluate_prod_db(
     trim_rows = payload.get("trim_drain") or []
     for row in trim_rows:
         key = str(row.get("key") or "")
+        if key == TRIM_OFF_FOR_GOOD:
+            continue
         val = row.get("value_jsonb") or {}
         if not isinstance(val, dict):
             continue
@@ -447,21 +485,27 @@ def evaluate_prod_db(
             )
 
     active_pipelines = payload.get("active_pipelines") or []
+    idle: list[tuple[str, str]] = []
     for pipe in active_pipelines:
-        pkey = str(pipe.get("pipeline_key") or "")
-        model = str(pipe.get("model") or "")
         calls = int(pipe.get("calls_24h") or 0)
         activated_dt = parse_iso_utc(pipe.get("activated_at"))
         if calls == 0 and (activated_dt is None or (now - activated_dt) > timedelta(hours=1)):
-            findings.append(
-                {
-                    "category": "canary_pipeline_zero_calls",
-                    "summary": (
-                        f"Active pipeline {pkey} ({model}) recorded 0 live "
-                        f"usage_events calls in last 24h"
-                    ),
-                }
-            )
+            idle.append((str(pipe.get("pipeline_key") or ""), str(pipe.get("model") or "")))
+    paused = read_paused() if idle else {}
+    off_on_purpose: list[str] = []
+    for pkey, model in idle:
+        if pkey in paused:
+            off_on_purpose.append(f"{pkey} ({model}): {paused[pkey]} is 0")
+            continue
+        findings.append(
+            {
+                "category": "canary_pipeline_zero_calls",
+                "summary": (
+                    f"Active pipeline {pkey} ({model}) recorded 0 live "
+                    f"usage_events calls in last 24h"
+                ),
+            }
+        )
 
     vertex_usage = payload.get("vertex_usage") or []
     total_vertex_calls = sum(int(u.get("calls_24h") or 0) for u in vertex_usage)
@@ -488,6 +532,7 @@ def evaluate_prod_db(
         "trim_drain_checked": len(trim_rows),
         "vertex_canary_pipelines_checked": len(active_pipelines),
         "vertex_calls_24h": total_vertex_calls,
+        "off_on_purpose": off_on_purpose,
     }
 
 
@@ -506,7 +551,7 @@ def probe_releases_paused(repo: str, now: datetime) -> tuple[list[dict[str, Any]
     return findings, meta, None
 
 
-def probe_cloud_run(account: str, project: str) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+def probe_cloud_run(account: str, project: str, now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
     rc, out, err = run_cmd(
         [
             "gcloud",
@@ -526,8 +571,43 @@ def probe_cloud_run(account: str, project: str) -> tuple[list[dict[str, Any]], d
         services = json.loads(out or "[]")
     except json.JSONDecodeError as exc:
         return [], {"project": project}, f"gcloud run services invalid JSON: {exc}"
-    findings, meta = evaluate_cloud_run_services(services)
-    return findings, meta, None
+    errors: list[str] = []
+
+    def describe(rev: tuple[str, str]) -> tuple[int, str, str]:
+        return run_cmd(
+            [
+                "gcloud",
+                f"--account={account}",
+                f"--project={project}",
+                "--quiet",
+                "run",
+                "revisions",
+                "describe",
+                rev[0],
+                "--region",
+                rev[1],
+                "--format=value(metadata.creationTimestamp)",
+            ],
+            timeout=14.0,
+        )
+
+    def read_created(revs: set[tuple[str, str]]) -> dict[tuple[str, str], datetime]:
+        created = {}
+        ordered = sorted(revs)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for rev, (rc, out, err) in zip(ordered, pool.map(describe, ordered)):
+                at = parse_iso_utc(out) if rc == 0 else None
+                if at is None:
+                    errors.append(
+                        f"gcloud run revisions describe {rev[0]} ({rev[1]}) gave no age "
+                        f"(rc={rc}): {(err or out).strip()}"
+                    )
+                else:
+                    created[rev] = at
+        return created
+
+    findings, meta = evaluate_cloud_run_services(services, now, read_created)
+    return findings, meta, "; ".join(errors) or None
 
 
 def probe_ci_vms(account: str, ci_project: str, now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
@@ -554,7 +634,21 @@ def probe_ci_vms(account: str, ci_project: str, now: datetime) -> tuple[list[dic
     return findings, meta, None
 
 
-def probe_prod_db(now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+def read_repo_toml(repo: str, name: str) -> dict[str, Any]:
+    path = f"{PIPELINE_CONFIG_DIR}/{name}"
+    rc, out, err = run_cmd(
+        ["gh", "api", f"repos/{repo}/contents/{path}", "-H", "Accept: application/vnd.github.raw"],
+        timeout=12.0,
+    )
+    if rc != 0:
+        raise ValueError(f"gh api {path} failed (rc={rc}): {err.strip()}")
+    try:
+        return tomllib.loads(out)
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path} invalid TOML: {exc}") from exc
+
+
+def probe_prod_db(repo: str, now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
     rc, out, err = run_cmd(
         ["prod-psql", "--ro", "-At", "-v", "ON_ERROR_STOP=1", "-c", PROD_DB_SQL],
         timeout=14.0,
@@ -568,8 +662,20 @@ def probe_prod_db(now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], 
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
         return [], {}, f"prod-psql --ro invalid JSON: {exc}"
-    findings, meta = evaluate_prod_db(payload, now)
-    return findings, meta, None
+    errors: list[str] = []
+
+    def read_paused() -> dict[str, str]:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pipelines = pool.submit(read_repo_toml, repo, "pipeline-paid-operations.toml")
+            app = pool.submit(read_repo_toml, repo, "app.toml")
+            try:
+                return paused_pipelines(pipelines.result(), app.result())
+            except ValueError as exc:
+                errors.append(f"pipeline limits unread: {exc}")
+                return {}
+
+    findings, meta = evaluate_prod_db(payload, now, read_paused)
+    return findings, meta, "; ".join(errors) or None
 
 
 def format_markdown(report: dict[str, Any]) -> str:
@@ -595,6 +701,12 @@ def format_markdown(report: dict[str, Any]) -> str:
         lines.append("## Actionable Drift")
         for item in findings:
             lines.append(f"- `[{item['category']}]` {item['summary']}")
+        lines.append("")
+    off_on_purpose = report["checks"]["prod_db"].get("off_on_purpose")
+    if off_on_purpose:
+        lines.append("## Off on Purpose")
+        for item in off_on_purpose:
+            lines.append(f"- {item}")
         lines.append("")
     if errors:
         lines.append("## Probe Errors")
@@ -643,9 +755,9 @@ def run_sweep(
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_gh = pool.submit(probe_releases_paused, repo, now_dt)
-        f_run = pool.submit(probe_cloud_run, gcp_account, gcp_project)
+        f_run = pool.submit(probe_cloud_run, gcp_account, gcp_project, now_dt)
         f_vm = pool.submit(probe_ci_vms, gcp_account, ci_project, now_dt)
-        f_db = pool.submit(probe_prod_db, now_dt)
+        f_db = pool.submit(probe_prod_db, repo, now_dt)
 
         gh_find, gh_meta, gh_err = f_gh.result()
         run_find, run_meta, run_err = f_run.result()
@@ -702,7 +814,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Run all live read-only probes, write summary files, print output, and skip herdr-say.",
     )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON report to stdout.")
-    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repo for RELEASES_PAUSED check.")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repo for RELEASES_PAUSED and pipeline limits.")
     parser.add_argument("--gcp-account", default=DEFAULT_GCP_ACCOUNT, help="GCP service account email.")
     parser.add_argument("--gcp-project", default=DEFAULT_GCP_PROJECT, help="GCP prod project for Cloud Run.")
     parser.add_argument("--ci-project", default=DEFAULT_CI_PROJECT, help="GCP CI project for qa-* VMs.")
