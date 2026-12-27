@@ -1885,6 +1885,146 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn(pane, r.stderr)
         self.assertEqual(r.stdout, "", "the park printed a parked line with its Claude alive")
 
+    # --- replace -----------------------------------------------------------
+
+    def agent_of(self, runtime, name="ann45", role="orchestrator", model=None, stopped=False, record=True):
+        # Agent name on runtime in a pane of its own, working in self.cwd,
+        # with a process it runs of its own, under the pane's shell; with
+        # its running record, and AGY's agent file, unless not record. Stopped,
+        # it is a foreground job of the pane's interactive bash that a TSTP
+        # stopped, as Herdr then lists it no more.
+        space = f"w-{uuid.uuid4()}"
+        tab, pane = f"{space}:t1", f"{space}:p1"
+        binary = self.file("bin") / f"{runtime}-agent/{runtime}"
+        binary.parent.mkdir(exist_ok=True)
+        if not binary.exists():
+            binary.symlink_to(shutil.which("bash"))
+        p = self.claude(pane, tab, space, "s-1" if runtime == "claude" else None, agent=role, shell=True, job=stopped,
+                        cmd=(str(binary), "-c", "sleep 600; :"))
+        self.assertTrue(self.until(lambda: len(self.tagged_pids(tab)) == 3), "the agent never got going")
+        if stopped:
+            os.killpg(p.claude, signal.SIGTSTP)
+            self.assertTrue(self.until(lambda: self.stat(p.claude)[0] == "T"), "the agent never stopped")
+        if record:
+            self.record(pane, name, role, "s-1", model=model)
+        a = types.SimpleNamespace(p=p, tab=tab, pane=pane, name=name, runtime=runtime)
+        a.file = Path(self.env["HOME"]) / f".gemini/config/agents/octo-lite-{self.env['HERDR_SESSION']}-{name}.md"
+        if runtime == "agy":
+            a.file.parent.mkdir(parents=True, exist_ok=True)
+            a.file.write_text("old")
+        self.dialog.write_text("none\n")
+        return a
+
+    def replace(self, a, *argv, status="idle", **env):
+        agent = {"name": a.name, "pane_id": a.pane, "agent": a.runtime, "agent_status": status, "cwd": str(self.cwd)}
+        self.log.unlink(missing_ok=True)
+        return subprocess.run([str(CLOSE), "--replace", a.pane, *argv], capture_output=True, text=True, env={
+            **self.env, "FAKE_AGENT_GET": json.dumps({"result": {"agent": agent}}),
+            "FAKE_PANE_LIST": json.dumps({"result": {"panes": [agent]}}), "FAKE_SHELL_PID": str(a.p.pid),
+            **self.herdr_of(a.p.claude), **env})
+
+    def owned(self, a, runtime=""):
+        # The lane record whose owner a is.
+        lanes = self.session_dir() / "lanes"
+        lanes.mkdir(parents=True, exist_ok=True)
+        (lanes / f"{a.name}.toml").write_text(f'owner = "{a.pane}"\n{runtime}issue = "ANN-45"\npr = 7\n')
+        return lanes / f"{a.name}.toml"
+
+    def assert_replaced(self, a, r, runtime):
+        # The old agent and all it ran are gone, the pane's shell stays, and
+        # the new one started in the pane under the old name.
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.until(lambda: self.tagged_pids(a.tab) == [a.p.pid]), f"left: {self.tagged_pids(a.tab)}")
+        self.assertRegex(self.calls(), rf"(?m)^agent start {a.name} --kind {runtime} --pane {a.pane} ")
+        self.assertNotRegex(self.calls(), r"(tab|workspace) close")
+        self.assertIn(f"name={a.name} role=orchestrator tab= pane={a.pane} cwd={self.cwd.resolve()} ", r.stdout)
+
+    def test_replace_moves_a_claude_owner_to_agy_keeping_its_worktree_and_lane_record(self):
+        # acceptance-replace, acceptance-replace-worktree, transport-replace:
+        # uncommitted work and ignored packages included, under the operating
+        # model its record names, never its caller's.
+        tree = self.cwd = self.lane(self.checkout())
+        before = self.tree(tree)
+        model, callers = self.model_in(self.cwd.parent, "# Its\n", "its.md"), self.model_in(self.cwd.parent, "# My\n", "my.md")
+        a = self.agent_of("claude", model=model)
+        lane = self.owned(a)
+        r = self.replace(a, "--", "agy", **dict(zip(HANDED, (str(callers), f":{callers}"))))
+        self.assert_replaced(a, r, "agy")
+        self.assertEqual(self.tree(tree), before)
+        self.assertIn(f"operating_model={model}", r.stdout)
+        self.assertEqual(self.records()[a.pane]["kind"], "agy")
+        self.assertEqual(tomllib.loads(lane.read_text()),
+                         {"owner": a.pane, "issue": "ANN-45", "pr": 7, "runtime": "agy"})
+
+    def test_replace_moves_an_agy_owner_to_claude_and_drops_its_agent_file(self):
+        a = self.agent_of("agy")
+        lane = self.owned(a, 'runtime = "agy"\n')
+        self.assert_replaced(a, self.replace(a, "--", "claude"), "claude")
+        self.assertFalse(a.file.exists())
+        self.assertEqual((self.records()[a.pane].get("kind"), self.records()[a.pane]["session"]), (None, "s-new"))
+        self.assertEqual(tomllib.loads(lane.read_text()),
+                         {"owner": a.pane, "runtime": "claude", "issue": "ANN-45", "pr": 7})
+
+    def test_replace_by_a_runtime_kept_no_record_of_drops_the_old_record(self):
+        a = self.agent_of("claude")
+        self.assert_replaced(a, self.replace(a, "--", "codex"), "codex")
+        self.assertEqual(self.records(), {})
+
+    def test_replace_starts_the_same_runtime_on_another_model(self):
+        # acceptance-replace-model.
+        a = self.agent_of("agy")
+        self.assert_replaced(a, self.replace(a, "--agy-model", "gemini-4-hydrogen-high", "--", "agy"), "agy")
+        argv = self.start_argv()
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-hydrogen-high")
+        self.assertNotEqual(a.file.read_text(), "old")
+
+    def test_replace_ends_a_stopped_agent_and_all_it_ran(self):
+        # acceptance-replace-down: Herdr lists it no more; a Codex, which
+        # herdr-spawn keeps no record of, goes by its lane's record.
+        for runtime, record, to in (("claude", True, "agy"), ("agy", True, "claude"), ("codex", False, "claude")):
+            with self.subTest(runtime):
+                a = self.agent_of(runtime, stopped=True, record=record)
+                self.owned(a)
+                self.assert_replaced(a, self.replace(a, "--", to), to)
+
+    def test_replace_refuses_with_nothing_ended(self):
+        # acceptance-replace-working, transport-replace: a working agent, the
+        # caller's own pane, and one Herdr is too loaded to report.
+        busy = '{"error":{"code":"server_unavailable","message":"server unavailable"}}'
+        a = self.agent_of("claude")
+        for code, said, env in ((75, "is working", {"status": "working"}), (65, "own pane", {"HERDR_PANE_ID": a.pane}),
+                                (1, "server_unavailable", {"FAKE_AGENT_GET_ERROR": busy})):
+            r = self.replace(a, "--", "agy", **env)
+            self.assertEqual(r.returncode, code, r.stderr)
+            self.assertIn(said, r.stderr)
+            self.assertEqual(len(self.tagged_pids(a.tab)), 3, "a refused replacement ended something")
+            self.assertNotEqual(self.stat(a.p.claude)[0], "T")
+            self.assertNotIn("agent start", self.calls())
+        self.assertIn(a.pane, self.records())
+
+    def test_replace_of_a_pane_with_no_agent_on_record_needs_one_named(self):
+        a = types.SimpleNamespace(p=self.tagged("w7:t1", "w7"), tab="w7:t1", pane="w7:p1", name="ann45", runtime="agy")
+        a.p.claude = a.p.pid
+        self.dialog.write_text("none\n")
+        self.gone_file.write_text("w7:p1\n")
+        r = self.replace(a, "--", "agy")
+        self.assertEqual(r.returncode, 65, r.stderr)
+        self.assertNotIn("agent start", self.calls())
+        r = self.replace(a, "--name", "ann45", "--role", "orchestrator", "--cwd", str(self.cwd), "--", "agy")
+        self.assert_replaced(a, r, "agy")
+
+    def test_replace_whose_start_fails_keeps_the_record_so_it_runs_again(self):
+        a = self.agent_of("claude")
+        lane, before = self.owned(a), self.records()
+        r = self.replace(a, "--", "agy", FAKE_START_FAIL_OTHER="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(a.pane, r.stderr)
+        self.assertEqual(self.records(), before)
+        self.assertNotIn("runtime", lane.read_text())
+        self.assertIsNone(a.p.poll(), "the failed replacement ended the pane's shell")
+        self.gone_file.write_text(f"{a.pane}\n")
+        self.assert_replaced(a, self.replace(a, "--", "agy"), "agy")
+
     def stat(self, pid):
         # Process pid's /proc stat from its state on: state, ppid, pgrp,
         # session, tty_nr, tpgid, and on.

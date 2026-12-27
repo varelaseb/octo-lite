@@ -342,7 +342,9 @@ Codex as developer instructions, pi as an appended system prompt. Spawn bare; th
 its own.
 `herdr-close TAB` tears a worker down, detached processes
 included; `herdr-close SPACE` tears down a lane space the lane owns alone, else
-the operator closes only the owner's tab. The meta-operator is a persistent Herdr pane, first started in a
+the operator closes only the owner's tab; `herdr-close --replace PANE -- RUNTIME`
+[moves an agent to another runtime](spec/domains/herdr-transport.spec.html#transport-replace)
+in its pane. The meta-operator is a persistent Herdr pane, first started in a
 session with `herdr-spawn --role meta-operator -- claude`; there is no supervised sweep. From then on it
 changes hands one way, the [operator reset](spec/domains/herdr-transport.spec.html#transport-operator-reset):
 `octo-lite-start --reload-operator --now`, typed in a shell of the box or run by its browser agent, restarts

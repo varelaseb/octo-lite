@@ -7,8 +7,9 @@ description: Spawn Herdr agents and send them messages, over native Herdr.
 
 Thin wrappers over native Herdr. Herdr itself owns the transport; these
 exist only for the failure modes it leaves to the caller, for parking an
-idle Claude agent so it holds no memory while it waits, and for reloading a
-running Claude agent in its own pane.
+idle Claude agent so it holds no memory while it waits, for replacing an agent
+with one on another runtime, and for reloading a running Claude agent, each in
+its own pane.
 
 Every wrapper acts only in the caller's Herdr session,
 `${HERDR_SESSION:-default}`: pane, tab, and space ids repeat across sessions.
@@ -235,6 +236,21 @@ worktree another agent, a server the parked one left running, or a test it
 kept works in keep theirs, and every other file stays. The resumed agent links main's again or
 installs its own, as the every-role part's packages rule says
 (`spec/domains/disk.spec.html#park-resume`).
+
+## Replace an agent
+
+```
+herdr-close --replace PANE [--name NAME] [--role ROLE] [--cwd DIR] \
+  [--operating-model FILE] [--agy-model MODEL] -- claude|codex|pi|agy
+```
+
+Moves a lane agent, idle, out of quota, stopped, or exited, to another runtime
+or model in its own pane
+(`spec/domains/herdr-transport.spec.html#transport-replace`). Never close its
+tab for that: a close removes its worktree. Prints `herdr-spawn`'s line; then
+send the brief, then the goal, as after any spawn. A working agent is refused
+with exit 75; the caller's own pane, or an agent with no name or role on
+record or given, with 65; nothing is ended. After a failed start, run it again.
 
 ## Reload an agent
 
