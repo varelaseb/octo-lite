@@ -88,6 +88,29 @@ name_for() {
   done
   return 1
 }
+# The folders live processes have as their working folder or TMPDIR, one per
+# line, each with its process's pid after a tab.
+in_use() {
+  find /proc/[0-9]*/cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
+  grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
+    sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n'
+}
+# True when a live process that command $2 does not pick by its pid has folder
+# $1, or a folder under it, as its working folder or TMPDIR, by in_use's lines
+# $3. Without $3, each call reads the process table anew, so a process since
+# exited, reaped or not, counts no more.
+used() {
+  local dir pid
+  while IFS=$'\t' read -r dir pid; do
+    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
+  done <<<"${3-$(in_use)}"
+  return 1
+}
+# True when the age-out removes scratch entry $1: nothing in it changed for 2
+# days and no live process uses it, by in_use's lines $2, else read anew. The
+# one such test: herdr-close removes by it, herdr-say tells a resumed agent by
+# it (disk.spec.html#scratch-age, #park-resume).
+stale() { [[ -z "$(find "$1" -mmin -2880 -print -quit 2>/dev/null)" ]] && ! used "$1" false "${@:2}"; }
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 (($# == 1)) || { echo "usage: herdr-claude-session PANE" >&2; exit 64; }
 

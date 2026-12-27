@@ -623,6 +623,17 @@ def by_recipe(name, command, heavy=False):
                              .replace("<command>", command))
 
 
+MERGE = "gh pr merge <pr> --merge --match-head-commit <head sha>"
+
+
+def merge_set(checks):
+    """The GitHub skill's command for a merge set to run once checks passes, as
+    written (octo-lite.spec.html#gates-merge-check)."""
+    text = (ROOT / "skills/octo-lite-github/SKILL.md").read_text(encoding="utf-8")
+    [command] = [c for c in re.findall(r"^```sh\n(.*)\n```$", text, re.M) if f"{checks} && {MERGE}" in c]
+    return command
+
+
 def end_claudes(claudes):
     for pid in claudes.read_text().split() if claudes.exists() else ():
         try:
@@ -2607,6 +2618,68 @@ class HerdrWrapperTest(unittest.TestCase):
         time.sleep(2.5)  # past a teller's next look
         self.assertEqual(self.told(k), [])
         self.assertFalse(Path(self.env["FAKE_START_COUNT"]).exists(), "an agent started again")
+
+    HEAD = "9be60f6" + "0" * 33
+
+    def parked_merging(self, checks, code):
+        # The idle lane owner ann45 parked while its merge of PR 529, set to
+        # run once checks passes by the GitHub skill's command as written,
+        # waits on them, gh a stand-in that logs each call; the checks, the
+        # PR's or the box's suite, then end with exit code.
+        self.box()
+        tree = self.cwd = self.lane(self.checkout())
+        suite, out = self.file("suite.sh"), self.file("task.out")
+        suite.write_text(f"{self.until_end('suite')}; exit {code}\n")
+        gh = self.file("bin/gh")
+        gh.write_text(f'#!/bin/sh\necho "$*" >>{self.file("gh.log")}\n[ "$2" != checks ] || exec sh {suite}\n')
+        gh.chmod(0o755)
+        merge = merge_set(checks)
+        for slot, value in {"<pr>": "529", "<head sha>": self.HEAD, "<limit>": "600", "[asks] ": "",
+                            "SUITE": f"sh {suite}"}.items():
+            merge = merge.replace(slot, value)
+        self.assertNotRegex(merge, r"<[a-z ]+>")
+        self.addCleanup(self.file("suite.end").touch)
+        p, r, pane, tab, space = self.park(
+            name="ann45", agent="orchestrator", cmd=("bash", "-c", ENDING_CLAUDE, merge, str(out), str(self.file("noticed"))),
+            ready=self.file("suite.ran").exists)
+        self.assertTrue(self.ended(p.claude), "the parked agent's Claude survived")
+        k = types.SimpleNamespace(r=r, pane=pane, tree=tree, out=out)
+        self.parked_owner(k)
+        self.file("suite.end").touch()
+        return k
+
+    MERGE_WAITS = ("gh pr checks <pr> --watch --fail-fast", "SUITE")
+
+    def test_a_merge_set_to_run_once_checks_pass_merges_while_its_owner_is_parked(self):
+        # acceptance-park-merge, gates-merge-check: the merge runs pinned to
+        # its head once the target's CI, or the box's suite, passes, and its
+        # end resumes the owner, naming the merge.
+        for checks in self.MERGE_WAITS:
+            with self.subTest(checks=checks):
+                self.setUp()
+                k = self.parked_merging(checks, 0)
+                pinned = f"pr merge 529 --merge --match-head-commit {self.HEAD}"
+                self.assertTrue(self.until(lambda: pinned in self.text("gh.log").splitlines()),
+                                f"never merged: {self.text('gh.log')}")
+                self.assertTrue(self.until(lambda: self.told(k)), f"never told: {self.calls()}")
+                [message] = self.told(k)
+                self.assertTrue(message.startswith("Your run, kept through your park, has ended: "), message)
+                for named in (f"gh {pinned}, run in {k.tree}; ", str(k.out)):
+                    self.assertIn(named, message)
+
+    def test_a_merge_set_to_run_once_checks_pass_never_merges_when_they_fail(self):
+        # gates-merge-check: its end is told all the same.
+        for checks in self.MERGE_WAITS:
+            with self.subTest(checks=checks):
+                self.setUp()
+                k = self.parked_merging(checks, 1)
+                self.assertTrue(self.until(lambda: self.told(k)), f"never told: {self.calls()}")
+                self.assertNotIn("pr merge", self.text("gh.log"))
+
+    def test_the_owners_contract_shows_the_merge_commands_the_github_skill_gives(self):
+        owner = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        for checks in self.MERGE_WAITS:
+            self.assertIn(merge_set(checks), owner)
 
     # --- reload --------------------------------------------------------
 
@@ -5728,6 +5801,73 @@ class HerdrWrapperTest(unittest.TestCase):
         before, after = self.parked_in(tree)
         self.assertEqual(after, before)
         self.assertIsNone(other.poll())
+
+    def owner_parked(self, *lockfiles):
+        # The idle lane owner ann45 parked in its lane worktree, whose Git
+        # tracks lockfiles, its parked line in its lane's log.
+        tree = self.cwd = self.lane(self.checkout())
+        self.made(tree, *lockfiles)
+        self.git(tree, "add", "-A")
+        self.git(tree, "commit", "-qm", "locks")
+        _, r, pane, *_ = self.park(name="ann45", agent="orchestrator")
+        k = types.SimpleNamespace(r=r, pane=pane, tree=tree)
+        self.parked_owner(k)
+        return k
+
+    def test_a_resumed_owner_is_told_each_folder_its_packages_are_not_installed_in(self):
+        # acceptance-disk-park-told, transport-wake-parked: the worktree's top
+        # and a nested package lost theirs to the park; a folder whose
+        # packages are there, and one whose lockfile Git does not track, are
+        # not named, nor is one with two lockfiles named twice.
+        k = self.owner_parked("package-lock.json", "yarn.lock", "web/pnpm-lock.yaml", "tools/bun.lock")
+        self.made(k.tree, "tools/node_modules/c/index.js", "tmp/package-lock.json")
+        r = self.say("ann45", "go on")
+        self.assertEqual((r.returncode, r.stdout), (0, f"pane={k.pane} model=default\n"), r.stderr)
+        [message] = self.told(k)
+        self.assertRegex(message, rf"^go on \[.* not installed in {k.tree}, {k.tree}/web: ")
+        self.assertNotIn(str(self.scratch), message)
+
+    def test_a_resumed_owner_is_told_what_of_its_scratch_its_next_close_removes(self):
+        # acceptance-disk-scratch-age-told, scratch-age: an entry unchanged
+        # since before its park 3 days ago, never one changed since, or one a
+        # live process works in; its next close then removes what it was told.
+        owner = self.made(self.folder("ann45"), "plan.md", "frames/1.png", "fresh.log", "site/index.html")
+        self.stale(owner / "plan.md", owner / "frames", owner / "site")
+        self.serving(owner / "site")
+        k = self.owner_parked()
+        self.assertEqual(self.say("ann45", "go on").returncode, 0)
+        [message] = self.told(k)
+        self.assertRegex(message, rf"^go on \[.*{owner}.*: frames, plan\.md\b")
+        for kept in ("fresh.log", "site", "not installed"):
+            self.assertNotIn(kept, message)
+        self.close_worker(TMPDIR=str(owner))
+        self.assertEqual(sorted(p.name for p in owner.iterdir()), ["fresh.log", "site"])
+
+    def test_a_resumed_owner_missing_nothing_gets_its_message_as_given(self):
+        # transport-wake-parked
+        self.made(self.folder("ann45"), "fresh.log")
+        k = self.owner_parked()
+        self.assertEqual(self.say("ann45", "go on").returncode, 0)
+        self.assertEqual(self.told(k), ["go on"])
+
+    def test_a_slash_command_to_a_parked_owner_stays_exact_what_it_lost_a_message_of_its_own(self):
+        # transport-wake-parked: never part of the goal.
+        k = self.owner_parked("package-lock.json")
+        r = self.say("ann45", "/goal ship ANN-1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        command, note = self.told(k)
+        self.assertEqual(command, "/goal ship ANN-1")
+        self.assertRegex(note, rf"^\[.* not installed in {k.tree}: ")
+
+    def test_a_message_telling_what_was_lost_is_sent_again_whole_on_a_rate_limit(self):
+        # transport-wake-parked, transport-say: its reply is found by the
+        # message as sent, and the re-send, the owner live by then, carries it.
+        k = self.owner_parked("package-lock.json")
+        r = self.say_to_claude("rate_limit", "ok", target="ann45", pane=k.pane, message="go on", parked=True)
+        self.assertEqual((r.returncode, r.stdout), (0, f"pane={k.pane} model=default\n"), r.stderr)
+        first, again = self.told(k)
+        self.assertIn(f"not installed in {k.tree}: ", first)
+        self.assertEqual(again, first)
 
     def close_in(self, tree, caller=None, listed=True, space=None):
         # The owner, working in folder caller, closes the worker of tab t2 of

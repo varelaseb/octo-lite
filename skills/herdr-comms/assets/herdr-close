@@ -25,22 +25,23 @@
 # --park PANE (spec/domains/herdr-transport.spec.html#transport-park) reads the
 # pane's Claude session (herdr-claude-session), ends that Claude and every
 # process under the pane's shell, which the agent ran in its terminal, its
-# waits among them, but its tests, and prints only one parked hand-off line.
-# Its tests are those it ran by their own record (octo-lite.spec.html
-# #roles-test-run): each a process whose pid its record holds, a box lock
-# job waiting in line among them, kept with all under it.
-# An ending Claude ends every process under it, such a test too, and reads a
+# waits among them, but its recorded runs, and prints only one parked hand-off
+# line. Its recorded runs are those it started by their own record
+# (octo-lite.spec.html#roles-test-run, #gates-merge-check): each a process whose
+# pid its record holds, a test, a box lock job waiting in line, or a merge set
+# to run once checks pass, kept with all under it.
+# An ending Claude ends every process under it, such a run too, and reads a
 # task's end as news: so Claude is stopped first, what it runs ends, which
-# moves each kept test out from under it, and only then is Claude ended. That
+# moves each kept run out from under it, and only then is Claude ended. That
 # Claude ends for certain, one that stops when asked to end included
 # (#transport-park): what its TERM leaves is killed, and a park that still
 # finds it alive, running or stopped, fails with exit 71 naming the pane,
-# printing no parked line. Each kept test's end is then told the agent,
+# printing no parked line. Each kept run's end is then told the agent,
 # apart: once it ends, herdr-say sends the pane a message naming its command,
 # its folder, and the file its output went to, which resumes the agent while
 # parked (#transport-park-test). That
-# telling runs under the test's environment, so closing the agent's tab ends
-# it with the test, and it sends nothing once the pane is gone. It closes
+# telling runs under the run's environment, so closing the agent's tab ends
+# it with the run, and it sends nothing once the pane is gone. It closes
 # nothing: the pane stays at its shell prompt under its id, in its tab, with
 # the agent's scratch folder, and what the agent started apart from its
 # terminal, as the every-role part starts a server (setsid, so no
@@ -103,7 +104,7 @@ usage() {
        "[--agy-model MODEL] -- claude|codex|pi|agy" >&2
   exit 64
 }
-. "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE; name_ok, name_for
+. "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE; name_ok, name_for; used, stale
 
 # Scratch folders are in the folder octo-lite-state gives them, or in the cache
 # one an earlier octo-lite used, each named as octo-lite-state names one.
@@ -118,18 +119,6 @@ unrecord() { rm -f -- "$running/$1"; }
 # Drops the agent file herdr-spawn generated for AGY agent $1.
 unagy() { rm -f -- "$HOME/.gemini/config/agents/octo-lite-$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)-$1.md"; }
 
-# True when a live process that command $2 does not pick by its pid has folder
-# $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
-# process table anew, so a process since exited, reaped or not, counts no more.
-used() {
-  local dir pid
-  while IFS=$'\t' read -r dir pid; do
-    [[ "$dir" == "$1" || "$dir" == "$1"/* ]] && ! "$2" "$pid" && return 0
-  done < <(find /proc/[0-9]*/cwd -printf '%l\t%h\n' 2>/dev/null | sed 's|\t/proc/|\t|'
-           grep -Hazx 'TMPDIR=.*' /proc/[0-9]*/environ 2>/dev/null |
-             sed -z 's|^/proc/\([0-9]*\)/environ:TMPDIR=\(.*\)|\2\t\1|' | tr '\0' '\n')
-  return 1
-}
 # Folder or file $1 whole, folders made read-only included: each made writable
 # and enterable as find reaches it, never a file, whose mode every hard link to
 # it shares; find follows no symlink (disk.spec.html#scratch-end).
@@ -141,13 +130,13 @@ wipe() {
 # The age-out, run apart (disk.spec.html#scratch-age).
 if [[ -n "${HERDR_CLOSE_AGEING:-}" ]]; then
   while IFS= read -r -d '' entry; do
-    [[ -z "$(find "$entry" -mmin -2880 -print -quit 2>/dev/null)" ]] && ! used "$entry" false && wipe "$entry"
+    stale "$entry" && wipe "$entry"
   done < <(find "$TMPDIR" -mindepth 1 -maxdepth 1 -print0)
   exit 0
 fi
 age() { ! scratched "${TMPDIR:-}" || HERDR_CLOSE_AGEING=1 setsid -f "$here/herdr-close" </dev/null >/dev/null 2>&1; }
 
-# A kept test's end told, run apart: once process $1 has ended, message $3 goes
+# A kept run's end told, run apart: once process $1 has ended, message $3 goes
 # to pane $2, unless its tab has closed, which ended the agent too
 # (herdr-transport.spec.html#transport-park-test).
 if [[ -n "${HERDR_CLOSE_KEPT:-}" ]]; then
@@ -155,15 +144,15 @@ if [[ -n "${HERDR_CLOSE_KEPT:-}" ]]; then
   ! herdr pane get "$2" >/dev/null 2>&1 || "$here/herdr-say" "$2" "$3" >/dev/null 2>&1
   exit
 fi
-# Starts telling the agent in $pane of test $1's end, apart, as a process of
-# that agent's own, under the test's environment, so closing the agent's tab
-# ends it too: the message names the test's command, its folder, and the file
+# Starts telling the agent in $pane of run $1's end, apart, as a process of
+# that agent's own, under the run's environment, so closing the agent's tab
+# ends it too: the message names the run's command, its folder, and the file
 # its output goes to, and what it ran through, $2.
 tell() {
   local env argv
   mapfile -d '' -t env 2>/dev/null <"/proc/$1/environ" && mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline" || return 0
   (cd / && env -i "${env[@]}" HERDR_CLOSE_KEPT=1 setsid -f "$here/herdr-close" "$1" "$pane" \
-    "Your test kept running through your $2 has ended: ${argv[*]}, run in $(readlink "/proc/$1/cwd"); read how it went in $(readlink "/proc/$1/fd/1")." \
+    "Your run, kept through your $2, has ended: ${argv[*]}, run in $(readlink "/proc/$1/cwd"); read how it went in $(readlink "/proc/$1/fd/1")." \
     </dev/null >/dev/null 2>&1)
 }
 
@@ -208,7 +197,7 @@ lane() {
   printf '%s\n' "$top"
 }
 
-# True when process $1 is a test its agent ran by its own record: its pid is
+# True when process $1 is a run its agent started by its own record: its pid is
 # the one a record holds in its checkout's Git folder, or in its scratch folder
 # when it has no checkout (octo-lite.spec.html#roles-test-run).
 recorded() {
@@ -221,7 +210,7 @@ recorded() {
 # The pid of pane $pane's shell, into shell.
 shell_of() { shell="$(herdr pane process-info --pane "$pane" | jq -er .result.process_info.shell_pid)" || exit 1; }
 # The processes under process $1 but the agent's main one, what it runs and
-# theirs, into run; each test it ran by its own record into kept, with
+# theirs, into run; each run it started by its own record into kept, with
 # nothing under it.
 walk() {
   local c
@@ -233,7 +222,7 @@ walk() {
 }
 # Ends the agent of $pane, whose names are $agents, whose shell is $shell, and
 # whose main process is $main, empty once it exited, with all it ran in its
-# terminal but its tests, for the $1, park or replacement; fails, naming the
+# terminal but its recorded runs, for the $1, park or replacement; fails, naming the
 # pane, when that process outlives its kill.
 halt() {
   local pid
@@ -241,11 +230,11 @@ halt() {
   # The caller's own waits on the agent end first, so none sees it gone.
   sweep "$(awaited)" callers -
   walk "$shell"
-  # An ending Claude ends every process under it, a test in a session of its
+  # An ending Claude ends every process under it, a run in a session of its
   # own too, and reads a task's end as news, starting a turn: so the agent stops
-  # first, then what it runs ends, each kept test leaving its tree as what
-  # waits on it ends, and only then the agent. A stopped agent sees no test end,
-  # so each kept test's end is told from then on.
+  # first, then what it runs ends, each kept run leaving its tree as what
+  # waits on it ends, and only then the agent. A stopped agent sees no run end,
+  # so each kept run's end is told from then on.
   [[ -z "$main" ]] || kill -STOP "$main"
   for pid in "${kept[@]}"; do tell "$pid" "$1"; done
   kill -TERM "${run[@]}" 2>/dev/null
@@ -377,7 +366,7 @@ if [[ "${1:-}" == --park ]]; then
   freed "$pane"
   # Its own lane worktree's packages, unless a live process but the pane's
   # shell works in it, as another agent, a server the parked one left
-  # running, or a test it kept may. Its resume links main's again or installs
+  # running, or a run it kept may. Its resume links main's again or installs
   # its own.
   pane_shell() { [[ "$1" == "$shell" ]]; }
   if top="$(lane "$(jq -r .cwd <<<"$line")")" && ! used "$top" pane_shell; then

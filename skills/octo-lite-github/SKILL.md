@@ -141,11 +141,26 @@ gh pr comment <pr> --body-file <receipt file> && gh pr merge <pr> --merge --matc
   no fresh ask. A mechanical update onto main (merge main in, never rebase or
   force-push) changes no behavior or scope.
 - `<head sha>` is the full sha of the head you checked. A merge set to run once
-  checks pass is that merge after `gh pr checks <pr> --watch --fail-fast &&`,
-  never `--auto`, so a commit the go does not cover, pushed after it, is never
-  merged; a pinned merge that finds a moved head does not happen, and you
-  report it. On Claude, run it as a background task of your own. For a fix
-  PR, or one whose QA the target's QA rules skip, it starts the moment its last
+  checks pass is that merge in one chain after them, never `--auto`, so a commit
+  the go does not cover, pushed after it, is never merged; a pinned merge that
+  finds a moved head does not happen, and you report it. Start the chain from
+  your worktree by its own record, the every-role part's recipe, so a park keeps
+  it (spec `#gates-merge-check`), on Claude as a background task of your own.
+  Where the target's CI runs on the PR:
+
+```sh
+mkdir -p "$(git rev-parse --git-dir)/pids" && setsid -w sh -c 'echo $$ > "$(git rev-parse --git-dir)/pids/merge-<pr>"; exec timeout -k 10s <limit> sh -c "gh pr checks <pr> --watch --fail-fast && gh pr merge <pr> --merge --match-head-commit <head sha>"'
+```
+
+  Where it does not, the box's suite and the merge, from a checkout of
+  `<head sha>`, `SUITE` the suite's command alone, its lock asks in `[asks]`,
+  in a script when it holds quotes:
+
+```sh
+mkdir -p "$(git rev-parse --git-dir)/pids" && setsid -w sh -c 'echo $$ > "$(git rev-parse --git-dir)/pids/merge-<pr>"; exec octo-lite-lock --merge [asks] timeout -k 10s <limit> sh -c "SUITE && gh pr merge <pr> --merge --match-head-commit <head sha>"'
+```
+
+- When a merge set to run once checks pass starts: for a fix PR, or one whose QA the target's QA rules skip, it starts the moment its last
   other step ends, its review clear, so it merges or queues the moment checks
   pass: its code reviewer starts it with the verdict that leaves nothing to
   fix, on the head that verdict judged, where the target's CI runs on the PR

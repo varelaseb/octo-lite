@@ -362,10 +362,11 @@ The merge ask lists, in its PR body, each failed criterion with the bundle row's
    `#delivery-green`). A fix PR, or one whose QA the target's QA rules skip:
    as soon as its review is clear and every other step is done, start its
    [merge set to run once checks pass](../octo-lite-github/SKILL.md#merge-and-linear-sync),
-   pinned to its head, as a background task of your own, so it merges or
-   queues the moment they pass, with no receipt, then report the merge (spec
-   `#gates-fix`); where CI does not run, merge pinned the moment the box's
-   run on that head passes. Where the target's CI runs on the PR and no
+   pinned to its head, by the recorded command there, as a background task of
+   your own, so it merges or queues the moment they pass, with no receipt, then
+   report the merge (spec `#gates-fix`); where CI does not run, that command
+   starts the box's run on that head too, one chain, and with that run already
+   passed, merge pinned at once. Where the target's CI runs on the PR and no
    capture runs before its merge, that start is the lane's reviewer's, with
    the verdict that leaves nothing to fix, pinned to the head it judged and
    named in that verdict (`agents/code-reviewer.md`, spec `#delivery-green`):
