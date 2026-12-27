@@ -156,9 +156,10 @@ tell() {
     </dev/null >/dev/null 2>&1)
 }
 
-# The lines a herdr-await on one of $agents, names and pane ids one per line,
-# carries: HERDR_AWAIT_ON=<that name or pane id>. It leads its process group.
-awaited() { sed 's/^/HERDR_AWAIT_ON=/' <<<"$agents"; }
+# The lines $1=<name or pane id> a herdr-await on one of $agents, names and pane
+# ids one per line, carries: HERDR_AWAIT_ON, or HERDR_SEND_ON for a send of its,
+# which may outlive it. Each leads its process group.
+awaited() { sed "s/^/$1=/" <<<"$agents"; }
 # True when process $1 is of the caller's pane.
 callers() { ours "/proc/$1/environ" "HERDR_PANE_ID=${HERDR_PANE_ID:-}"; }
 
@@ -174,6 +175,11 @@ sweep() {
     "$2" "$pid" && kill -TERM -- "${3:-}$pid" 2>/dev/null && ended+=("$pid")
   done < <(grep -lzxF -e "$1" /proc/[0-9]*/environ 2>/dev/null)
 }
+# Ends the caller's own waits on $agents, then their sends, so no wait sees its
+# send ended.
+own_waits() { sweep "$(awaited HERDR_AWAIT_ON)" callers -; sweep "$(awaited HERDR_SEND_ON)" callers -; }
+# True when process $1 is of $pane and carries $carries.
+panes_own() { ours "/proc/$1/environ" "HERDR_PANE_ID=$pane" && grep -qaz "^$carries=" "/proc/$1/environ" 2>/dev/null; }
 # Until what it ended has exited, since a dying browser still writes to its
 # scratch, or 5s; a zombie has exited.
 exited() {
@@ -225,10 +231,10 @@ walk() {
 # terminal but its recorded runs, for the $1, park or replacement; fails, naming the
 # pane, when that process outlives its kill.
 halt() {
-  local pid
+  local pid carries
   run=() kept=()
   # The caller's own waits on the agent end first, so none sees it gone.
-  sweep "$(awaited)" callers -
+  own_waits
   walk "$shell"
   # An ending Claude ends every process under it, a run in a session of its
   # own too, and reads a task's end as news, starting a turn: so the agent stops
@@ -237,6 +243,11 @@ halt() {
   # so each kept run's end is told from then on.
   [[ -z "$main" ]] || kill -STOP "$main"
   for pid in "${kept[@]}"; do tell "$pid" "$1"; done
+  # Parked, its waits, then their sends, so no wait sees its send ended: those
+  # run apart, no longer under its shell, included. A replacement keeps those,
+  # so no message is lost.
+  [[ "$1" != park ]] ||
+    for carries in HERDR_AWAIT_ON HERDR_SEND_ON; do sweep "HERDR_PANE_ID=$pane" panes_own -; done
   kill -TERM "${run[@]}" 2>/dev/null
   ended+=("${run[@]}")
   exited
@@ -407,7 +418,7 @@ trees="$(jq -r '.[]?.cwd // empty' <<<"$panes" 2>/dev/null |
   while IFS= read -r dir; do lane "$dir"; done 2>/dev/null | sort -u)"
 
 # Its own awaits end before the close, so none waits again on a closed agent.
-sweep "$(awaited)" callers -
+own_waits
 rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
 sweep "$tag=$id" tagged

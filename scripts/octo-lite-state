@@ -17,6 +17,7 @@
 # stderr says when it differs from main's; as it is, when main or a clone of it
 # holds none. It fetches nothing.
 set -euo pipefail
+export HOME=${HOME-~} # the user's own when a job starts with none (herdr-transport.spec.html#session-key)
 if [[ "${1:-}" == --model ]]; then
   # Through links first, as git reads a link's own text, never its target's.
   file="$(readlink -f -- "${2:?usage: octo-lite-state [--model FILE]}")" main=refs/remotes/origin/main
