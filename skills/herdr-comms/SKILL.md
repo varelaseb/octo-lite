@@ -319,9 +319,9 @@ Exit codes are the contract:
 
 | code | meaning |
 |---|---|
-| 0 | delivered: Herdr observed the agent change state, or a Claude agent's transcript shows a stalled prompt taken in (`spec/domains/herdr-transport.spec.html#transport-say-stalled`); a Claude agent also processed it |
+| 0 | delivered: Herdr observed the agent change state, a Claude agent's transcript shows a stalled prompt taken in, or an AGY agent's screen shows it queued behind its running turn (`spec/domains/herdr-transport.spec.html#transport-say-stalled`); a Claude agent also processed it |
 | 69 | not processed: a Claude agent's turn died on an API rate limit at every send for about two hours; stderr names the target, the number of sends, and the last API error; every re-send is already spent, so never send it again |
-| 75 | target is blocked on interactive input; retry when it frees |
+| 75 | target is blocked on interactive input, or its prompt held unsent text for about two hours; stderr says which; retry when it frees or its prompt is clear |
 | other | anything else; 1 for a message never taken in, stderr naming the target |
 
 There is no acknowledgement step. `--wait --until` returns only on a state
@@ -330,7 +330,10 @@ reporting on its own behalf. There is no deferred inbox and no drain: a message
 is either delivered now or reported as not delivered.
 
 Native Herdr refuses to prompt a blocked agent, so an open dialog is never
-typed into.
+typed into. Nor is a Claude, Codex, or AGY prompt that holds unsent text, where
+a human may be typing: before every send `herdr-say` reads it, and holds the
+message until it is clear, stderr saying so at once
+(`spec/domains/herdr-transport.spec.html#transport-say-typing`).
 
 A Claude agent whose turn dies at once on an API rate limit (credentials
 cooling down) has not processed the message, though Herdr saw it work
@@ -347,7 +350,7 @@ has exited never reached the agent, and `herdr-say` exits 1. Otherwise
 `herdr-say` sends the same message again, waits doubling from a minute,
 capped, until processed (exit 0) or about two hours pass (exit 69). The retry
 lives in that one send, so a caller bounded tighter does not hold it in the
-foreground. Codex and pi keep no Claude session: the state change alone
+foreground. Codex, pi, and AGY keep no Claude session: the state change alone
 confirms.
 
 A target Herdr does not find may be parked. The latest parked line naming it,
@@ -484,7 +487,9 @@ an API error is `stalled`, naming that error. A stop not stalled at which that
 session's record reads `status: shell`, a background command of NAME's own
 still running, is no stop: that command's end starts NAME's next turn, so the
 wait goes on until NAME has worked and stopped again, as if given that stop's
-`seq` as `--since`. A Herdr wait its server is too
+`seq` as `--since`. So is a stop of an AGY agent whose screen shows a
+background task or subagent of its own running, or a message queued behind its
+running turn. A Herdr wait its server is too
 loaded to answer (`server_unavailable`) is no stop: it waits again a second
 later, so only an agent that exited or a tab that closed ends it as gone.
 
@@ -494,8 +499,9 @@ else: its pane (`$HERDR_PANE_ID`) holds a live Claude session
 (`herdr-claude-session`), so the wait holds that task, prints the stop line as
 its output, and exits 0. The task's end is your wake, never text typed into
 your prompt, where a human may be typing and your conversation would record it
-as the operator's. Any other caller, Codex or pi, returns at once: the wait
-runs apart from it and sends its pane the stop line as a message. Either way
+as the operator's. Any other caller, Codex, pi, or AGY, returns at once: the
+wait runs apart from it and sends its pane the stop line as a message, again
+until it lands while it is blocked or its prompt holds unsent text. Either way
 a send that waits out a rate limit holds no caller in the foreground. Given
 `--since SEQ`, the `seq` of the stop the caller last read, the wait ends only
 once NAME has changed state since that stop and stopped again, or is gone: a
@@ -519,7 +525,7 @@ owner on each worker it sets to
 work and the operator on an owner it awaits a reply from. Run every
 `herdr-await` here as above, on Claude in the background. The
 wait's end is your only wake: no timer or poll. It goes on past a stop on the
-agent's own background command, so end your turn while it runs, never waiting
+agent's own background work, so end your turn while it runs, never waiting
 on it in the foreground. When relaunched from a park,
 run `herdr-await <name>`, sending nothing, on each agent you still await: your
 earlier waits ended with your process. When a wait ends on a stop for an agent

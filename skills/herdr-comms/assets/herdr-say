@@ -22,24 +22,34 @@
 # in once that turn has ended or Claude has exited never reached the agent.
 # Otherwise the same message is sent again, waits doubling from a minute,
 # capped, about two hours in all. The error names no time it clears.
-# Codex and pi keep no Claude session: the state change alone confirms.
+# Codex, pi, and AGY keep no Claude session: the state change alone confirms.
+#
+# Nothing is typed, and no key pressed, into a prompt that holds unsent text,
+# which it would join and submit: before every send, a re-send and a resumed
+# agent's goal included, the target's prompt is read (herdr-screen), and while
+# it holds any, the message waits, stderr saying so once, never the text. Still
+# held about two hours on, it exits 75. A pi prompt, or a screen that cannot be
+# read, is typed into as it comes
+# (spec/domains/herdr-transport.spec.html#transport-say-typing).
 #
 # A prompt Herdr reports stalled (agent_prompt_stalled: typed, no turn seen)
 # to a Claude agent landed when its transcript shows it taken in; else Enter
 # once in the agent's input submits it where it sits typed, and the transcript
 # decides again (spec/domains/herdr-transport.spec.html#transport-say-stalled).
-# A stall to Codex or pi fails.
+# One to AGY landed when its screen shows the message queued behind its running
+# turn. Any other stall to Codex, pi, or AGY fails.
 #
 # Exit codes are the contract callers rely on, including
 # `herdr-wake`, Spec Chat's wake provider:
-#   0   delivered: Herdr observed the agent change state, or a Claude agent's
-#       transcript shows a stalled prompt taken in; a Claude agent also
-#       processed it
+#   0   delivered: Herdr observed the agent change state, a Claude agent's
+#       transcript shows a stalled prompt taken in, or an AGY agent's screen
+#       shows it queued; a Claude agent also processed it
 #   69  not processed: a Claude agent's turn died on an API rate limit at every
 #       send; stderr names the target, the number of sends, the last API error;
 #       every re-send is already spent, so the caller never sends it again
-#   75  not delivered now because the target is blocked on interactive input;
-#       the caller should retry once the target is free
+#   75  not delivered now because the target is blocked on interactive input, or
+#       its prompt held unsent text for the whole hold; the caller should retry
+#       once the target is free, its prompt clear
 #   >0  anything else, 1 for a message never taken in or a target Herdr
 #       reports not ready whose pane holds a Claude, stderr naming the target,
 #       and that Claude's pane, process, and state, a stopped one's with the
@@ -100,7 +110,19 @@ done
 (($# == 2)) || { usage; exit 64; }
 target="$1"; message="$2"
 
+# Until $1's prompt holds no unsent text: a read every two seconds, as long in
+# all as the rate-limit waits below.
+clear_prompt() {
+  local n=0
+  while "$here/herdr-screen" "$1" 2>/dev/null | jq -e .unsent >/dev/null; do
+    ((n)) || echo "herdr-say: $target: its prompt holds unsent text; message held until it is clear" >&2
+    ((n++ < ${HERDR_SAY_HOLD_READS:-3600})) || {
+      echo "herdr-say: $target: its prompt still holds unsent text; not delivered, retry once it is clear" >&2; exit 75; }
+    sleep 2
+  done
+}
 prompt() {
+  clear_prompt "$1"
   rc=0; at="$(date -u +%FT%T.%3NZ)"
   out="$(herdr agent prompt "$1" "$message" --wait --until working --until idle 2>&1)" || rc=$?
 }
@@ -115,10 +137,13 @@ landed() {
     echo "herdr-say: $target is blocked on interactive input; not delivered" >&2; exit 75; }
   if [[ "$(code)" == agent_prompt_stalled ]] && pane="$(pane_of)" && "$here/herdr-claude-session" "$pane" >/dev/null; then
     taken && return
+    ! others_text || {
+      echo "herdr-say: $target: message never taken in; its prompt stalled and holds other unsent text" >&2; exit 1; }
     herdr agent send-keys "$name" enter >/dev/null 2>&1 || :
     taken && return
     echo "herdr-say: $target: message never taken in; its prompt stalled, unsent after Enter" >&2; exit 1
   fi
+  [[ "$(code)" != agent_prompt_stalled ]] || ! queued || return 0
   printf '%s\n' "$out" >&2
   # A target Herdr reports not ready may be a Claude its pane's shell took the
   # terminal back from, stopped: named with its pane, its process, its state,
@@ -128,6 +153,20 @@ landed() {
     echo "herdr-say: $target: not ready; $pane holds $held; not sent" >&2; exit 1
   fi
   exit "$rc"
+}
+# True when the prompt a send stalled in holds text not of the message, which
+# Enter would submit. Claude shows a long paste as its placeholder.
+others_text() {
+  "$here/herdr-screen" "$name" 2>/dev/null | jq -e --arg m "$message" '
+    def bare: gsub("\\s"; ""); .unsent // "" | bare as $t
+    | ($m | bare | contains($t)) or ($t | test("^\\[Pastedtext#[^\\]]*\\]$")) | not' >/dev/null
+}
+# True when an AGY agent's screen shows the message queued: a row of its queue
+# may show only the message's start, cut or wrapped.
+queued() {
+  "$here/herdr-screen" "$name" 2>/dev/null | jq -e --arg m "$message" '
+    def fold: gsub("\\s+"; " ") | ltrimstr(" ");
+    ($m | fold) as $m | any(.queued[] | fold; . != "" and (. as $row | $m | startswith($row)))' >/dev/null
 }
 taken() { local r; r="$(reply "$pane")" && [[ "$r" != '"queued"' ]]; }
 # The last send's reply in the transcript of pane $1's Claude session: the

@@ -18,17 +18,19 @@
 # A stop not stalled at which that session's record reads status shell, Claude
 # idle with a background command of its own running, is no stop: that
 # command's end starts NAME's next turn, so the wait goes on as if given that
-# stop's seq as --since. Any other status, or no Claude session, stops.
+# stop's seq as --since. So is a stop of an AGY agent whose screen
+# (herdr-screen) shows a background task or subagent of its own running, or a
+# message queued behind its running turn: it goes on by itself. Any other stops.
 # A caller whose pane ($HERDR_PANE_ID) holds a live Claude session
 # (herdr-claude-session), which runs it as its own background task, gets it
 # as the call's end: it waits in that task's foreground, prints the line on
 # stdout, and exits 0, so the task's end is the caller's wake, never text typed
-# into a prompt a human may be typing in. Any other caller, Codex or pi: it
+# into a prompt a human may be typing in. Any other caller, Codex, pi, or AGY: it
 # returns at once, waits apart from its caller, and sends the caller's pane the
-# line as a message; a wake the caller refuses while blocked on
-# interactive input (herdr-say exit 75) is sent again once it frees, until it
-# lands. Either way a send that waits out a rate limit holds no caller in the
-# foreground.
+# line as a message; a wake that does not land while the caller is blocked on
+# interactive input or its prompt holds unsent text (herdr-say exit 75, the
+# latter only after its own long hold) is sent again until it lands. Either way
+# a send that waits out a rate limit holds no caller in the foreground.
 # Given --since SEQ, the seq of the stop its caller last read, it ends only once
 # NAME has changed state since that stop and stopped again, or is gone, so an
 # agent that works and stops before the wait starts still ends it at once.
@@ -92,7 +94,8 @@ bounded() {
   done
 }
 # One wake per stop, its line on stdout for a Claude caller, else sent: a caller
-# blocked on interactive input (herdr-say exit 75) gets it once it frees.
+# blocked on interactive input, or whose prompt held unsent text for all of
+# herdr-say's hold (exit 75), gets it once it frees.
 stop() {
   [[ -z "$notice" ]] || { echo "herdr-await: $name stop=$1"; exit; }
   until "$here/herdr-say" "$caller" "herdr-await: $name stop=$1" >/dev/null 2>&1; (($? != 75)); do
@@ -118,15 +121,21 @@ api_error() {
 }
 # Till NAME stops; given --since and still at that stop, its next work, then
 # its stop, the stop read again at each bound. A stop not stalled with its own
-# background command running (status shell) is none: on as given its seq.
+# background command running (status shell), or of an AGY agent going on by
+# itself, is none: on as given its seq.
+goes_on() {
+  [[ "$(jq -r '.status // empty' <<<"$session")" == shell ]] ||
+    "$here/herdr-screen" "$pane" 2>/dev/null | jq -e '.tasks or .queued != []' >/dev/null
+}
 while :; do
   until await && { [[ -z "$since" ]] || ((seq > since)); }; do
     [[ -z "$since" ]] || await --until working
   done
-  session="$("$here/herdr-claude-session" "$(jq -Rr 'fromjson? | .result.agent.pane_id // empty' <<<"$out")" 2>/dev/null)"
+  pane="$(jq -Rr 'fromjson? | .result.agent.pane_id // empty' <<<"$out")"
+  session="$("$here/herdr-claude-session" "$pane" 2>/dev/null)"
   error="$(api_error "$(jq -r '.transcript // empty' <<<"$session")")"
   [[ -z "$error" ]] || stop "stalled (${error//$'\n'/ })"
-  [[ "$(jq -r '.status // empty' <<<"$session")" == shell ]] || break
+  goes_on || break
   since="$seq"
 done
 stop "$(jq -Rr 'fromjson? | .result.agent // empty | "\(.agent_status) seq=\(.state_change_seq)"' <<<"$out")"

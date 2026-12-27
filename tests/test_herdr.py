@@ -302,7 +302,7 @@ case "$sub" in
       # a reader that quits at the offer's first line always cut the read off.
       automode) printf ' Teach auto mode about your environment?\n'; "$FAKE_SLEEP" 0.2
         printf ' Claude Code reads this project and your recent Claude sessions.\n \xe2\x9d\xaf 1. Yes, teach it\n   2. Not now\n' ;;
-      # FAKE_PROMPT holds a Claude agent's input line, as Herdr reads it.
+      # FAKE_PROMPT holds an agent's input line, or its screen, as Herdr reads it.
       *)   printf 'root@box:/tmp# \n'; [[ ! -f "${FAKE_PROMPT:-}" ]] || cat "$FAKE_PROMPT" ;;
     esac ;;
   "pane send-keys")
@@ -389,11 +389,13 @@ case "$sub" in
     # Typed into a Claude still booting, the message stays in its prompt unsubmitted.
     # FAKE_PROMPT_STALLED poses Herdr seeing no turn start, the message:
     # taken, taken in all the same; typed, kept typed in the agent's input
-    # (FAKE_PROMPT) until an Enter submits it; else never submitted.
+    # (FAKE_PROMPT) until an Enter submits it; screen, leaving the agent's
+    # screen as FAKE_PROMPT.after has it; else never submitted.
     if [[ -n "${FAKE_PROMPT_STALLED:-}" || -e "$FAKE_CLAUDES.booting" ]]; then
       case "${FAKE_PROMPT_STALLED:-}" in
         taken) take_in "$4" ;;
         typed) printf '%s' "$4" >>"$FAKE_PROMPT" ;;
+        screen) mv "$FAKE_PROMPT.after" "$FAKE_PROMPT" ;;
       esac
       echo '{"error":{"code":"agent_prompt_stalled","message":"no reaction"},"id":"cli:agent:prompt"}' >&2; exit 1
     fi
@@ -457,6 +459,40 @@ case "$sub" in
     echo "{}" ;;
 esac
 """
+
+
+# Agents' screens as `herdr pane read --source visible --format ansi` gives
+# them: Claude's and Codex's read live, AGY's from the captures in upstream
+# herdrdev/herdr#6569, #4052, #2354, #3530, and #4735.
+BORDER = "─" * 60
+OFF, DIM, GRAY, CODEX_BG = "\x1b[0m", "\x1b[2m", "\x1b[38;2;168;168;168m", "\x1b[48;2;41;41;41m"
+AGY_QUEUED = "▸ {} (alt+m to send immediately)"
+
+
+def under_cursor(char):
+    # A character of a focused Claude prompt with its cursor on it.
+    return f"{OFF}\x1b[7m{char}{OFF}"
+
+
+def claude_screen(*prompt):
+    return "\r\n".join(("● on it", "", f"{OFF}\x1b[38;2;136;136;136m{'─' * 40} a1 ─{OFF}", *prompt,
+                        f"{OFF}\x1b[38;2;136;136;136m{BORDER}{OFF}", f"  {GRAY}⏵⏵ auto mode on · esc to interrupt{OFF}"))
+
+
+def codex_screen(first, *rest):
+    rows = [f"{CODEX_BG}\x1b[1m›{OFF}{CODEX_BG} {first}{OFF}", *(f"{CODEX_BG}{line}{OFF}" for line in rest)]
+    return "\r\n".join((f"{DIM}\x1b[1m›{OFF} old message", "", "• Done.", "", *rows, f"  {DIM}gpt-6 high{OFF}", "  ? for shortcuts"))
+
+
+def codex_bordered_screen(*prompt):
+    # As Codex 0.180.0 draws it on a terminal whose background it cannot read.
+    border = f"{OFF}\x1b[38;2;128;128;128m{BORDER}{OFF}"
+    return "\r\n".join(("• Done.", " ", border, *prompt, border, f"  {OFF}\x1b[38;2;246;226;183mgpt-6 default{OFF} · ~/proj",
+                        f"  {OFF}\x1b[1m←{OFF} for agents · {OFF}\x1b[1m? {OFF}for shortcuts"))
+
+
+def agy_screen(*prompt, above=(), footer="? for shortcuts      auto · Gemini Neon · high"):
+    return "\n".join(("● Running (sleep 9) (ctrl+o to expand)", *above, BORDER, *prompt, BORDER, footer))
 
 
 def fake_herdr_env(test, d):
@@ -2416,10 +2452,13 @@ class HerdrWrapperTest(unittest.TestCase):
                 "FAKE_TRANSCRIPT": transcript}
 
     def say_to_claude(self, *replies, target="implementer-ann-1", pane="w1:p1", on_wait="",
-                      message="review ANN-1", parked=False, **env):
+                      message="review ANN-1", parked=False, status="idle", **env):
         # A Claude agent in pane, under the name target, replying replies;
-        # given parked, parked.
-        agent = {"result": {"agent": {"name": target, "pane_id": pane, "agent_status": "idle"}}}
+        # given parked, parked. Its prompt is read where env gives FAKE_PROMPT,
+        # a whole screen (screen).
+        agent = {"result": {"agent": {"name": target, "pane_id": pane, "agent_status": status}}}
+        if "FAKE_PROMPT" in env and env.get("FAKE_PROMPT_STALLED") != "typed":
+            agent["result"]["agent"]["agent"] = "claude"
         return self.say(target, message, **self.replying(*replies, pane=pane, on_wait=on_wait, parked=parked),
                         FAKE_AGENT_GET=json.dumps(agent), **env)
 
@@ -2539,6 +2578,148 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.sends("implementer-ann-1"), 1)
         self.assertEqual(self.calls().count("send-keys"), 1)
         self.assertIn("agent send-keys implementer-ann-1 enter\n", self.calls())
+
+    def screen(self, text, name="screen"):
+        # A file holding an agent's screen, for FAKE_PROMPT.
+        path = Path(self.tmp.name) / name
+        path.write_text(text)
+        return path
+
+    def say_at(self, cli, text, status="idle", **env):
+        # herdr-say to an agent on cli whose screen is text, holding its
+        # message for three reads of the prompt, no clock run.
+        agent = {"result": {"agent": {"agent": cli, "pane_id": "w1:p1", "agent_status": status}}}
+        self.log.unlink(missing_ok=True)
+        self.waits = Path(self.tmp.name) / "waits"
+        self.waits.unlink(missing_ok=True)
+        return self.say("a1", "review ANN-1", **{
+            **self.replying(parked=True), "FAKE_REPLIES": "", "FAKE_AGENT_GET": json.dumps(agent),
+            "FAKE_PROMPT": str(self.screen(text)), "HERDR_SAY_HOLD_READS": "3", **env})
+
+    def test_say_types_nothing_into_a_prompt_that_holds_unsent_text(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-human-typing,
+        # transport-say-typing: on each CLI, working or not, one line or more,
+        # and in Claude's shell mode though empty.
+        for name, cli, text in (
+                ("line", "claude", claude_screen("❯\u00a0what is in fl")),
+                ("colored marker", "claude", claude_screen(f"{GRAY}❯\u00a0{OFF}what is in fl")),
+                ("first line blank", "claude", claude_screen("❯\u00a0", "  and then", "", "  the rest")),
+                ("typed before a completion", "claude", claude_screen(f"❯\u00a0/com{DIM}pact{OFF}")),
+                ("shell mode", "claude", claude_screen("!\u00a0")),
+                ("cursor on its only character", "claude", claude_screen(f"❯\u00a0{under_cursor('x')}")),
+                ("cursor in its middle", "claude", claude_screen(f"❯\u00a0what {under_cursor('i')}s in fl")),
+                ("line", "codex", codex_screen("what is in fl")),
+                ("first line blank", "codex", codex_screen("", "  and then")),
+                ("bordered", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF} what is in fl")),
+                ("bordered, first line blank", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF}", "  second row")),
+                ("bordered, blank lines", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF}", " ", "  third row")),
+                ("line", "agy", agy_screen("> what is in fl"))):
+            for status in ("idle", "working"):
+                with self.subTest(cli=cli, prompt=name, status=status):
+                    r = self.say_at(cli, text, status)
+                    self.assertEqual(r.returncode, 75, r.stderr)
+                    self.assertNotRegex(self.calls(), "agent prompt|send-keys")
+
+    def test_say_types_at_once_into_a_prompt_that_holds_no_unsent_text(self):
+        # spec/domains/herdr-transport.spec.html#transport-say-typing: what the
+        # CLI itself shows in its prompt is none, nor what its transcript or
+        # footer shows; a pi agent's prompt is not read.
+        for name, cli, text in (
+                ("empty", "claude", claude_screen("❯\u00a0")),
+                ("suggestion", "claude", claude_screen(f"❯\u00a0{OFF}{DIM}status of the lanes?{OFF}")),
+                ("focused placeholder", "claude", claude_screen(
+                    f'❯\u00a0{under_cursor("T")}{DIM}ry "create a util..."{OFF}')),
+                ("focused queue placeholder", "claude", claude_screen(
+                    f"❯\u00a0{under_cursor('P')}{DIM}ress up to edit queued messages{OFF}")),
+                ("old message above", "claude", BORDER + "\n❯ old message\n\n" + claude_screen("❯\u00a0")),
+                ("placeholder", "codex", codex_screen(f"{DIM}Ask Codex to do anything{OFF}")),
+                ("starfield", "codex", codex_screen(f"{DIM}Ask Codex{OFF}{CODEX_BG} \u2802\u2840{DIM}\u2801")),
+                ("bordered, placeholder", "codex", codex_bordered_screen(
+                    f"{OFF}\x1b[1m›{OFF} {OFF}{DIM}Ask Codex to do anything{OFF}")),
+                ("bordered, empty", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF}")),
+                ("empty", "agy", agy_screen(">")),
+                ("old message above", "agy", BORDER + "\n> old message\n\n● Done.\n\n" + agy_screen(">")),
+                ("unread", "pi", claude_screen("❯\u00a0what is in fl"))):
+            with self.subTest(cli=cli, prompt=name):
+                r = self.say_at(cli, text)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertIn("delivered a1 review ANN-1\n", self.calls())
+                self.assertEqual(self.slept(), [])
+
+    def test_say_sends_a_held_message_once_the_prompt_is_clear(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-human-typing-cleared:
+        # the human submits the line at the second wait; the message then goes
+        # in once, on its own.
+        typed = self.screen(claude_screen("❯\u00a0what is in fl"))
+        clear = self.screen(claude_screen("❯\u00a0"), "clear")
+        r = self.say_to_claude("ok", FAKE_PROMPT=str(typed), on_wait=(
+            f'echo wait >>"{self.log}"; [ "$(grep -c "^wait$" "{self.log}")" != 2 ] || cp "{clear}" "{typed}"'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "herdr-say: implementer-ann-1: its prompt holds unsent text; message held until it is clear\n")
+        steps = re.findall(r"^wait$|^agent prompt|^delivered|send-keys", self.calls(), re.M)
+        self.assertEqual(steps, ["wait", "wait", "agent prompt", "delivered"])
+
+    def test_say_reports_a_message_held_to_its_bound_not_delivered(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-human-typing-kept:
+        # the line stays unsent, so the send ends 75, naming the agent and why,
+        # never the text itself.
+        r = self.say_at("claude", claude_screen("❯\u00a0what is in fl"))
+        self.assertEqual(r.returncode, 75)
+        self.assertEqual(r.stderr, "herdr-say: a1: its prompt holds unsent text; message held until it is clear\n"
+                                   "herdr-say: a1: its prompt still holds unsent text; not delivered, retry once it is clear\n")
+        self.assertEqual(len(self.slept()), 3)
+        self.assertNotIn("agent prompt", self.calls())
+
+    def test_say_holds_a_resend_too_while_the_prompt_holds_unsent_text(self):
+        # spec/domains/herdr-transport.spec.html#transport-say-typing: the human
+        # starts typing while the send waits out a rate limit.
+        screen = self.screen(claude_screen("❯\u00a0"))
+        clear = self.screen(claude_screen("❯\u00a0"), "clear")
+        typed = self.screen(claude_screen("❯\u00a0what is in fl"), "typed")
+        r = self.say_to_claude("rate_limit", "ok", FAKE_PROMPT=str(screen), on_wait=(
+            f'echo "wait $1" >>"{self.log}"; case $1 in 60) cp "{typed}" "{screen}" ;; 2) cp "{clear}" "{screen}" ;; esac'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        steps = re.findall(r"^wait (?:60|2)$|^delivered", self.calls(), re.M)
+        self.assertEqual(steps, ["delivered", "wait 60", "wait 2", "delivered"])
+
+    def test_say_to_an_agent_blocked_on_a_dialog_is_not_held_as_unsent_text(self):
+        # spec/domains/herdr-transport.spec.html#transport-say-typing: its
+        # dialog's choice stands where a prompt would, and Herdr refuses the send.
+        for cli, text in (("claude", claude_screen("❯\u00a01. Yes", "  2. No")), ("codex", codex_screen("1. Yes", "  2. No"))):
+            r = self.say_at(cli, text, "blocked", FAKE_PROMPT_BLOCKED="1")
+            self.assertEqual((r.returncode, r.stderr), (75, "herdr-say: a1 is blocked on interactive input; not delivered\n"))
+            self.assertEqual(self.slept(), [])
+
+    def test_say_presses_enter_on_a_stalled_prompt_only_when_it_holds_the_message(self):
+        # spec/domains/herdr-transport.spec.html#transport-say-typing: a human's
+        # text there would be submitted. The message itself may show wrapped,
+        # or, pasted long, as Claude's placeholder.
+        for i, (held, keys) in enumerate((
+                (["❯\u00a0what is in fl"], 0), (["❯\u00a0review ANN-1 and al"], 0),
+                (["❯\u00a0review", "  ANN-1"], 1), (["❯\u00a0[Pasted text #1 +20 lines]"], 1))):
+            with self.subTest(held=held):
+                screen = self.screen(claude_screen("❯\u00a0"))
+                self.screen(claude_screen(*held), "screen.after")
+                r = self.say_to_claude("ok", pane=f"w{i}:p1", FAKE_PROMPT_STALLED="screen", FAKE_PROMPT=str(screen))
+                self.assertEqual(r.returncode, 1)
+                self.assertRegex(r.stderr, r"^herdr-say: implementer-ann-1: message never taken in\b[^\n]*\n$")
+                self.assertEqual(self.calls().count("send-keys"), keys)
+                self.log.unlink()
+
+    def test_say_counts_a_stalled_prompt_an_agy_agent_shows_queued_delivered(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-say-stalled-agy-queued:
+        # Herdr reads a working AGY agent as done once it queues the message.
+        # Its row may show the message cut; a stall whose message is not
+        # queued, its transcript alone quoting it, still fails.
+        for above, rc in (((AGY_QUEUED.format("review ANN-1"),), 0), ((AGY_QUEUED.format("review A…"),), 0),
+                          (("▸ review", "  ANN-1 (alt+m to send immediately)"), 0),
+                          ((AGY_QUEUED.format("another message"),), 1), ((AGY_QUEUED.format("review ANN-1"), ""), 1), ((), 1)):
+            with self.subTest(above=above):
+                self.screen(agy_screen(">", above=above), "screen.after")
+                r = self.say_at("agy", agy_screen(">"), "done", FAKE_PROMPT_STALLED="screen")
+                self.assertEqual(r.returncode, rc, r.stderr)
+                self.assertEqual("agent_prompt_stalled" in r.stderr, rc == 1)
+                self.assertEqual(self.calls().count("agent prompt"), 1)
 
     def test_say_judges_a_slash_command_by_the_record_claude_makes_of_it(self):
         # Claude records /goal ARGS as its name and args in tags, so a /goal
@@ -3389,6 +3570,58 @@ class HerdrWrapperTest(unittest.TestCase):
         status("idle")
         Path(self.env["FAKE_WORKED"]).touch()
         self.assertEqual((p.wait(timeout=10), p.stdout.read()), (0, "herdr-await: implementer-ann-1 stop=done seq=44\n"))
+
+    def agy_goes_on(self, screen):
+        # The wait of a Claude owner on an AGY worker Herdr reads as done while
+        # its screen shows it goes on by itself: it does not end at that stop,
+        # and ends once, on the stop after the worker has worked again.
+        self.claude_caller()
+        shown = self.screen(screen)
+        tab = f"w5:t-{uuid.uuid4()}"
+        self.addCleanup(self.reap, tab)
+        agent = {"result": {"agent": {"agent": "agy", "pane_id": "w9:p1", "agent_status": "done"}}}
+        p = subprocess.Popen([str(AWAIT), "implementer-ann-1"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True,
+                             env={**self.env, "HERDR_PANE_ID": "w5:p2", "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w5",
+                                  "FAKE_WAIT_STATUS": "done", "FAKE_AGENT_GET": json.dumps(agent), "FAKE_PROMPT": str(shown)})
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.progressing(tab, lambda: p.poll() is not None or "agent wait implementer-ann-1 --until working" in self.calls(),
+                         "no wait for the worker's next work")
+        self.assertIsNone(p.poll(), "woke its caller on a worker that goes on by itself")
+        self.screen(agy_screen(">", above=("● Ran 2 tasks · 1 task",)))
+        Path(self.env["FAKE_WORKED"]).touch()
+        self.progressing(tab, lambda: p.poll() is not None, "the wait never ended")
+        self.assertEqual((p.returncode, p.stdout.read()), (0, "herdr-await: implementer-ann-1 stop=done seq=44\n"))
+        self.log.unlink()
+        Path(self.env["FAKE_WORKED"]).unlink()
+
+    def test_await_waits_past_a_stop_on_an_agy_agents_own_task_or_subagent(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-await-agy-own-task.
+        for footer in ("? for shortcuts   Gemini Neon · high · 1 task", "? for shortcuts   Gemini Neon · high · 2 task(s)",
+                       f"  ● Agent(self: Command Runner)  Sleep command · 10s\n{BORDER}\n"
+                       "-- INSERT -- ? for shortcuts   accept-edits · Gemini 3.8 Flash · high · 1 subagent(s)"):
+            with self.subTest(footer=footer):
+                self.agy_goes_on(agy_screen(">", footer=footer))
+
+    def test_await_waits_past_a_stop_on_a_message_queued_to_an_agy_agent(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-await-agy-queued.
+        self.agy_goes_on(agy_screen(">", above=("⡿ 0/8 steps · Running command... 2s", AGY_QUEUED.format("Also say ACK.")),
+                                    footer="  Press up to edit queued messages     auto · Gemini Neon · high"))
+
+    def test_await_holds_its_wake_while_a_callers_prompt_holds_unsent_text(self):
+        # spec/domains/herdr-transport.spec.html#transport-await: a Codex
+        # caller's half-written line is left alone, a wake whose hold passed
+        # sent again, and the wake lands once when the line is gone.
+        self.screen(codex_screen("what is in fl"))
+        agent = {"result": {"agent": {"agent": "codex", "pane_id": "w5:p2", "agent_status": "idle"}}}
+        r = self.awaits("implementer-ann-1", FAKE_AGENT_GET=json.dumps(agent), HERDR_SAY_HOLD_READS="0",
+                        FAKE_PROMPT=str(Path(self.tmp.name) / "screen"))
+        self.progressing(r.tab, lambda: self.calls().count("agent wait w5:p2") > 1, "the held wake was not sent again")
+        self.assertNotIn("agent prompt w5:p2", self.calls())
+        self.screen(codex_screen(""))
+        self.assertEqual(self.woken(r.tab), "herdr-await: implementer-ann-1 stop=idle seq=42")
+        self.progressing(r.tab, lambda: not self.tagged_pids(r.tab), "the wait outlived its wake")
+        self.assertEqual(self.calls().count("delivered w5:p2 "), 1)
 
     def test_await_waits_out_a_herdr_server_too_loaded_to_answer(self):
         # spec/domains/herdr-transport.spec.html#transport-await,
