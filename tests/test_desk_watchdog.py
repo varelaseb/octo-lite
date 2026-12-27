@@ -10,10 +10,14 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import tomllib
 import unittest
+import uuid
+
+from tests.test_herdr import CLOSE, FAKE_HERDR, STATE, fake_herdr_env
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/octo-desk-watchdog"
 MST = timezone(timedelta(hours=-7))
@@ -49,12 +53,14 @@ def load():
 
 
 class FakeBox:
-    def __init__(self, agents=None, tails=None, up=None):
+    def __init__(self, agents=None, tails=None, up=None, panes=("w9:p2", "w126:p2", "w127:p2")):
+        self.pane_ids = panes and set(panes)
         self.agents_by_pane = agents or {}
         self.tails = tails or {}
         self.up = up
-        self.said, self.closed, self.started, self.probes = [], [], [], 0
+        self.said, self.replaced, self.started, self.probes = [], [], [], 0
         self.next_pane = "w200:p2"
+        self.say_exit = 0  # herdr-say's: 75 held, 124 timed out
 
     def agents(self):
         return dict(self.agents_by_pane)
@@ -66,22 +72,23 @@ class FakeBox:
         self.probes += 1
         return self.up
 
-    def pane(self, pane):
-        return {"tab_id": pane.split(":")[0] + ":t2", "cwd": "/srv/desk"}
+    def panes(self):
+        return self.pane_ids
 
-    def say(self, target, text):
+    def say(self, target, text, **_):
         self.said.append((target, text))
-        return True
+        return self.say_exit
 
-    def close(self, tab):
-        self.closed.append(tab)
+    def replace(self, pane, name, runtime):
+        self.replaced.append((pane, name, runtime))
+        return pane
 
     def start(self, cwd, name, runtime, model):
         self.started.append((cwd, name, runtime, model))
         return self.next_pane
 
 
-class DeskWatchdogTest(unittest.TestCase):
+class WatchdogCase(unittest.TestCase):
     def setUp(self):
         self.mod = load()
         tmp = tempfile.TemporaryDirectory()
@@ -101,6 +108,10 @@ class DeskWatchdogTest(unittest.TestCase):
             (self.state / "running" / pane).write_text(json.dumps(
                 {"pane": pane, "name": lane, "kind": runtime, "cwd": "/srv/desk", "operating_model": "/m.md"}))
 
+    def log(self, lane, *lines):
+        (self.state / "lanes" / f"{lane}.handoffs.jsonl").write_text(
+            "".join((l if isinstance(l, str) else json.dumps(l)) + "\n" for l in lines))
+
     def agent(self, pane="w126:p2", kind="agy", status="idle", seq=10, name="sentry-triage-desk"):
         return {pane: {"pane_id": pane, "agent": kind, "agent_status": status, "state_change_seq": seq,
                        "name": name, "cwd": "/srv/desk"}}
@@ -118,9 +129,35 @@ class DeskWatchdogTest(unittest.TestCase):
         log = self.state / "operator.handoffs.jsonl"
         return [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
 
+    def assert_told_once(self, box, says, *minutes):
+        # transport-desk-watchdog: a held message goes again next pass, one that timed out may still land.
+        before = self.state_files()
+        for say_exit, sends in ((75, 2), (124, 1)):
+            with self.subTest(say_exit=say_exit):
+                self.restore(before)
+                box.said, box.say_exit = [], say_exit
+                self.run_pass(box, self.now + timedelta(minutes=minutes[0]))
+                box.say_exit = 0
+                for at in minutes[1:]:
+                    self.run_pass(box, self.now + timedelta(minutes=at))
+                self.assertEqual([to for to, _ in box.said], ["wD:p1M4"] * sends)
+                for _, text in box.said:
+                    self.assertIn(says, text)
+
+    def state_files(self):
+        return {p.relative_to(self.state): p.read_text() for p in self.state.rglob("*") if p.is_file()}
+
+    def restore(self, files):
+        shutil.rmtree(self.state)
+        for name, text in files.items():
+            (self.state / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.state / name).write_text(text)
+
     def memory(self):
         return json.loads((self.state / "desk-watchdog-state.json").read_text())
 
+
+class DeskWatchdogTest(WatchdogCase):
     def test_healthy_desk_is_left_alone(self):
         self.desk(runtime="claude")
         box = FakeBox(self.agent(kind="claude", status="working"))
@@ -133,18 +170,54 @@ class DeskWatchdogTest(unittest.TestCase):
         self.assertEqual(self.run_pass(FakeBox()), "")
 
     def test_parked_desk_is_not_dead(self):
+        # transport-desk-watchdog: Claude, no running record, and its log's
+        # latest parked line names its pane, past a line that is no JSON.
         self.desk(running=False, runtime="claude")
-        out = self.run_pass(FakeBox(), self.now + timedelta(hours=1))
+        self.log("sentry-triage-desk", {"at": "2026-12-19T00:00:00Z", "kind": "parked", "pane": "w1:p1"}, "{cut off",
+                 {"at": "2026-12-20T00:00:00Z", "kind": "parked", "pane": "w126:p2"})
+        box = FakeBox(up={"claude": True, "codex": True})
+        self.run_pass(box)
+        out = self.run_pass(box, self.now + timedelta(hours=1))
         self.assertIn("PARKED", out)
+        self.assertEqual(out.count("sentry-triage-desk.handoffs.jsonl: line 2 is not a JSON object; skipped"), 1)
+        self.assertEqual((box.replaced, box.started, box.said), ([], [], []))
 
-    def test_crashed_desk_fails_over_after_the_stall_window(self):
+    def test_a_stopped_desk_is_down_on_any_runtime_with_or_without_a_running_record(self):
+        # acceptance-desk-stopped, acceptance-desk-stopped-agy: Herdr lists no
+        # agent for a stopped one. Only a parked Claude desk has no running
+        # record and its pane in its log's latest parked line; each of these
+        # lacks one of the two, or is no Claude.
+        line = {"at": "2026-12-20T00:00:00Z", "kind": "parked", "pane": "w126:p2"}
+        for runtime, running, parked, to in (("claude", True, [line], "codex"), ("claude", False, [], "codex"),
+                                             ("claude", False, [dict(line, pane="w1:p1")], "codex"),
+                                             ("agy", True, [], "claude"), ("agy", False, [], "claude"),
+                                             ("agy", False, [line], "claude")):
+            with self.subTest(runtime=runtime, running=running, parked=parked):
+                self.setUp()
+                self.desk(runtime=runtime, running=running)
+                self.log("sentry-triage-desk", *parked)
+                box = FakeBox(up={"claude": True, "codex": True})
+                self.assertIn("COOLING", self.run_pass(box))
+                self.assertIn(f"DEAD (no agent in its pane) -> failover to {to}",
+                              self.run_pass(box, self.now + timedelta(minutes=5)))
+                self.assertEqual((box.replaced, box.started), ([("w126:p2", "sentry-triage-desk", to)], []))
+                self.assertEqual((self.record()["owner"], self.record()["runtime"]), ("w126:p2", to))
+
+    def test_a_desk_waits_while_herdr_does_not_list_its_panes(self):
+        # A start in a new space beside a pane Herdr still has would leave two.
         self.desk()
-        box = FakeBox(up={"claude": True, "codex": True, "agy": False})
-        self.assertIn("COOLING (process exited)", self.run_pass(box))
+        box = FakeBox(up={"claude": True}, panes=None)
+        self.assertIn("next pass tries again", self.run_pass(box, None, "--stall-minutes", "0"))
+        self.assertEqual((box.replaced, box.started), ([], []))
+
+    def test_crashed_desk_whose_pane_is_gone_fails_over_in_a_new_space_after_the_stall_window(self):
+        self.desk()
+        box = FakeBox(up={"claude": True, "codex": True, "agy": False}, panes={"w1:p1"})
+        self.assertIn("COOLING (no agent in its pane)", self.run_pass(box))
         self.assertEqual(box.started, [])
         out = self.run_pass(box, self.now + timedelta(minutes=6))
-        self.assertIn("DEAD (process exited) -> failover to claude", out)
-        self.assertEqual(box.closed, ["w126:t2"])
+        self.assertIn("DEAD (no agent in its pane) -> failover to claude", out)
+        self.assertEqual(box.replaced, [])
         self.assertEqual(box.started, [("/srv/desk", "sentry-triage-desk", "claude", "/m.md")])
         rec = self.record()
         self.assertEqual((rec["owner"], rec["runtime"], rec["standing"], rec["goal"]),
@@ -203,13 +276,11 @@ class DeskWatchdogTest(unittest.TestCase):
         box = FakeBox(up={"claude": True, "codex": True})
         self.run_pass(box)
         self.run_pass(box, self.now + timedelta(minutes=6))
-        self.assertEqual(len(box.started), 1)
-        box.agents_by_pane = {}
-        (self.state / "running/w200:p2").write_text(json.dumps({"pane": "w200:p2", "name": "sentry-triage-desk"}))
+        self.assertEqual(len(box.replaced), 1)
         self.run_pass(box, self.now + timedelta(minutes=12))
         out = self.run_pass(box, self.now + timedelta(minutes=18))
         self.assertIn("-> hold: failed over at 2026-12-20T19:26:00Z", out)
-        self.assertEqual(len(box.started), 1)
+        self.assertEqual(len(box.replaced), 1)
         self.assertIn("-> failover to codex", self.run_pass(box, self.now + timedelta(minutes=37)))
 
     def test_all_providers_down_tells_the_operator_once(self):
@@ -225,13 +296,25 @@ class DeskWatchdogTest(unittest.TestCase):
         self.assertIn("failover to claude", self.run_pass(box, self.now + timedelta(minutes=20)))
         self.assertNotIn("all_down", self.memory())
 
+    def test_all_providers_down_held_from_the_operator_is_told_next_pass(self):
+        self.desk()
+        box = FakeBox(self.agent(), {"w126:p2": AGY_COOLDOWN}, up={"claude": False, "codex": False, "agy": False})
+        self.run_pass(box)
+        self.assert_told_once(box, "no fallback runtime", 5, 10, 15)
+
+    def test_a_desk_it_cannot_restart_held_from_the_operator_is_told_next_pass(self):
+        self.desk(running=False)
+        box = FakeBox(up={"claude": True}, panes={"w1:p1"})
+        self.run_pass(box)
+        self.assert_told_once(box, "restart it by hand", 6, 11, 16)
+
     def test_dry_run_changes_nothing(self):
         self.desk()
         before = (self.state / "lanes/sentry-triage-desk.toml").read_text()
         box = FakeBox(up={"claude": True})
         out = self.run_pass(box, None, "--dry-run", "--stall-minutes", "0")
-        self.assertIn("-> failover to claude (process exited) [dry run]", out)
-        self.assertEqual((box.said, box.closed, box.started), ([], [], []))
+        self.assertIn("-> failover to claude (no agent in its pane) [dry run]", out)
+        self.assertEqual((box.said, box.replaced, box.started), ([], [], []))
         self.assertEqual((self.state / "lanes/sentry-triage-desk.toml").read_text(), before)
         self.assertFalse((self.state / "desk-watchdog-state.json").exists())
 
@@ -239,7 +322,7 @@ class DeskWatchdogTest(unittest.TestCase):
         self.desk(lane="tur9335-ticket-triage", pane="w127:p2", runtime="agy")
         (self.state / "running/w127:p2").write_text(json.dumps({"pane": "w127:p2", "name": "notes-triage-desk",
                                                                 "cwd": "/srv/desk"}))
-        box = FakeBox(up={"claude": True})
+        box = FakeBox(up={"claude": True}, panes={"w1:p1"})
         orig = box.start
 
         def start(cwd, name, runtime, model):  # octo-lite-start writes lanes/<name>.toml
@@ -250,6 +333,156 @@ class DeskWatchdogTest(unittest.TestCase):
         self.assertEqual(box.started[0][1], "notes-triage-desk")
         self.assertEqual(sorted(p.name for p in (self.state / "lanes").glob("*.toml")), ["tur9335-ticket-triage.toml"])
         self.assertEqual(self.record("tur9335-ticket-triage")["owner"], "w200:p2")
+
+
+class GoneOwnerTest(WatchdogCase):
+    """octo-lite.spec.html#octo-lane-record-gone."""
+
+    def lane(self, name, pane, *lines, **extra):
+        # An open lane's record, log, and notes; each file by its name.
+        lanes = self.state / "lanes"
+        keys = {"owner": pane, "repository": "o/r", "issue": name.split("-")[0].upper(), "goal": "g", **extra}
+        (lanes / f"{name}.toml").write_text("".join(f"{k} = {json.dumps(v)}\n" for k, v in keys.items()))
+        self.log(name, {"at": "2026-12-19T00:00:00Z", "kind": "spawn", "pane": "w8:p3"}, *lines)
+        (lanes / f"{name}-notes").mkdir()
+        (lanes / f"{name}-notes/n.md").write_text(name)
+        return self.files(lanes, name)
+
+    def files(self, folder, name):
+        return {str(p.relative_to(folder)): p.read_text() for p in sorted(folder.rglob("*"))
+                if p.is_file() and p.relative_to(folder).parts[0].startswith(name)}
+
+    def hours(self, box, *hours):
+        return [self.run_pass(box, self.now + timedelta(hours=h)) for h in hours]
+
+    def assert_open(self, name, files):
+        self.assertEqual(self.files(self.state / "lanes", name), files)
+        self.assertFalse((self.state / "lanes/archive").exists())
+
+    def test_two_gone_lanes_are_archived_unchanged_and_told_once(self):
+        # acceptance-gone-archived, acceptance-gone-told.
+        one = self.lane("ann1-a", "w1:p2", "not json", pr=7)
+        two = self.lane("ann2-b", "w2:p2")
+        box = FakeBox()
+        self.hours(box, 0, 24)
+        self.assertEqual(box.said, [])
+        self.hours(box, 24.1, 24.2)
+        archive = self.state / "lanes/archive"
+        self.assertEqual((self.files(archive, "ann1-a"), self.files(archive, "ann2-b")), (one, two))
+        self.assertEqual([p.name for p in (self.state / "lanes").iterdir()], ["archive"])
+        ((to, text),) = box.said
+        self.assertEqual(to, "wD:p1M4")
+        self.assertIn("ann1-a (ANN1, PR o/r#7); ann2-b (ANN2, no PR)", text)
+        self.assertEqual([{k: v for k, v in e.items() if k != "at"} for e in self.events()], [
+            {"kind": "archived", "lane": lane, "issue": issue, "pane": pane, "since": "2026-12-20T19:20:00Z"}
+            for lane, issue, pane in (("ann1-a", "ANN1", "w1:p2"), ("ann2-b", "ANN2", "w2:p2"))])
+        self.assertEqual(self.memory()["gone"], {})
+
+    def test_archived_lanes_held_from_the_operator_are_told_next_pass(self):
+        self.lane("ann1-a", "w1:p2")
+        box = FakeBox()
+        self.run_pass(box)
+        self.assert_told_once(box, "archived ann1-a (ANN1, no PR)", 1450, 1455, 1460)
+
+    def test_archived_lanes_held_from_the_operator_join_the_next_ones_whatever_herdr_lists(self):
+        self.lane("ann1-a", "w1:p2")
+        box = FakeBox()
+        self.run_pass(box)
+        self.lane("ann2-b", "w2:p2")
+        box.say_exit = 75
+        self.hours(box, 1, 24.5)
+        box.pane_ids = None
+        self.hours(box, 24.6)
+        self.assertEqual(len(box.said), 2)
+        before = self.memory()
+        self.run_pass(box, self.now + timedelta(hours=26), "--dry-run")
+        self.assertEqual((len(box.said), self.memory()), (2, before))
+        box.pane_ids, box.say_exit = {"w9:p2"}, 0
+        self.hours(box, 26, 26.1)
+        self.assertEqual(len(box.said), 3)
+        self.assertIn("archived ann1-a (ANN1, no PR); ann2-b (ANN2, no PR):", box.said[-1][1])
+
+    def test_an_owner_gone_under_a_day_stays(self):
+        # acceptance-gone-recent.
+        files = self.lane("ann1-a", "w1:p2")
+        box = FakeBox()
+        self.hours(box, 0, 1)
+        self.assert_open("ann1-a", files)
+        self.assertEqual(box.said, [])
+
+    def test_a_pane_back_or_another_owner_starts_the_day_again(self):
+        for change in ("back", "owner"):
+            with self.subTest(change):
+                self.setUp()
+                files = self.lane("ann1-a", "w1:p2")
+                box = FakeBox()
+                self.hours(box, 0)
+                if change == "back":
+                    box.pane_ids.add("w1:p2")
+                    self.hours(box, 20)
+                    box.pane_ids.remove("w1:p2")
+                else:
+                    record = self.state / "lanes/ann1-a.toml"
+                    record.write_text(record.read_text().replace("w1:p2", "w1:p5"))
+                    files = self.files(self.state / "lanes", "ann1-a")
+                self.hours(box, 21, 44)
+                self.assert_open("ann1-a", files)
+
+    def test_a_parked_owner_stays_its_pane_open_or_its_tab_closed(self):
+        # acceptance-gone-parked, acceptance-gone-parked-closed: the shape of
+        # a lane parked eleven days at a human gate, whose parked line follows
+        # gate lines of a later time.
+        lines = [{"at": "2026-12-16T00:11:12Z", "kind": "gate"}, {"at": "2026-12-16T00:44:36Z", "kind": "gate"},
+                 {"at": "2026-12-16T00:21:56Z", "kind": "parked", "pane": "wM2:p2", "name": "ann3-proto",
+                  "role": "orchestrator", "cwd": "/srv/w", "session": "s-1"}]
+        for panes in ({"wM2:p2", "w9:p2"}, {"w9:p2"}):
+            with self.subTest(panes=panes):
+                self.setUp()
+                files = self.lane("ann3-proto", "wM2:p2", *lines, waiting_on="")
+                box = FakeBox(panes=panes)
+                self.hours(box, 0, 48, 11 * 24)
+                self.assert_open("ann3-proto", files)
+                self.assertEqual((box.said, self.events()), ([], []))
+
+    def test_an_owner_parked_in_an_earlier_pane_is_gone(self):
+        self.lane("ann1-a", "w1:p2", {"at": "2026-12-19T00:00:00Z", "kind": "parked", "pane": "w0:p2"})
+        self.hours(FakeBox(), 0, 25)
+        self.assertTrue((self.state / "lanes/archive/ann1-a.toml").exists())
+
+    def test_nothing_is_archived_while_herdr_lists_no_panes_or_for_a_standing_desk(self):
+        files = self.lane("ann1-a", "w1:p2")
+        box = FakeBox()
+        self.hours(box, 0)
+        box.pane_ids = None
+        self.hours(box, 25)
+        self.assert_open("ann1-a", files)
+        self.setUp()
+        files = self.lane("desk", "w1:p2", standing=True)
+        self.hours(FakeBox(up={}), 0, 25)
+        self.assert_open("desk", files)
+
+    def test_a_dry_run_archives_nothing(self):
+        files = self.lane("ann1-a", "w1:p2")
+        box = FakeBox()
+        self.hours(box, 0)
+        before = self.memory()
+        self.assertIn("-> archive [dry run]", self.run_pass(box, self.now + timedelta(hours=25), "--dry-run"))
+        self.assert_open("ann1-a", files)
+        self.assertEqual((self.memory(), box.said, self.events()), (before, [], []))
+
+    def test_a_move_cut_short_is_finished_and_no_archived_name_is_overwritten(self):
+        files = self.lane("ann1-a", "w1:p2")
+        archive = self.state / "lanes/archive"
+        archive.mkdir()
+        (self.state / "lanes/ann1-a-notes").rename(archive / "ann1-a-notes")  # cut short after the notes
+        theirs = self.lane("ann2-b", "w2:p2")
+        (archive / "ann2-b.toml").write_text("another")
+        box = FakeBox()
+        self.assertIn("ann2-b: not archived", self.hours(box, 0, 25)[1])
+        self.assertEqual(self.files(archive, "ann1-a"), files)
+        self.assertEqual(self.files(archive, "ann2-b"), {"ann2-b.toml": "another"})
+        self.assertEqual({k: v for k, v in self.files(self.state / "lanes", "ann2-b").items()}, theirs)
+        self.assertNotIn("ann2-b", box.said[0][1])
 
 
 class ProviderHealthTest(unittest.TestCase):
@@ -280,7 +513,7 @@ class WiringTest(unittest.TestCase):
             (state / "running/w5:p2").write_text(json.dumps({"pane": "w5:p2", "name": "desk", "cwd": tmp}))
             fakes = {
                 "herdr": 'case "$1 $2" in "agent list") echo \'{"result":{"agents":[]}}\';;'
-                         ' "pane get") echo \'{"result":{"pane":{"tab_id":"w5:t2","cwd":"/x"}}}\';; esac',
+                         ' "pane list") echo \'{"result":{"panes":[]}}\';; esac',
                 "herdr-close": "",
                 "herdr-say": "",
                 "octo-lite-start": 'echo "workspace=w9 name=desk role=orchestrator tab=w9:t1 pane=w9:p1 cwd=/x"',
@@ -293,14 +526,105 @@ class WiringTest(unittest.TestCase):
             done = subprocess.run([str(SCRIPT), "--once", "--state", str(state), "--stall-minutes", "0"],
                                   env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn("desk w5:p2 agy DEAD (process exited) -> failover to claude", done.stdout)
+            self.assertIn("desk w5:p2 agy DEAD (no agent in its pane) -> failover to claude", done.stdout)
             said = calls.read_text().splitlines()
-            self.assertIn("herdr-close w5:t2", said)
+            self.assertFalse(any(l.startswith("herdr-close") for l in said))
             self.assertIn(f"octo-lite-start --cwd {tmp} --name desk --runtime claude", said)
             self.assertTrue(any(l.startswith("herdr-say w9:p1 Desk watchdog failover") for l in said))
             self.assertIn("herdr-say w9:p1 /goal g", said)
             rec = tomllib.loads((state / "lanes/desk.toml").read_text())
             self.assertEqual((rec["owner"], rec["runtime"]), ("w9:p1", "claude"))
+
+    def test_a_message_herdr_say_holds_is_given_up_before_the_kill_and_sent_next_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state, bin_, calls, code = root / "state", root / "bin", root / "calls", root / "code"
+            (state / "lanes").mkdir(parents=True)
+            bin_.mkdir()
+            (state / "operator.toml").write_text('pane = "wD:p1M4"\n')
+            (state / "lanes/desk.toml").write_text('owner = "w5:p2"\ngoal = "g"\nruntime = "agy"\nstanding = true\n')
+            for name, body in {
+                "herdr": 'case "$1 $2" in "agent list") echo \'{"result":{"agents":[]}}\';;'
+                         ' "pane list") echo \'{"result":{"panes":[]}}\';; esac',
+                "herdr-say": f'echo "$HERDR_SAY_HOLD_READS $*" >> "{calls}"\nexit "$(cat "{code}")"',
+            }.items():
+                (bin_ / name).write_text(f"#!/bin/sh\n{body}\n")
+                (bin_ / name).chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=tmp)
+            for exits, sends in (("75", 1), ("0", 2), ("0", 2)):
+                code.write_text(exits)
+                subprocess.run([str(SCRIPT), "--state", str(state), "--stall-minutes", "0"],
+                               env=env, capture_output=True, check=True, timeout=60)
+                said = calls.read_text().splitlines()
+                self.assertEqual(len(said), sends)
+            for line in said:
+                reads, to, _ = line.split(" ", 2)
+                self.assertEqual(to, "wD:p1M4")
+                self.assertLess(int(reads) * 2, 60, "herdr-say reads every two seconds; the kill is at 90")
+
+    def test_a_desk_in_its_own_worktree_goes_on_there_in_its_pane_through_the_real_close(self):
+        # acceptance-desk-worktree, transport-replace: closing the desk's tab
+        # would remove this worktree, off main and with nothing uncommitted.
+        # A first failover, whose Claude starts but never gets ready, leaves
+        # none in the pane, so the next pass still reads the desk down.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bin_, home, repo, tree = root / "bin", root / "home", root / "repo", root / "desk"
+            for d in (bin_, home, repo):
+                d.mkdir()
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                               capture_output=True)
+            git("init", "-q", "-b", "main")
+            (repo / ".gitignore").write_text("node_modules/\n")
+            git("add", "-A")
+            git("commit", "-qm", "seed")
+            git("worktree", "add", "-q", "-b", "desk", str(tree))
+            (tree / "node_modules").mkdir()
+            (tree / "node_modules/a.js").write_text("a")
+            pane = {"pane_id": "w5:p2", "tab_id": "w5:t2", "workspace_id": "w5", "cwd": str(tree)}
+            env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "OCTO_LITE_", "XDG_"))},
+                   **fake_herdr_env(self, root), "PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(home),
+                   "HERDR_SESSION": f"test-{uuid.uuid4().hex}", "FAKE_PANE_LIST": json.dumps({"result": {"panes": [pane]}}),
+                   "HERDR_SPAWN_READY_RETRIES": "1"}
+            # Herdr lists the desk idle while a Claude started in its pane runs.
+            listing = """#!/usr/bin/env bash
+if [[ "$1 $2" == "agent list" ]]; then
+  ps -o stat= -p "$(paste -sd, "$FAKE_CLAUDES" 2>/dev/null)" 2>/dev/null | grep -q '^[^Z]' &&
+    a='{"pane_id":"w5:p2","agent":"claude","agent_status":"idle","name":"desk"}'
+  echo "{\\"result\\":{\\"agents\\":[${a:-}]}}"; exit
+fi
+"""
+            for name, body in (("herdr", listing + FAKE_HERDR), ("herdr-say", '#!/bin/sh\necho "say $*" >>"$FAKE_LOG"\n')):
+                (bin_ / name).write_text(body)
+                (bin_ / name).chmod(0o755)
+            for real in (CLOSE, STATE):
+                (bin_ / real.name).symlink_to(real)
+            (root / "gone").write_text("w5:p2\ndesk\n")
+            state = Path(subprocess.check_output([str(STATE)], env=env, text=True).strip())
+            (state / "lanes").mkdir(parents=True)
+            record = state / "lanes/desk.toml"
+            record.write_text('owner = "w5:p2"\ngoal = "g"\nruntime = "agy"\nstanding = true\n')
+
+            def run_pass(**more):
+                return subprocess.run([str(SCRIPT), "--stall-minutes", "0"], env={**env, **more}, capture_output=True,
+                                      text=True, timeout=120)
+            first = run_pass(FAKE_CLAUDE_BOOT="99")
+            self.assertIn("desk: start on claude failed; next pass tries again", first.stdout, first.stderr)
+            self.assertEqual(tomllib.loads(record.read_text())["runtime"], "agy")
+            (root / "gone").write_text("w5:p2\ndesk\n")
+            done = run_pass()
+            calls = (root / "calls.log").read_text()
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("-> failover to claude", done.stdout)
+            self.assertNotIn("failed", done.stdout, calls)
+            self.assertEqual((tree / "node_modules/a.js").read_text(), "a")
+            self.assertRegex(calls, r"(?m)^agent start desk --kind claude --pane w5:p2 .*--agent orchestrator")
+            self.assertNotRegex(calls, r"(tab|workspace) close")
+            self.assertIn("say w5:p2 /goal g", calls)
+            self.assertEqual(tomllib.loads(record.read_text()),
+                             {"owner": "w5:p2", "goal": "g", "runtime": "claude", "standing": True})
 
 
 class InstallTimerTest(unittest.TestCase):

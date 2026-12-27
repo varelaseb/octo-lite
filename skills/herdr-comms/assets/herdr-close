@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Close one Herdr tab or space and end everything it ran, or park one idle
-# Claude agent in its pane.
+# Close one Herdr tab or space and end everything it ran, park one idle Claude
+# agent in its pane, or replace one agent there with one on another runtime.
 #
 # Closing a tab or space kills its panes, but a detached command child (setsid)
 # survives, reparented. Every process started in a tab carries
@@ -54,6 +54,15 @@
 # or one with no Claude session file (Codex, pi), is refused with nothing
 # ended.
 #
+# --replace PANE [SPAWN OPTIONS] -- RUNTIME
+# (spec/domains/herdr-transport.spec.html#transport-replace) ends the agent of
+# PANE as a park does, whatever its runtime, running or stopped, then starts
+# RUNTIME there by herdr-spawn --pane and prints that spawn's line. It closes
+# and removes nothing. Refused with nothing ended: a working agent (75), the
+# caller's own pane, or one whose agent has no name or role to go by (65). A
+# start that fails has what it left running in the pane ended too, so the pane
+# is at its shell prompt and the same command runs again.
+#
 # Once the processes it ended have exited, or at 5s, a close removes the
 # scratch folder of each agent in what it closed, a parked one's included: the
 # TMPDIR of each process it tags, its pane's shell among them, read
@@ -87,7 +96,12 @@
 set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 
-usage() { echo "usage: herdr-close TAB|SPACE | --park PANE" >&2; exit 64; }
+usage() {
+  echo "usage: herdr-close TAB|SPACE | --park PANE" >&2
+  echo "       herdr-close --replace PANE [--name NAME] [--role ROLE] [--cwd DIR] [--operating-model FILE]" \
+       "[--agy-model MODEL] -- claude|codex|pi|agy" >&2
+  exit 64
+}
 . "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE
 
 # Scratch folders are in the folder octo-lite-state gives them, or in the cache
@@ -100,6 +114,8 @@ scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:
 # once it closes or parks that agent, so no box restart brings it back.
 running="$("$here/../../../scripts/octo-lite-state")/running"
 unrecord() { rm -f -- "$running/$1"; }
+# Drops the agent file herdr-spawn generated for AGY agent $1.
+unagy() { rm -f -- "$HOME/.gemini/config/agents/octo-lite-$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)-$1.md"; }
 
 # True when a live process that command $2 does not pick by its pid has folder
 # $1, or a folder under it, as its working folder or TMPDIR. Each call reads the
@@ -141,12 +157,12 @@ fi
 # Starts telling the agent in $pane of test $1's end, apart, as a process of
 # that agent's own, under the test's environment, so closing the agent's tab
 # ends it too: the message names the test's command, its folder, and the file
-# its output goes to.
+# its output goes to, and what it ran through, $2.
 tell() {
   local env argv
   mapfile -d '' -t env 2>/dev/null <"/proc/$1/environ" && mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline" || return 0
   (cd / && env -i "${env[@]}" HERDR_CLOSE_KEPT=1 setsid -f "$here/herdr-close" "$1" "$pane" \
-    "Your test kept running through your park has ended: ${argv[*]}, run in $(readlink "/proc/$1/cwd"); read how it went in $(readlink "/proc/$1/fd/1")." \
+    "Your test kept running through your $2 has ended: ${argv[*]}, run in $(readlink "/proc/$1/cwd"); read how it went in $(readlink "/proc/$1/fd/1")." \
     </dev/null >/dev/null 2>&1)
 }
 
@@ -201,6 +217,136 @@ recorded() {
   grep -sqxF "$1" -- "$git"/pids/* "$tmp"/pids/*
 }
 
+# The pid of pane $pane's shell, into shell.
+shell_of() { shell="$(herdr pane process-info --pane "$pane" | jq -er .result.process_info.shell_pid)" || exit 1; }
+# The processes under process $1 but the agent's main one, what it runs and
+# theirs, into run; each test it ran by its own record into kept, with
+# nothing under it.
+walk() {
+  local c
+  for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do
+    if recorded "$c"; then kept+=("$c"); continue; fi
+    [[ "$c" == "$main" ]] || run+=("$c")
+    walk "$c"
+  done
+}
+# Ends the agent of $pane, whose names are $agents, whose shell is $shell, and
+# whose main process is $main, empty once it exited, with all it ran in its
+# terminal but its tests, for the $1, park or replacement; fails, naming the
+# pane, when that process outlives its kill.
+halt() {
+  local pid
+  run=() kept=()
+  # The caller's own waits on the agent end first, so none sees it gone.
+  sweep "$(awaited)" callers -
+  walk "$shell"
+  # An ending Claude ends every process under it, a test in a session of its
+  # own too, and reads a task's end as news, starting a turn: so the agent stops
+  # first, then what it runs ends, each kept test leaving its tree as what
+  # waits on it ends, and only then the agent. A stopped agent sees no test end,
+  # so each kept test's end is told from then on.
+  [[ -z "$main" ]] || kill -STOP "$main"
+  for pid in "${kept[@]}"; do tell "$pid" "$1"; done
+  kill -TERM "${run[@]}" 2>/dev/null
+  ended+=("${run[@]}")
+  exited
+  [[ -z "$main" ]] || { kill -TERM "$main"; kill -CONT "$main"; ended+=("$main"); }
+  exited
+  # An agent run as a foreground job of the pane's interactive bash heeds no
+  # TERM, since SIGTTOU stops it again once continued
+  # (herdr-transport.spec.html#transport-park), nor does a stopped process.
+  kill -KILL "${run[@]}" $main 2>/dev/null
+  exited
+  [[ -z "$main" ]] || ! ps -o stat= -p "$main" 2>/dev/null | grep -qv '^Z' ||
+    { echo "herdr-close: $pane: its agent's process $main is still alive after its kill; no $1 done" >&2; return 1; }
+}
+# The main process of $pane's agent, whose shell is $shell, into main: its
+# Claude, by session $1, else the shell's job running a runtime, else empty.
+main_of() {
+  local pid argv0
+  main="$(jq -r '.pid // empty' <<<"$1")"
+  [[ -n "$main" ]] || for pid in $(cat /proc/"$shell"/task/*/children 2>/dev/null); do
+    IFS= read -r -d '' argv0 <"/proc/$pid/cmdline"
+    [[ "${argv0##*/}" != @(claude|codex|pi|agy) ]] || { main="$pid"; break; }
+  done 2>/dev/null
+}
+# The role spawn name $1 carries, <role>-<ticket>, a numbered one's with its
+# number dropped, or nothing.
+role_in() { jq -nr --arg n "$1" '$n | capture("^(?<r>.+?)[0-9]*-[a-z0-9]+-[0-9]+$").r'; }
+
+if [[ "${1:-}" == --replace ]]; then
+  (($# >= 2)) && [[ "$2" == *:* ]] || usage
+  pane="$2" name="" role="" cwd="" opts=(); shift 2
+  while [[ "${1:-}" != -- ]]; do
+    (($# >= 2)) || usage
+    case "$1" in
+      --name) name="$2" ;;
+      --role) role="$2" ;;
+      --cwd) [[ -d "$2" ]] || usage; cwd="$2" ;;
+      --operating-model) [[ -f "$2" ]] || usage; opts+=("$1" "$2") ;;
+      --agy-model) opts+=("$1" "$2") ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  (($# == 2)) && [[ "$2" == @(claude|codex|pi|agy) ]] || usage
+  runtime="$2"
+  [[ "$pane" != "${HERDR_PANE_ID:-}" ]] ||
+    { echo "herdr-close: $pane is the caller's own pane; not replaced: reload it (herdr-spawn --reload)" >&2; exit 65; }
+  # Only Herdr's agent_not_found means no agent it lists, as an exited or a
+  # stopped one; one it is too loaded to report may be working.
+  if agent="$(herdr agent get "$pane" 2>&1 | grep '^{')"; then agent="$(jq -c .result.agent <<<"$agent")"
+  elif [[ "$(jq -r .error.code <<<"$agent")" == agent_not_found ]]; then agent='{}'
+  else printf '%s\n' "$agent" >&2; exit 1; fi
+  [[ "$(jq -r .agent_status <<<"$agent")" != working ]] || { echo "herdr-close: $pane is working; not replaced" >&2; exit 75; }
+  shell_of
+  session="$("$here/herdr-claude-session" "$pane")" || session='{}'
+  record="$(jq -c . "$running/$pane" 2>/dev/null)"; record="${record:-"{}"}"
+  # The lane records whose owner the pane is.
+  mapfile -t lanes < <(grep -lE "^owner *= *\"$pane\"" "${running%/*}"/lanes/*.toml 2>/dev/null)
+  # The first value of field $1 there is in Herdr's agent, the pane's record,
+  # and Claude's session.
+  had() { jq -nr --arg f "$1" '[inputs[$f] // empty | select(. != "")][0] // empty' <<<"$agent$record$session"; }
+  old="$(had name)"
+  [[ -n "$old" || ${#lanes[@]} == 0 ]] || old="$(basename "${lanes[0]}" .toml)"
+  name="${name:-$old}"
+  [[ -n "$role" ]] || role="$(had role)"
+  [[ -n "$role" ]] || role="$(jq -r '.agent // empty' <<<"$session")"
+  [[ -n "$role" || ${#lanes[@]} == 0 ]] || role=orchestrator
+  [[ -n "$role" ]] || role="$(role_in "$old")"
+  [[ -n "$name" && -n "$role" ]] ||
+    { echo "herdr-close: $pane has no agent with a name and role on record; not replaced: give --name and --role" >&2; exit 65; }
+  cwd="${cwd:-$(had cwd)}"
+  [[ -n "$cwd" ]] || cwd="$(herdr pane list | jq -er --arg p "$pane" '.result.panes[] | select(.pane_id == $p).cwd')" || exit 1
+  main_of "$session"
+  # Its operating model: its record's, else the one handed to its process,
+  # or to its pane's shell once it exited.
+  model="$(jq -r '.operating_model // empty' <<<"$record")"
+  [[ -n "$model" ]] || model="$(tr '\0' '\n' 2>/dev/null <"/proc/${main:-$shell}/environ" |
+    sed -n 's/^OCTO_LITE_OPERATING_MODEL_HANDED=[^:]*://p')"
+  [[ ! -f "$model" ]] || opts=(--operating-model "$model" "${opts[@]}")
+  agents="$old"$'\n'"$pane"
+  halt replacement || exit 71
+  freed "$pane"
+  # Never the caller's own model.
+  env -u OCTO_LITE_OPERATING_MODEL -u OCTO_LITE_OPERATING_MODEL_HANDED \
+    "$here/herdr-spawn" --pane "$pane" --name "$name" --role "$role" --cwd "$cwd" "${opts[@]}" -- "$runtime" || {
+    rc=$?
+    # One that started but never got ready still runs in the pane.
+    main_of "$("$here/herdr-claude-session" "$pane")"
+    halt replacement
+    echo "herdr-close: $pane: its agent ended, but none started on $runtime; run it again with --name $name --role $role" >&2
+    exit "$rc"; }
+  # herdr-spawn wrote a Claude's or an AGY's record over the old one.
+  [[ "$runtime" == @(claude|agy) ]] || unrecord "$pane"
+  [[ -z "$old" || ( "$runtime" == agy && "$name" == "$old" ) ]] || unagy "$old"
+  for record in "${lanes[@]}"; do
+    if grep -q '^runtime *=' "$record"; then sed -i "s/^runtime *=.*/runtime = \"$runtime\"/" "$record"
+    else sed -i "\$aruntime = \"$runtime\"" "$record"; fi
+  done
+  exit 0
+fi
+
 if [[ "${1:-}" == --park ]]; then
   (($# == 2)) && [[ "$2" == *:* ]] || usage
   pane="$2"
@@ -208,52 +354,18 @@ if [[ "${1:-}" == --park ]]; then
     { echo "herdr-close: no Claude session in $pane; parking is Claude only" >&2; exit 65; }
   agent="$(herdr agent get "$pane")" || { printf '%s\n' "$agent" >&2; exit 1; }
   [[ "$(jq -r .result.agent.agent_status <<<"$agent")" == @(idle|done) ]] || { echo "herdr-close: $pane is not idle; not parked" >&2; exit 75; }
-  shell="$(herdr pane process-info --pane "$pane" | jq -r .result.process_info.shell_pid)" || exit 1
+  main="$(jq -r .pid <<<"$session")"
+  shell_of
   name="$(jq -r .result.agent.name <<<"$agent")"
   agents="$name"$'\n'"$pane"
   # Its operating model is its running record's, absent when that names none
   # or there is none (#transport-park); read before unrecord drops it.
   model="$(jq -r '.operating_model // empty' "$running/$pane" 2>/dev/null)"
   line="$(jq -c --arg at "$(date -u +%FT%TZ)" --arg pane "$pane" --arg name "$name" --arg model "$model" \
-    '{at: $at, kind: "parked", pane: $pane, name: $name,
-      role: (.agent // ($name | capture("^(?<r>.+?)[0-9]*-[a-z0-9]+-[0-9]+$").r) // null), cwd, session: .sessionId}
+    --arg spawned "$(role_in "$name")" '{at: $at, kind: "parked", pane: $pane, name: $name,
+      role: (.agent // (if $spawned == "" then null else $spawned end)), cwd, session: .sessionId}
      + (if $model == "" then {} else {operating_model: $model} end)' <<<"$session")"
-  # The processes under process $1 but the agent's Claude, what it runs and
-  # theirs, into run; each test it ran by its own record into kept, with
-  # nothing under it.
-  run=() kept=()
-  walk() {
-    local c
-    for c in $(cat /proc/"$1"/task/*/children 2>/dev/null); do
-      if recorded "$c"; then kept+=("$c"); continue; fi
-      [[ "$c" == "$claude" ]] || run+=("$c")
-      walk "$c"
-    done
-  }
-  # The caller's own waits on the agent end first, so none sees it gone.
-  sweep "$(awaited)" callers -
-  claude="$(jq -r .pid <<<"$session")"
-  walk "$shell"
-  # An ending Claude ends every process under it, a test in a session of its
-  # own too, and reads a task's end as news, starting a turn: so Claude stops
-  # first, then what it runs ends, each kept test leaving its tree as what
-  # waits on it ends, and only then Claude. A stopped Claude sees no test end,
-  # so each kept test's end is told from then on.
-  kill -STOP "$claude"
-  for pid in "${kept[@]}"; do tell "$pid"; done
-  kill -TERM "${run[@]}" 2>/dev/null
-  ended+=("${run[@]}")
-  exited
-  kill -TERM "$claude"; kill -CONT "$claude"
-  ended+=("$claude")
-  exited
-  # A Claude run as a foreground job of the pane's interactive bash heeds no
-  # TERM, since SIGTTOU stops it again once continued
-  # (herdr-transport.spec.html#transport-park).
-  kill -KILL "$claude" 2>/dev/null
-  exited
-  ! ps -o stat= -p "$claude" 2>/dev/null | grep -qv '^Z' ||
-    { echo "herdr-close: $pane: its Claude $claude is still alive after its kill; not parked" >&2; exit 71; }
+  halt park || exit 71
   unrecord "$pane"
   freed "$pane"
   # Its own lane worktree's packages, unless a live process but the pane's
@@ -304,9 +416,8 @@ rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
 sweep "$tag=$id" tagged
 jq -r '.[]?.pane_id' <<<"$panes" 2>/dev/null | while IFS= read -r p; do unrecord "$p"; done
-agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
 while IFS= read -r a; do
-  [[ -z "$a" || "$a" == *:* ]] || rm -f -- "$HOME/.gemini/config/agents/octo-lite-${agy_session}-${a}.md"
+  [[ -z "$a" || "$a" == *:* ]] || unagy "$a"
 done <<<"$agents"
 exited
 # Each, unless a live process outside what it closed still uses it: one inside

@@ -3,12 +3,16 @@
 
 One pass, run every 5 minutes by systemd/octo-desk-watchdog.timer, no LLM call:
 each lane record marked `standing = true` is checked against Herdr. A desk whose
-agent sits idle on a provider outage (429, model_cooldown, usage limit) or whose
-process exited, for --stall-minutes, is recovered: a short reset (< 30 min) gets
-one `continue` once it passes, at most 2; anything longer, or a crash, restarts
-the desk in a fresh lane space on the first runtime of `fallback_runtimes` whose
-CLIProxy accounts are not cooling down, at most once per desk per 30 minutes.
-With every runtime down the fleet operator is told once per outage.
+agent sits idle on a provider outage (429, model_cooldown, usage limit) or that
+Herdr finds no agent for, exited or stopped, for --stall-minutes, is recovered:
+a short reset (< 30 min) gets one `continue` once it passes, at most 2; anything
+longer, or no agent, replaces the desk in its pane, or in a fresh lane space once
+the pane is gone, on the first runtime of `fallback_runtimes` whose CLIProxy
+accounts are not cooling down, at most once per desk per 30 minutes. With every
+runtime down the fleet operator is told once per outage.
+
+The same pass archives every other lane record whose owner's pane has been gone
+over a day with no park (spec/domains/octo-lite.spec.html#octo-lane-record-gone).
 
 Side effects all go through Box, so --dry-run prints the plan and changes nothing.
 """
@@ -33,7 +37,10 @@ PROVIDER = {"claude": "claude", "codex": "codex", "agy": "antigravity"}  # CLIPr
 SHORT = timedelta(minutes=30)  # a reset sooner than this is waited out, later fails over
 FLAP = timedelta(minutes=30)  # at most one failover per desk this often
 RETRIES = 2  # `continue` sends before a short window fails over
+GONE = timedelta(hours=24)  # an owner's pane gone longer than this archives its lane
 TAIL = 40  # pane lines read
+HELD = 75  # herdr-say's exit for a message not delivered: the target's prompt holds unsent text, or it is blocked
+HOLD_READS = 20  # herdr-say's reads, two seconds apart, before it gives up its hold, inside Box.say's 90 seconds
 # Matched on the pane tail with line wraps joined, so `\s*` stands where a wrap may fall.
 OUTAGE = re.compile(r"Error\s*429|model_cooldown|hit\s*your\s*(?:usage\s*)?limit|usage\s*limit\s*reached"
                     r"|Exceeded\s*retry\s*limit|rate_limit_error", re.I)
@@ -79,11 +86,11 @@ def reset_at(tail: str, now: datetime) -> datetime | None:
 def assess(desk: dict, agent: dict | None, tail: str, mem: dict, now: datetime, stall: timedelta) -> tuple[str, str]:
     """(health, why): HEALTHY, PARKED, COOLING (outage seen, not yet stalled), STALLED, or DEAD."""
     if agent is None:
-        # A park drops the running record; Codex and pi cannot park, so their absence is an exit.
-        if not desk["recorded"] and desk["runtime"] not in ("codex", "pi"):
+        # Only Claude parks, and a park drops the running record.
+        if desk["runtime"] == "claude" and not desk["recorded"] and desk["parked"]:
             return "PARKED", "no agent, parked"
         held = now - (when(mem.get("since")) or now)
-        return ("DEAD" if held >= stall else "COOLING"), "process exited"
+        return ("DEAD" if held >= stall else "COOLING"), "no agent in its pane"
     if agent.get("agent_status") == "working":
         return "HEALTHY", "working"
     hit = OUTAGE.findall(flat(tail))
@@ -177,20 +184,23 @@ class Box:
             return None
         return {runtime: any(usable(f, PROVIDER[runtime], now) for f in files) for runtime in RUNTIMES}
 
-    def pane(self, pane: str) -> dict:
-        """The pane as Herdr has it, its tab and folder; empty once Herdr no longer has it."""
-        rc, out = self.run(["herdr", "pane", "get", pane])
+    def panes(self) -> set[str] | None:
+        """The panes Herdr has, an agent in them or not; None when it does not list them."""
+        rc, out = self.run(["herdr", "pane", "list"])
         try:
-            return json.loads(out)["result"]["pane"] if rc == 0 else {}
+            return {p["pane_id"] for p in json.loads(out)["result"]["panes"]} if rc == 0 else None
         except (ValueError, KeyError, TypeError):
-            return {}
+            return None
 
-    def say(self, target: str, text: str) -> bool:
+    def say(self, target: str, text: str, hold_reads: int | None = None) -> int:
+        """herdr-say's exit, 124 once cut off."""
         # herdr-say re-sends a rate-limited message for hours; one send is all a watchdog pass wants.
-        return self.run(["herdr-say", target, text], timeout=90)[0] == 0
+        hold = [] if hold_reads is None else ["env", f"HERDR_SAY_HOLD_READS={hold_reads}"]
+        return self.run([*hold, "herdr-say", target, text], timeout=90)[0]
 
-    def close(self, tab: str) -> None:
-        self.run(["herdr-close", tab], timeout=120)
+    def replace(self, pane: str, name: str, runtime: str) -> str | None:
+        argv = ["herdr-close", "--replace", pane, "--name", name, "--", runtime]
+        return pane if self.run(argv, timeout=300)[0] == 0 else None
 
     def start(self, cwd: str, name: str, runtime: str, model: str | None) -> str | None:
         argv = ["octo-lite-start", "--cwd", cwd, "--name", name, "--runtime", runtime]
@@ -209,14 +219,44 @@ def usable(f: Any, provider: str, now: datetime) -> bool:
     return not any((when(c.get("retry_at")) or now) > now for c in f.get("cooldowns") or [] if isinstance(c, dict))
 
 
-def desks(state: Path, agents: dict[str, dict]) -> list[dict]:
+def records(state: Path) -> list[tuple[Path, dict]]:
+    """Each open lane record that names its owner."""
     found = []
     for path in sorted((state / "lanes").glob("*.toml")):
         try:
             record = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if record.get("standing") is not True or not record.get("owner"):
+        if record.get("owner"):
+            found.append((path, record))
+    return found
+
+
+def parked(path: Path, pane: str) -> bool:
+    """True when the latest parked line of lane record path's hand-off log names pane. A line that is no JSON
+    object is named and skipped (octo-lite.spec.html#handoff-lines-json)."""
+    log = path.with_suffix(".handoffs.jsonl")
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return False
+    latest: dict = {}
+    for number, text in enumerate(lines, 1):
+        try:
+            line = json.loads(text)
+        except ValueError:
+            line = None
+        if not isinstance(line, dict):
+            print(f"{log}: line {number} is not a JSON object; skipped")
+        elif line.get("kind") == "parked" and str(line.get("at")) >= str(latest.get("at", "")):
+            latest = line
+    return latest.get("pane") == pane
+
+
+def desks(state: Path, agents: dict[str, dict]) -> list[dict]:
+    found = []
+    for path, record in records(state):
+        if record.get("standing") is not True:
             continue
         pane = record["owner"]
         try:
@@ -231,7 +271,8 @@ def desks(state: Path, agents: dict[str, dict]) -> list[dict]:
             "name": (agent or {}).get("name") or (running or {}).get("name") or path.stem,
             "cwd": (agent or {}).get("cwd") or (running or {}).get("cwd"),
             "model": (running or {}).get("operating_model"),
-            "recorded": running is not None, "agent": agent, "fallback": fallback,
+            "recorded": running is not None, "parked": agent is None and parked(path, pane),
+            "agent": agent, "fallback": fallback,
         })
     return found
 
@@ -244,6 +285,53 @@ def brief(state: Path, desk: dict, old: str, why: str, runtime: str) -> str:
     return (f"Desk watchdog failover: your last session on {old} stopped ({why}), so you start fresh on {runtime}. "
             f"You are the standing desk {desk['name']}, lane record {desk['path']}. {read} "
             f"Then read the tail of {log} and carry on your standing goal: {rec.get('goal', '')}").replace("  ", " ")
+
+
+def log_line(state: Path, line: dict) -> None:
+    with (state / "operator.handoffs.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(line) + "\n")
+
+
+def archive(path: Path) -> None:
+    """Moves lane record path, its hand-off log, and its notes into lanes/archive/, the record last, so a move cut
+    short is finished by the next pass; never over a name the archive has."""
+    into = path.parent / "archive"
+    into.mkdir(exist_ok=True)
+    held = [p for p in (path.with_name(f"{path.stem}-notes"), path.with_suffix(".handoffs.jsonl"), path) if p.exists()]
+    for p in held:
+        if (into / p.name).exists():
+            raise FileExistsError(f"{into / p.name} exists")
+    for p in held:
+        p.rename(into / p.name)
+
+
+def archive_gone(state: Path, panes: set[str], memory: dict, now: datetime, dry_run: bool) -> list[str]:
+    """Archives each lane whose owner is gone; how the operator's message names each."""
+    seen, memory["gone"], told = memory.get("gone", {}), {}, []
+    for path, record in records(state):
+        lane, pane = path.stem, record["owner"]
+        if record.get("standing") is True or pane in panes or parked(path, pane):
+            continue
+        first = seen.get(lane, {})
+        since = first["since"] if first.get("pane") == pane else iso(now)
+        memory["gone"][lane] = {"pane": pane, "since": since}
+        line = f"{lane} {pane} GONE since {since}"
+        if now - when(since) <= GONE:
+            print(line)
+            continue
+        print(f"{line} -> archive{' [dry run]' if dry_run else ''}")
+        if dry_run:
+            continue
+        try:
+            archive(path)
+        except OSError as err:
+            print(f"{lane}: not archived: {err}")
+            continue
+        del memory["gone"][lane]
+        issue, pr = record.get("issue") or None, record.get("pr")
+        log_line(state, {"at": iso(now), "kind": "archived", "lane": lane, "issue": issue, "pane": pane, "since": since})
+        told.append(f"{lane} ({issue or 'no issue'}, {'PR ' + record.get('repository', '') + '#' + str(pr) if pr else 'no PR'})")
+    return told
 
 
 def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | None = None) -> int:
@@ -263,12 +351,17 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
         memory = {}
     memory.setdefault("desks", {})
     stall = timedelta(minutes=args.stall_minutes)
-    agents = box.agents()
+    agents, panes = box.agents(), box.panes()
     up: dict[str, bool] | None = None
     probed = False
     operator = (tomllib.loads((state / "operator.toml").read_text()).get("pane")
                 if (state / "operator.toml").exists() else None)
     tag = " [dry run]" if args.dry_run else ""
+
+    def tell(text: str) -> bool:
+        """Sends the operator text; False when it is not delivered and the next pass sends it again. One cut off
+        counts as told, since herdr-say may be waiting on a message already queued."""
+        return bool(operator) and box.say(operator, f"Desk watchdog: {text}", hold_reads=HOLD_READS) != HELD
 
     for desk in desks(state, agents):
         mem = memory["desks"].setdefault(desk["lane"], {})
@@ -294,49 +387,52 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
             runtime = pick(desk, up)
             if runtime is None:
                 print(f"{line} -> every fallback runtime down, operator told once{tag}")
-                if not args.dry_run and not memory.get("all_down") and operator:
-                    box.say(operator, f"Desk watchdog: standing desk {desk['name']} is down on {desk['runtime']} "
-                                      f"({detail}) and no fallback runtime ({', '.join(desk['fallback'])}) is up. "
-                                      f"It fails over on its own once one is back.")
+                if not args.dry_run and not memory.get("all_down") and tell(
+                        f"standing desk {desk['name']} is down on {desk['runtime']} ({detail}) and no fallback "
+                        f"runtime ({', '.join(desk['fallback'])}) is up. It fails over on its own once one is back."):
                     memory["all_down"] = iso(now)
                 continue
-            held = box.pane(desk["pane"])
-            cwd = desk["cwd"] or held.get("cwd")
-            if not cwd:
+            if panes is None:
+                print(f"{line} -> Herdr lists no panes; next pass tries again{tag}")
+                continue
+            held = desk["pane"] in panes
+            if not held and not desk["cwd"]:
                 print(f"{line} -> cannot restart: no working folder known{tag}")
-                if not args.dry_run and not mem.get("alerted") and operator:
-                    box.say(operator, f"Desk watchdog: standing desk {desk['name']} ({desk['pane']}) is down "
-                                      f"({detail}) and no record names its working folder; restart it by hand.")
+                if not args.dry_run and not mem.get("alerted") and tell(
+                        f"standing desk {desk['name']} ({desk['pane']}) is down ({detail}) and no record names its "
+                        f"working folder; restart it by hand."):
                     mem["alerted"] = iso(now)
                 continue
             print(f"{line} -> failover to {runtime} ({detail}){tag}")
             if args.dry_run:
                 continue
-            if held.get("tab_id"):
-                box.close(held["tab_id"])
-            stray = state / "lanes" / f"{desk['name']}.toml"
-            stray_existed = stray.exists()
-            pane = box.start(cwd, desk["name"], runtime, desk["model"])
-            if stray != desk["path"] and not stray_existed and stray.exists():
-                stray.unlink()  # octo-lite-start writes the record its name names; this desk's is another
+            if held:
+                pane = box.replace(desk["pane"], desk["name"], runtime)
+            else:
+                stray = state / "lanes" / f"{desk['name']}.toml"
+                stray_existed = stray.exists()
+                pane = box.start(desk["cwd"], desk["name"], runtime, desk["model"])
+                if stray != desk["path"] and not stray_existed and stray.exists():
+                    stray.unlink()  # octo-lite-start writes the record its name names; this desk's is another
             if pane is None:
                 print(f"{desk['name']}: start on {runtime} failed; next pass tries again")
                 continue
-            record = dict(desk["record"], owner=pane, runtime=runtime)
-            write_atomic(desk["path"], toml_text(record))
+            record = tomllib.loads(desk["path"].read_text(encoding="utf-8"))
+            if (record.get("owner"), record.get("runtime")) != (pane, runtime):  # a replacement set its runtime
+                record.update(owner=pane, runtime=runtime)
+                write_atomic(desk["path"], toml_text(record))
             box.say(pane, brief(state, desk, desk["runtime"], detail, runtime))
             if runtime == "claude" and record.get("goal"):
                 box.say(pane, f"/goal {record['goal']}")
             event = {"at": iso(now), "kind": "failover", "lane": desk["lane"], "name": desk["name"],
                      "from": {"runtime": desk["runtime"], "pane": desk["pane"]},
                      "to": {"runtime": runtime, "pane": pane}, "reason": detail}
-            with (state / "operator.handoffs.jsonl").open("a", encoding="utf-8") as log:
-                log.write(json.dumps(event) + "\n")
+            log_line(state, event)
             memory["desks"][desk["lane"]] = {"failover_at": iso(now), "retries": 0, "seen": None, "since": iso(now)}
             memory.pop("all_down", None)
         elif action == "continue":
             print(f"{line} -> continue ({detail}){tag}")
-            if not args.dry_run and box.say(desk["pane"], "continue"):
+            if not args.dry_run and box.say(desk["pane"], "continue") == 0:
                 mem["retries"] = mem.get("retries", 0) + 1
         elif action == "wait":
             print(f"{line} -> wait ({detail})")
@@ -347,7 +443,14 @@ def main(argv: list[str] | None = None, box: Box | None = None, now: datetime | 
         print("providers: " + ", ".join(f"{r} {'up' if up.get(r) else 'down'}" for r in RUNTIMES))
         if any(up.values()) and memory.get("all_down") and not args.dry_run:
             memory.pop("all_down", None)
+    if panes is not None:
+        memory["untold"] = memory.get("untold", []) + archive_gone(state, panes, memory, now, args.dry_run)
     if not args.dry_run:
+        if memory.get("untold") and tell(
+                f"archived {'; '.join(memory['untold'])}: each owner's pane has been gone over 24 hours with no park. "
+                f"To reopen one, move its files back from {state / 'lanes/archive'} and start its owner again under "
+                f"the lane's name."):
+            del memory["untold"]
         write_atomic(memory_file, json.dumps(memory, indent=1) + "\n")
     return 0
 
