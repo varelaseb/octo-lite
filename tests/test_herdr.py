@@ -56,6 +56,7 @@ live Herdr 0.9.0:
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -115,6 +116,7 @@ FAKE_HERDR = r"""#!/usr/bin/env bash
 set -eu
 echo "$*" >>"$FAKE_LOG"
 [[ -z "${FAKE_ENV_LOG:-}" ]] || echo "session=${HERDR_SESSION:-} socket=${HERDR_SOCKET_PATH:-}" >>"$FAKE_ENV_LOG"
+[[ -z "${FAKE_HOME_LOG:-}" ]] || echo "${HOME-unset}" >>"$FAKE_HOME_LOG"
 sub="$1 ${2:-}"
 
 dialog_state() { [[ -f "$FAKE_DIALOG" ]] && cat "$FAKE_DIALOG" || echo none; }
@@ -4327,6 +4329,35 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertEqual(r.returncode, 64, (args, r.stderr))
         self.assertIsNone(self.woken_within(0.3))
         self.assertNotIn("agent", self.calls())
+
+    def test_a_send_from_a_job_with_no_home_acts_in_the_users_home(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-session-no-home:
+        # Herdr finds its sessions under HOME, which a scheduled systemd job
+        # may lack, so herdr itself gets the home of the user the job runs as.
+        homes = Path(self.tmp.name) / "homes.log"
+        del self.env["HOME"]
+        self.env.update(FAKE_HOME_LOG=str(homes), FAKE_AGENT_GET='{"result":{"agent":{"pane_id":"w1:p1","agent_status":"idle"}}}')
+        for command in ((SAY, "w1:p1", "hello"), (WAKE, "send", "w1:p1", "a.spec.html", "hello")):
+            with self.subTest(command[0].name):
+                homes.unlink(missing_ok=True)
+                self.log.write_text("")
+                r = subprocess.run([str(part) for part in command], capture_output=True, text=True, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("agent prompt w1:p1 hello", self.calls())
+                self.assertEqual(set(homes.read_text().split()), {pwd.getpwuid(os.getuid()).pw_dir})
+
+    def test_state_with_no_home_is_in_the_users_home(self):
+        # #session-key: a scheduled job reads the operator's pane from it
+        for var in ("HOME", "XDG_STATE_HOME"):
+            del self.env[var]
+        self.assertEqual(self.state(HERDR_SESSION="s2"),
+                         f"{pwd.getpwuid(os.getuid()).pw_dir}/.local/state/octo-lite/sessions/s2\n")
+
+    def test_say_reaches_herdr_outside_the_callers_search_path(self):
+        # #acceptance-session-no-home: a systemd job's path lacks ~/.local/bin
+        r = self.say("a1", "hello", **self.bare_path())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("agent prompt a1 hello", self.calls())
 
     # --- wake provider (Spec Chat's wake protocol) -------------------------
 

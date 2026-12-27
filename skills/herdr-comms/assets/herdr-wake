@@ -20,6 +20,7 @@
 # Herdr installs; herdr-say and what it starts inherit this one.
 # A failed check or send writes a one-line reason to stderr.
 set -uo pipefail
+export HOME=${HOME-~} # the user's own when a job starts with none (herdr-transport.spec.html#session-key)
 export PATH="$PATH:$HOME/.local/bin"
 
 usage() { echo "usage: herdr-wake check OWNER | send OWNER ARTIFACT MESSAGE" >&2; exit 64; }

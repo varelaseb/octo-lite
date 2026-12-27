@@ -17,6 +17,7 @@
 # path without ~/.local/bin, where herdr-say and Herdr are linked, so it looks
 # there last. It reads no file but operator.toml and writes none.
 set -uo pipefail
+export HOME=${HOME-~} # the user's own when a job starts with none (herdr-transport.spec.html#session-key)
 export PATH="$PATH:$HOME/.local/bin"
 unset HERDR_SESSION HERDR_SOCKET_PATH
 fail() { echo "octo-lite door: $*" >&2; exit 1; }

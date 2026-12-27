@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import pty
+import pwd
 import re
 import shlex
 import socket
@@ -471,6 +472,18 @@ printf '%s\\n' "${{HERDR_SESSION:-default}}/$1" "$2" > {self.said}
     def door(self, message: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run([str(DOOR)], input=message, capture_output=True, text=True,
                               env={**self.env, **env}, timeout=30)
+
+    def test_a_door_run_with_no_home_hands_over_in_the_users_home(self) -> None:
+        # herdr-transport.spec.html#session-key; the stub herdr-say comes first
+        # on PATH, as the user's own home may hold the real one
+        stub = self.home / "stub"
+        stub.mkdir()
+        (stub / "herdr-say").write_text(f'#!/bin/sh\necho "$HOME" > {self.said}\n')
+        (stub / "herdr-say").chmod(0o755)
+        del self.env["HOME"]
+        r = self.door("Go.", PATH=f"{stub}:/usr/bin:/bin", XDG_STATE_HOME=str(self.home / ".local/state"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.said.read_text(), pwd.getpwuid(os.getuid()).pw_dir + "\n")
 
     def test_a_message_lands_with_the_fleet_operator_stamped_as_asides(self) -> None:
         # #acceptance-aside-door, #aside-door-message: herdr-say found in

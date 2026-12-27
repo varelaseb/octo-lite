@@ -20,6 +20,9 @@
 # transcript's latest reply is its last one, read from its end: a transcript
 # grows to hundreds of MB, and the lookup's cost must not grow with it.
 set -uo pipefail
+# A job may start with no HOME: the user's own then, for each script that
+# sources this one too (herdr-transport.spec.html#session-key).
+export HOME=${HOME-~}
 # True when the process behind environ file $1 runs in the caller's Herdr
 # session, HERDR_SESSION unset in both for the default one, and carries the
 # line $2 when given. Unreadable entries are silently not ours. The one
