@@ -734,16 +734,21 @@ aside_check() {
 # an open lane, read from the lane records of every Herdr session, with no
 # operating model of its own while the box's default is a file from no clone of
 # it, is one problem; which model its lanes take is the operator's call, so the
-# fix is words. The key a record's repository, owner/name, matches is
-# octo-lite-state's, lower case. One read gives the default and each lane's
-# repository with no entry; the default's own repository is no problem.
+# fix is words. A default or an entry whose file is gone, which each spawn
+# skips, is one too, and a box with no default is said on stdout. The key a record's repository, owner/name, matches is
+# octo-lite-state's, lower case. One read gives the default, each entry whose
+# file is gone, and each lane's repository with no entry; the default's own
+# repository is no problem.
 model_check() {
-  local found default own repo setter clear
-  mapfile -t found < <(python3 -I -S -c 'import glob, sys, tomllib
+  local found default own repo gone setter clear
+  mapfile -t found < <(python3 -I -S -c 'import glob, os, sys, tomllib
 onboarding, state = sys.argv[1:]
 box = tomllib.load(open(onboarding, "rb"))
 print(box.get("operating_model", ""))
-kept = {*box.get("operating_models", {})}
+kept = box.get("operating_models", {})
+for repo, file in sorted(kept.items()):
+    if not os.path.isfile(file):
+        print(repo, file, sep="\t")
 repos = set()
 for record in glob.glob(f"{glob.escape(state)}/lanes/*.toml") + glob.glob(f"{glob.escape(state)}/sessions/*/lanes/*.toml"):
     try:
@@ -755,12 +760,25 @@ for record in glob.glob(f"{glob.escape(state)}/lanes/*.toml") + glob.glob(f"{glo
 for repo in sorted(repos):
     print(repo)' "$onboarding" "$state_home/octo-lite" 2>/dev/null)
   default="${found[0]-}"
-  [[ -f "$default" ]] || return 0
-  own="$("$root/scripts/octo-lite-state" --repo "$(dirname "$default")")"
   setter="$(argv_text "${installer[@]}") --operating-model <its file> --project"
   clear="$(one_command "${installer[@]}" --clear-operating-model)"
+  for gone in "${found[@]:1}"; do
+    [[ "$gone" == *$'\t'* ]] || continue
+    repo="${gone%%$'\t'*}"
+    problem "recorded operating model gone: ${gone#*$'\t'} ($repo)" \
+      "record $repo's again with \`$setter <a clone of $repo>\`"
+  done
+  if [[ -z "$default" ]]; then
+    echo "no default operating model: an agent starts without one when its repository keeps none," \
+      "or when it works in no repository for a caller that has none"
+    return
+  elif [[ ! -f "$default" ]]; then
+    problem "default operating model gone: $default" "$clear"
+    return
+  fi
+  own="$("$root/scripts/octo-lite-state" --repo "$(dirname "$default")")"
   for repo in "${found[@]:1}"; do
-    [[ "$repo" == "$own" ]] ||
+    [[ "$repo" == *$'\t'* || "$repo" == "$own" ]] ||
       problem "lanes left to another repository's default operating model: $repo ($default)" \
         "record $repo's own with \`$setter <a clone of $repo>\`, or clear the default with $clear"
   done

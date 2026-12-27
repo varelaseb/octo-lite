@@ -121,6 +121,11 @@ dialog_state() { [[ -f "$FAKE_DIALOG" ]] && cat "$FAKE_DIALOG" || echo none; }
 # FAKE_GONE lists targets Herdr finds no agent for; a started name leaves it.
 gone() { [[ -f "${FAKE_GONE:-}" ]] && grep -qxF "$1" "$FAKE_GONE"; }
 not_found() { echo '{"error":{"code":"agent_not_found","message":"not found"}}' >&2; exit 1; }
+# Herdr's own refusal of name $1 (read on Herdr 0.9.0).
+name_form() {
+  [[ "$1" =~ ^[abcdefghijklmnopqrstuvwxyz][abcdefghijklmnopqrstuvwxyz0123456789_-]{0,31}$ ]] ||
+    { echo '{"error":{"code":"invalid_agent_name","message":"agent name must start with a lowercase letter"}}' >&2; exit 1; }
+}
 # FAKE_BLOCKED lists targets blocked on interactive input until the test frees
 # them; a line "TARGET MESSAGE" refuses only that prompt.
 blocked() { [[ -f "${FAKE_BLOCKED:-}" ]] && grep -qxF "$1" "$FAKE_BLOCKED"; }
@@ -243,6 +248,10 @@ case "$sub" in
   "pane process-info")
     # FAKE_SHELL_PID is the pid of the pane's shell.
     echo "{\"result\":{\"process_info\":{\"pane_id\":\"$4\",\"shell_pid\":${FAKE_SHELL_PID:-null}}}}" ;;
+  "agent rename")
+    name_form "$4"
+    [[ -z "${FAKE_RENAME_FAIL:-}" ]] || { echo '{"error":{"code":"agent_name_taken","message":"already used"}}' >&2; exit 1; }
+    echo '{"result":{}}' ;;
   "agent list")
     echo "${FAKE_AGENT_LIST:-{\}}" ;;
   "pane list")
@@ -266,13 +275,15 @@ case "$sub" in
     printf '%s\0' "$@" >"$FAKE_START_ARGV"
     # The out-of-memory score adjustment the agent inherits from its pane's shell.
     cat "/proc/$FAKE_SHELL_PID/oom_score_adj" >"$FAKE_START_ARGV.score" 2>/dev/null || :
+    name_form "$3"
     if held; then
       echo '{"error":{"code":"agent_name_taken","message":"agent name is already used; status=Done"},"id":"cli:agent:start"}' >&2; exit 1
     fi
-    [[ ! -f "${FAKE_HELD:-}" ]] || mv "$FAKE_HELD" "$FAKE_HELD.started"
-    if [[ -n "${FAKE_START_FAIL_OTHER:-}" ]]; then
+    # FAKE_START_FAIL_FRESH fails only a start that resumes no session.
+    if [[ -n "${FAKE_START_FAIL_OTHER:-}" || ( -n "${FAKE_START_FAIL_FRESH:-}" && "$*" != *" --resume "* ) ]]; then
       echo '{"error":{"code":"agent_pane_not_found","message":"no pane"},"id":"cli:agent:start"}' >&2; exit 1
     fi
+    [[ ! -f "${FAKE_HELD:-}" ]] || mv "$FAKE_HELD" "$FAKE_HELD.started"
     if [[ -n "${FAKE_START_BUSY_COUNT:-}" && "$n" -le "$FAKE_START_BUSY_COUNT" ]]; then
       echo '{"error":{"code":"agent_pane_busy","message":"not an available shell"},"id":"cli:agent:start"}' >&2; exit 1
     fi
@@ -508,7 +519,39 @@ def fake_herdr_env(test, d):
     shell = subprocess.Popen([shutil.which("sleep"), "600"], start_new_session=True)
     test.addCleanup(lambda: (shell.kill(), shell.wait()))
     return {**env, "FAKE_SLEEP": shutil.which("sleep"), "HERDR_SPAWN_SETTLE_READS": "1",
-            "FAKE_SHELL_PID": str(shell.pid)}
+            "FAKE_SHELL_PID": str(shell.pid), **offline_origins(d)}
+
+
+GITHUB = ("git@github.com:", "https://github.com/", "ssh://git@github.com/")
+
+
+def offline_origins(d):
+    """The env under which git reaches no network: each GitHub origin a fixture
+    names is the repository of that path in folder d's origins, none until a
+    test makes it (origin_of)."""
+    return {"GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": str(len(GITHUB)),
+            **{f"GIT_CONFIG_{at}_{n}": value for n, url in enumerate(GITHUB)
+               for at, value in (("KEY", f"url.{d}/origins/.insteadOf"), ("VALUE", url))}}
+
+
+COMMITTER = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+
+
+def git(folder, *args):
+    return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True,
+                          env={**os.environ, **COMMITTER}).stdout.strip()
+
+
+def origin_of(d, url):
+    """The repository a clone in folder d reaches at GitHub origin url, its main
+    one empty commit, made once."""
+    path = d / "origins" / re.sub("|".join(f"^{re.escape(host)}" for host in GITHUB), "", url)
+    if not path.exists():
+        path.mkdir(parents=True)
+        git(path, "init", "-q", "--bare", "-b", "main")
+        git(path, "update-ref", "refs/heads/main",
+            git(path, "commit-tree", "-m", "first", git(path, "hash-object", "-wt", "tree", "/dev/null")))
+    return path
 
 
 # Stand-ins for the archive run and the box lock, at their paths in a copied
@@ -872,7 +915,8 @@ class HerdrWrapperTest(unittest.TestCase):
                     self.assertEqual(argv[argv.index("--") + 1:],
                                      ["--append-system-prompt", str(PART),
                                       "--append-system-prompt", scratch_line(self.folder("a1")),
-                                      "--append-system-prompt", str(model), "--append-system-prompt", str(agents / "r.md")])
+                                      "--append-system-prompt", str(self.folder("a1") / "operating-model.md"),
+                                      "--append-system-prompt", str(agents / "r.md")])
 
     def test_claude_appends_the_operating_model_to_its_system_prompt(self):
         self.dialog.write_text("none\n")
@@ -945,7 +989,193 @@ class HerdrWrapperTest(unittest.TestCase):
         path = Path(self.tmp.name) / name
         subprocess.run(["git", "init", "-q", str(path)], check=True)
         subprocess.run(["git", "-C", str(path), "config", "remote.origin.url", origin], check=True)
+        origin_of(Path(self.tmp.name), origin)
         return path
+
+    # What a spawn that hands no operating model says of it, on stderr.
+    NONE_HANDED = r"herdr-spawn: \S+ starts with no operating model; .*--operating-model FILE.*`.+ --operating-model FILE.*`\n"
+
+    def main_checkout(self, text="# Old\n", **files):
+        # A main checkout of o/lane whose AGENTS.md main held as text, and its
+        # origin, a clone of which main_moves commits to.
+        clone = self.clone("main", "git@github.com:o/lane.git")
+        origin = origin_of(Path(self.tmp.name), "git@github.com:o/lane.git")
+        git(clone, "fetch", "-q", str(origin), "+refs/heads/main:refs/remotes/origin/main")
+        git(clone, "checkout", "-q", "-B", "main", "refs/remotes/origin/main")
+        self.model_in(clone, text)
+        for name, target in files.items():
+            (clone / f"{name}.md").symlink_to(target)
+        git(clone, "add", "-A")
+        git(clone, "commit", "-qm", "model")
+        git(clone, "push", "-q", str(origin), "main")
+        git(clone, "update-ref", "refs/remotes/origin/main", "main")
+        return clone, origin
+
+    def main_moves(self, origin, text, commits=1):
+        # Origin's main takes text as its AGENTS.md, commits commits on.
+        work = Path(self.tmp.name) / "work"
+        if not work.exists():
+            subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True)
+        for n in range(commits):
+            (work / "AGENTS.md").write_text(text if n == commits - 1 else f"{n}\n")
+            git(work, "commit", "-qam", f"move {n}")
+        git(work, "push", "-q", "origin", "main")
+
+    def test_an_agent_in_no_repository_starts_with_its_callers_model(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-scratch:
+        # a lane owner, a box with no default, a reviewer in a scratch folder.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        lane = self.clone("lane", "git@github.com:o/lane.git")
+        own = self.model_in(lane, "# Own\n")
+        self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=lane).returncode, 0)
+        r = self.spawn(**{var: self.tab_env(var) for var in HANDED})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Own\n")
+        self.assertEqual([self.tab_env(var) for var in HANDED], [str(own), f":{own}"])
+
+    def test_a_spawn_that_hands_no_model_says_so_and_how_to_give_one(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-none-named:
+        # in no repository, and in one never given a model; the command said
+        # records one.
+        self.dialog.write_text("none\n")
+        onboarding = self.box_with_onboarding()
+        r = self.spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
+        lane = self.clone("a lane", "git@github.com:o/lane.git")
+        r = self.spawn(cwd=lane)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
+        model = self.model_in(self.cwd, "# Model\n")
+        command = shlex.split(re.search("`(.+)`", r.stderr)[1])
+        command[command.index("FILE")] = str(model)
+        self.assertEqual(subprocess.run(command, env=self.env, capture_output=True).returncode, 0)
+        self.assertEqual(tomllib.loads(onboarding.read_text())["operating_models"], {"o/lane": str(model)})
+        r = self.spawn(cwd=lane)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_a_model_is_handed_as_its_repositorys_main_holds_it_now(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-current:
+        # the model is a file of a main checkout behind main, named by itself
+        # or through a link there; each runtime gets main's text, the file
+        # stays its name, and the checkout keeps its files and commit.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout(CLAUDE="AGENTS.md")
+        self.main_moves(origin, "# Now\n")
+        head = git(main, "rev-parse", "HEAD")
+        lane = self.clone("lane", "git@github.com:o/lane.git")
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            for runtime in ("claude", "codex", "pi", "agy"):
+                with self.subTest(name=name, runtime=runtime):
+                    r = self.spawn_as(runtime, ["--operating-model", str(main / name)], cwd=lane)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertNotIn("main", r.stderr.replace(str(main), ""))
+                    self.assertIn(f" operating_model={main / name}\n", r.stdout)
+                    self.assertEqual(self.tab_env(HANDED[0]), str(main / name))
+                    handed = "".join(self.start_argv())
+                    if runtime == "claude":
+                        handed = self.claude_prompt()
+                    elif runtime == "pi":
+                        handed = (self.folder("a1") / "operating-model.md").read_text()
+                    elif runtime == "agy":
+                        handed = next((Path(self.env["HOME"]) / ".gemini/config/agents").glob("*-a1.md")).read_text()
+                    self.assertIn("# Now", handed)
+                    self.assertNotIn("# Old", handed)
+        self.assertEqual((main / "AGENTS.md").read_text(), "# Old\n")
+        self.assertEqual((git(main, "status", "--porcelain"), git(main, "rev-parse", "HEAD")), ("", head))
+
+    def test_a_model_its_clone_changed_is_handed_as_it_is(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-own-change:
+        # a lane's worktree changed it, uncommitted, then committed, while main
+        # moved on; once it is main's text again, nothing is said.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout()
+        lane = Path(self.tmp.name) / "lane"
+        git(main, "worktree", "add", "-q", "-b", "lane", str(lane))
+        self.main_moves(origin, "# Now\n")
+        mine = self.model_in(lane, "# Mine\n")
+        for state in ("uncommitted", "committed"):
+            with self.subTest(state=state):
+                r = self.spawn(["--operating-model", str(mine)], cwd=lane)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Mine\n")
+                self.assertRegex(r.stderr, rf"\A[^\n]*{re.escape(str(mine))} differs from origin's main[^\n]*\n\Z")
+                git(lane, "commit", "-qam", "mine", "--allow-empty")
+        mine.write_text("# Now\n")
+        r = self.spawn(["--operating-model", str(mine)], cwd=lane)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Now\n")
+
+    def test_a_model_main_does_not_hold_is_handed_as_it_is(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, _ = self.main_checkout()
+        lane = self.clone("lane", "git@github.com:o/lane.git")
+        r = self.spawn(["--operating-model", str(self.model_in(main, "# Box's\n", "box.md"))], cwd=lane)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.claude_prompt(), self.part() + "\n# Box's\n")
+
+    def test_a_spawn_whose_fetch_fails_says_so_and_goes_on(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-operating-model-unfetched:
+        # the origin is gone, then answers nothing, held open past the bound;
+        # the agent, in the clone holding the model, gets main as last fetched,
+        # and that clone is fetched, and named, once.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout()
+        self.main_moves(origin, "# Fetched\n")
+        git(main, "fetch", "-q", str(origin), "+refs/heads/main:refs/remotes/origin/main")
+        self.main_moves(origin, "# Unfetched\n")
+        shutil.rmtree(origin)
+        silent = Path(self.tmp.name) / "silent"
+        silent.write_text('#!/bin/sh\necho "$$" >>"$0.ran"\nexec sleep 600\n')
+        silent.chmod(0o755)
+        hung = {"GIT_ALLOW_PROTOCOL": "ssh", "GIT_SSH": str(silent), "GIT_CONFIG_COUNT": "0", "HERDR_SPAWN_FETCH_SECONDS": "1"}
+        for state, env in (("gone", {}), ("silent", hung)):
+            with self.subTest(state=state):
+                r = self.spawn(["--operating-model", str(main / "AGENTS.md")], cwd=main, **env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Fetched\n")
+                self.assertEqual(r.stderr.count("main not fetched"), 1, r.stderr)
+                self.assertIn(" lacks 1 of its origin's commits", r.stderr)
+        [pid] = Path(f"{silent}.ran").read_text().split()
+        self.assertFalse(alive(int(pid)), "the fetch outlived its bound")
+
+    def test_a_spawn_in_a_main_checkout_behind_main_or_changed_names_it(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-spawn-stale-checkout,
+        # #transport-spawn-stale: the command said gives the agent a current
+        # checkout. One on another branch fetches nothing and is not named.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        main, origin = self.main_checkout()
+        model = self.model_in(self.cwd, "# Model\n")
+        spawn = lambda cwd=main: self.spawn(["--operating-model", str(model)], cwd=cwd)
+        (main / "untracked").write_text("mine")
+        r = spawn()
+        self.assertEqual((r.returncode, r.stderr), (0, ""), "a current one")
+        self.main_moves(origin, "# Now\n", commits=2)
+        r = spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr.count("\n"), 1, r.stderr)
+        self.assertIn(f"{main}, on main, lacks 2 of its origin's commits, ", r.stderr)
+        command = re.search("`(.+)`", r.stderr)[1]
+        subprocess.run(["bash", "-c", command], check=True, capture_output=True, cwd=self.cwd,
+                       env={**self.env, "PATH": f"{ROOT / 'scripts'}:{self.env['PATH']}"})
+        current = Path(shlex.split(command)[-1])
+        self.assertEqual((current / "AGENTS.md").read_text(), "# Now\n")
+        git(main, "merge", "-q", "--ff-only", "refs/remotes/origin/main")
+        (main / "AGENTS.md").write_text("# Changed\n")
+        r = spawn()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"{main}, on main, lacks 0 of its origin's commits and holds uncommitted changes, ", r.stderr)
+        git(main, "checkout", "-q", "-b", "other")
+        shutil.rmtree(origin)
+        r = spawn()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def model_in(self, folder, text, name="AGENTS.md"):
         model = folder / name
@@ -1085,7 +1315,8 @@ class HerdrWrapperTest(unittest.TestCase):
                       {"OCTO_LITE_OPERATING_MODEL_REPO": "o/lane"}):
             with self.subTest(stamp=stamp):
                 r = self.start("--name", "ann45", OCTO_LITE_OPERATING_MODEL=str(model), **stamp)
-                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
                 self.assertRegex(r.stdout, r" operating_model=none\n$")
 
     def test_a_shell_exported_model_never_replaces_the_one_a_spawn_handed(self):
@@ -1115,6 +1346,25 @@ class HerdrWrapperTest(unittest.TestCase):
                                OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{own}")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r" operating_model=none\n$")
+
+    def test_a_hand_over_made_under_an_origin_holding_a_colon_reaches_its_agents(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model: a
+        # repository whose key is its ssh:// origin as configured, keeping
+        # another file since; its lane's owner spawns a worker there and a
+        # reviewer in no repository.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        lane = self.clone("lane", "ssh://git@github.com/o/lane.git")
+        own = self.model_in(lane, "# Own\n")
+        self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=lane).returncode, 0)
+        owner = {var: self.tab_env(var) for var in HANDED}
+        self.assertEqual(owner[HANDED[1]], f"ssh://git@github.com/o/lane.git:{own}")
+        self.assertEqual(self.spawn(["--operating-model", str(self.model_in(lane, "# Since\n", "since.md"))], cwd=lane).returncode, 0)
+        for cwd in (lane, self.cwd):
+            with self.subTest(cwd=cwd):
+                r = self.spawn(cwd=cwd, **owner)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Own\n")
 
     def test_setting_one_repositorys_model_never_changes_anothers(self):
         # Project rule spec/domains/herdr-transport.spec.html
@@ -1231,8 +1481,9 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--") + 1:],
                          ["--append-system-prompt", str(PART),
                           "--append-system-prompt", scratch_line(self.folder("a1")),
-                          "--append-system-prompt", str(model.resolve()),
+                          "--append-system-prompt", str(self.folder("a1") / "operating-model.md"),
                           "--append-system-prompt", str(agents / "r.md")])
+        self.assertEqual((self.folder("a1") / "operating-model.md").read_text(), "# Model\n")
 
     def test_claude_starts_under_its_name_with_its_role(self):
         # spec/domains/herdr-transport.spec.html#acceptance-lane-claude-names,
@@ -1937,7 +2188,7 @@ class HerdrWrapperTest(unittest.TestCase):
         if not binary.exists():
             binary.symlink_to(shutil.which("bash"))
         p = self.claude(pane, tab, space, "s-1" if runtime == "claude" else None, agent=role, shell=True, job=stopped,
-                        cmd=(str(binary), "-c", f"{runs and runs + ' & '}sleep 600; :"))
+                        stdin=subprocess.DEVNULL, cmd=(str(binary), "-c", f"{runs and runs + ' & '}sleep 600; :"))
         self.assertTrue(self.until(self.file("suite.ran").exists if runs else lambda: len(self.tagged_pids(tab)) == 3),
                         "the agent never got going")
         if stopped:
@@ -1994,6 +2245,18 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(lane.read_text()),
                          {"owner": a.pane, "issue": "ANN-45", "pr": 7, "runtime": "agy"})
 
+    def test_replace_keeps_a_model_handed_under_an_origin_holding_a_colon(self):
+        # transport-replace: an agent with no record, its model the one its
+        # process was handed in a repository of an ssh:// origin.
+        model = self.model_in(self.cwd, "# Its\n")
+        self.env.update(zip(HANDED, (str(model), f"ssh://git@github.com/o/lane.git:{model}")))
+        a = self.agent_of("claude", record=False)
+        for var in HANDED:
+            del self.env[var]
+        r = self.replace(a, "--name", a.name, "--role", "orchestrator", "--", "agy")
+        self.assert_replaced(a, r, "agy")
+        self.assertIn(f"operating_model={model}", r.stdout)
+
     def test_replace_moves_an_agy_owner_to_claude_and_drops_its_agent_file(self):
         a = self.agent_of("agy")
         lane = self.owned(a, 'runtime = "agy"\n')
@@ -2039,6 +2302,17 @@ class HerdrWrapperTest(unittest.TestCase):
             self.assertNotEqual(self.stat(a.p.claude)[0], "T")
             self.assertNotIn("agent start", self.calls())
         self.assertIn(a.pane, self.records())
+
+    def test_replace_refuses_a_name_herdr_would_not_take_with_nothing_ended(self):
+        # transport-replace: not a name of Herdr's form, or another agent's.
+        a = self.agent_of("claude")
+        others = json.dumps({"result": {"agents": [{"name": "ann46", "pane_id": "w9:p9"}]}})
+        for name in ("Lane 45", "ann46"):
+            r = self.replace(a, "--name", name, "--", "agy", FAKE_AGENT_LIST=others)
+            self.assertEqual(r.returncode, 65, r.stderr)
+            self.assertIn(f"no agent named {name} in {a.pane}", r.stderr)
+            self.assertEqual(len(self.tagged_pids(a.tab)), 3, "a refused replacement ended something")
+            self.assertNotIn("agent start", self.calls())
 
     def test_replace_of_a_pane_with_no_agent_on_record_needs_one_named(self):
         a = types.SimpleNamespace(p=self.tagged("w7:t1", "w7"), tab="w7:t1", pane="w7:p1", name="ann45", runtime="agy")
@@ -2388,7 +2662,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, terminal)
         script = ('trap \'echo ended >>"$FAKE_LOG"; echo 3 >"$FAKE_HELD"; trap - TERM; kill 0\' TERM; '
-                  'read -r _; "$0" --reload "$@"; echo $? >"$RELOAD_RC"; "$REAL_SLEEP" 600 & wait')
+                  'read -r _; "$0" --reload "$@" >/dev/null; echo $? >"$RELOAD_RC"; "$REAL_SLEEP" 600 & wait')
         p = self.claude(pane, tab, space, "s-op", agent=None, name="ops-10", stdin=terminal,
                         cmd=("bash", "-c", script, str(SPAWN), pane, "write your brief",
                              "contract changed: read your brief"),
@@ -2469,14 +2743,108 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIn(f"delivered {pane} contract changed: read your brief", calls)
         self.assertFalse([c for c in calls if "/goal" in c], "it carried a goal that failed")
 
-    def test_reload_failing_once_the_agent_ended_prints_at_the_panes_prompt(self):
-        # A failure after the old Claude ended tells the human at the shell
-        # prompt it left in the pane, naming no tab: a reload closes none.
-        p, pane, calls, shown = self.reloaded({}, FAKE_START_FAIL_OTHER="1")
+    def test_reload_whose_fresh_start_fails_resumes_the_old_conversation_and_tells_it_why(self):
+        # transport-reload: under the same name and role, told once, then its
+        # goal back, as every resumed agent gets it; no tab closed.
+        p, pane, calls, shown = self.reloaded({}, FAKE_START_FAIL_FRESH="1")
         self.gone(p, "the old Claude was not ended")
-        self.assertIn("herdr-spawn: agent start failed", shown)
-        self.assertNotIn("closing tab", shown, "a reload closes no tab")
+        self.assertEqual(self.claude_args(), ["--name", "ops-10", "--agent", "meta-operator", "--resume", "s-op",
+                                              "--model", "default", "--system-prompt-snapshot", "off"])
+        told = self.at(calls, rf"delivered {pane} Your reload failed, .*no pane.*herdr-spawn: agent start failed")
+        self.assertLess(told, self.at(calls, rf"delivered {pane} /goal keep every lane advancing"))
+        self.assertNotIn("closing tab", shown + "".join(calls), "a reload closes no tab")
         self.assertNotIn(f"delivered {pane} contract changed: read your brief", calls)
+        self.assertFalse([c for c in calls if c.startswith("notification ")], "it told someone else too")
+
+    def test_reload_that_leaves_no_agent_tells_the_operator_else_the_human(self):
+        # acceptance-reload-refused-twice: neither the fresh agent nor the old
+        # conversation starts. The operator's own pane, a session with no
+        # operator, or an operator not reached: a Herdr notification.
+        for n, (operator, blocked) in enumerate((("w5:p2", ""), ("w5:p2", "w5:p2\n"), (None, ""))):
+            with self.subTest(operator=operator, blocked=blocked):
+                if n:
+                    self.doCleanups()
+                    self.setUp()
+                if operator:
+                    self.operator(operator)
+                self.blocked_file.write_text(blocked)
+                p, pane, calls, shown = self.reloaded({}, FAKE_START_FAIL_OTHER="1")
+                self.gone(p, "the old Claude was not ended")
+                said = rf"The reload of ops-10 \({pane}\) failed: .*no pane.*did not resume, so no agent runs there: .*"
+                self.assertRegex(shown, said)
+                notified = [c for c in calls if c.startswith("notification ")]
+                if operator and not blocked:
+                    self.at(calls, rf"delivered {operator} {said}")
+                    self.assertEqual(notified, [])
+                else:
+                    self.assertRegex("\n".join(notified), rf"^notification show Reload of ops-10 failed --body {said}$")
+
+    def test_reload_whose_fresh_agent_never_gets_ready_reports_it_and_starts_none_beside_it(self):
+        self.operator("w5:p2")
+        p, pane, calls, _ = self.reloaded({}, FAKE_CLAUDE_BOOT="99999", HERDR_SPAWN_READY_RETRIES="1")
+        self.at(calls, rf"agent prompt w5:p2 The reload of ops-10 \({pane}\) failed: .*not ready for prompts;"
+                       r" an agent still holds the pane .*")
+        self.assertEqual(len([c for c in calls if c.startswith("agent start ")]), 1, "it started one beside it")
+
+    def test_reload_of_an_agy_agent_that_does_not_start_tells_the_operator(self):
+        # An AGY agent has no session to resume.
+        self.operator("w5:p2")
+        a = self.agent_of("agy")
+        a.file.write_text('description: "octo-lite orchestrator agent"\n')
+        agent = {"name": a.name, "pane_id": a.pane, "agent_status": "idle", "state_change_seq": 1}
+        env = self.reset_env(f"w-shell:t-{uuid.uuid4()}", FAKE_AGENT_GET=json.dumps({"result": {"agent": agent}}),
+                             FAKE_START_FAIL_OTHER="1", **self.herdr_of(a.p.claude))
+        r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stdout), (0, f"reload name=ann45 pane={a.pane}\n"), r.stderr)
+        self.assertTrue(self.until(lambda: not self.tagged_pids(env["HERDR_TAB_ID"], "--reload")), "the reload never ended")
+        calls = self.calls().splitlines()
+        self.at(calls, rf"agent start ann45 --kind agy --pane {a.pane} .*")
+        self.at(calls, rf"delivered w5:p2 The reload of ann45 \({a.pane}\) failed: .*no pane.*; no agent runs there")
+
+    def test_reload_refuses_with_nothing_ended_when_herdr_gives_no_name(self):
+        # transport-reload: the name is settled before the old agent ends.
+        p, pane, space, env = self.live_operator()
+        r = subprocess.run([str(SPAWN), "--reload", "--now", pane, "write your brief", "read your brief"],
+                           capture_output=True, text=True, env={**self.env, **env, "FAKE_RENAME_FAIL": "1"})
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("not reloaded", r.stderr)
+        self.assertNotIn("agent prompt", self.calls())
+        self.assertIsNone(p.poll(), "a refused reload ended the agent")
+
+    def test_the_name_an_agent_starts_under(self):
+        # transport-reload, transport-spawn-name: Herdr's own, else operator
+        # in the operator's pane, else the title made valid, else one of the
+        # pane's own; never one another pane's agent holds.
+        self.operator("w5:p2")
+        def named(pane, title, own=None, held=()):
+            agents = [{"name": n, "pane_id": "w9:p9"} for n in held] + [{"name": own, "pane_id": pane}]
+            return subprocess.run(["bash", "-c", '. "$1"; name_for "$2" "$3"', "bash", str(SESSION), pane, title], capture_output=True,
+                                  text=True, env={**self.env, "FAKE_AGENT_GET": json.dumps({"result": {"agent": agents[-1]}}),
+                                                  "FAKE_AGENT_LIST": json.dumps({"result": {"agents": agents}})}).stdout.strip()
+        self.assertEqual(named("w5:p2", "Operator role", own="ops-10"), "ops-10")
+        self.assertEqual(named("w5:p2", "Operator role"), "operator")
+        self.assertEqual(named("w5:p2", "Operator role", held=["operator"]), "operator-role")
+        self.assertEqual(named("w1:p1", "2. Fix \u00c9t\u00e9: the FLAKY\ntests, all of them, now"), "fix-t-the-flaky-tests-all-of-t")
+        self.assertEqual(named("w1:p1", "ann_45-b"), "ann_45-b")
+        own = {named("w1:p1", "\u4fee\u590d"), named("w1:p2", ""), named("w1:p3", "Taken", held=["taken"])}
+        self.assertEqual(len(own), 3)
+        for name in own:
+            self.assertRegex(name, r"^agent-[0-9a-f]{12}$")
+
+    def test_a_resume_under_a_stored_title_goes_by_a_name_herdr_accepts(self):
+        # Else a parked line or record naming a title is refused for ever.
+        self.dialog.write_text("none\n")
+        r = subprocess.run([str(SPAWN), "--pane", "w3:p7", "--name", "Fix the flaky tests", "--resume", "s-1", "--cwd",
+                            str(self.cwd), "--", "claude"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("name=fix-the-flaky-tests ", r.stdout)
+        self.assertEqual(self.records()["w3:p7"]["name"], "fix-the-flaky-tests")
+
+    def test_parking_an_agent_herdr_knows_by_no_name_names_one_its_resume_can_take(self):
+        p, r, *_ = self.park(name=None)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(json.loads(r.stdout)["name"], r"^agent-[0-9a-f]{12}$")
 
     def test_reload_exports_the_model_it_hands_into_the_panes_shell(self):
         # spec/domains/herdr-transport.spec.html#roles-operating-model,
@@ -2997,8 +3365,8 @@ class HerdrWrapperTest(unittest.TestCase):
         r = self.say("implementer-ann-1", "hi", HERDR_WORKSPACE_ID="w1")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, "pane=w1:p1 model=default\n")
-        self.assertEqual(r.stderr, f"herdr-say: {bad}: line 2 is not a JSON object; skipped\n"
-                                   f"herdr-say: {bad}: line 3 is not a JSON object; skipped\n")
+        skipped = "".join(f"herdr-say: {bad}: line {n} is not a JSON object; skipped\n" for n in (2, 3))
+        self.assertRegex(r.stderr, rf"\A{re.escape(skipped)}{self.NONE_HANDED}\Z")
         argv = self.start_argv()
         self.assertEqual(argv[2], "implementer-ann-1")
         self.assertEqual(argv[-8:], ["--agent", "implementer", "--resume", "s-1", "--model", "default", "--system-prompt-snapshot", "off"])
@@ -3089,7 +3457,8 @@ class HerdrWrapperTest(unittest.TestCase):
         replies.write_text("ok\n")
         r = self.say("w9:p2", "PR merged: close out", FAKE_CLAUDE_BOOT="2", FAKE_REPLIES=str(replies),
                      FAKE_TRANSCRIPT=f"{self.env['HOME']}/.claude/projects/-p-s-1/s-1.jsonl")
-        self.assertEqual((r.returncode, r.stderr, r.stdout), (0, "", "pane=w1:p1 model=default\n"))
+        self.assertEqual((r.returncode, r.stdout), (0, "pane=w1:p1 model=default\n"), r.stderr)
+        self.assertRegex(r.stderr, rf"\A{self.NONE_HANDED}\Z")
         self.assertEqual(self.calls().count("delivered w1:p1 PR merged: close out"), 1)
 
     def say_to_resumed(self, *goals):
@@ -4309,14 +4678,15 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def transcript(self, sid, role="meta-operator", name="ops-10", goal="keep every lane advancing"):
         # Session sid's transcript, compact as Claude writes it: its name, its
-        # role, a message at its cwd, and its goal, not yet met.
+        # role unless None, a message at its cwd, and its goal, not yet met.
         project = Path(self.env["HOME"]) / ".claude/projects/-home-admin-ops"
         project.mkdir(parents=True, exist_ok=True)
         path = project / f"{sid}.jsonl"
         path.write_text("".join(json.dumps({**r, "sessionId": sid}, separators=(",", ":")) + "\n" for r in (
             {"type": "agent-name", "agentName": name}, {"type": "agent-setting", "agentSetting": role},
             {"type": "user", "isSidechain": False, "cwd": str(self.cwd), "message": {"content": "go"}},
-            {"type": "attachment", "attachment": {"type": "goal_status", "met": False, "condition": goal}})))
+            {"type": "attachment", "attachment": {"type": "goal_status", "met": False, "condition": goal}})
+            if r.get("agentSetting", role)))
         return path
 
     def recorded(self, p, **fields):
@@ -4324,11 +4694,13 @@ class HerdrWrapperTest(unittest.TestCase):
         record = Path(self.env["HOME"]) / f".claude/sessions/{p.pid}.json"
         record.write_text(json.dumps({**json.loads(record.read_text()), **fields}))
 
-    def live_operator(self, **env):
+    def live_operator(self, title="ops-10", role="meta-operator", name="ops-10", **env):
         # The fleet operator's Claude, ops-10, idle in the pane its session's
         # operator.toml names, its stdin the pane's terminal and its record
         # naming no role, as on the box: its transcript does, and its process
-        # carries env. Herdr holds its name two reads once it has ended.
+        # carries env. title is its session's own; name None, Herdr knows it
+        # by none, and role None, its transcript names none, as one started by
+        # hand. Herdr holds its name two reads once it has ended.
         # Returns it, its pane and space, and the env the reset runs with.
         space = f"w-{uuid.uuid4()}"
         pane = f"{space}:p1"
@@ -4336,11 +4708,11 @@ class HerdrWrapperTest(unittest.TestCase):
         master, terminal = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, terminal)
-        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name="ops-10", stdin=terminal, **env)
-        self.transcript("s-op")
+        p = self.claude(pane, f"{space}:t1", space, "s-op", agent=None, name=title, stdin=terminal, **env)
+        self.transcript("s-op", role=role, name=title)
         agent = Path(self.tmp.name) / "agent.json"
         agent.write_text(json.dumps({"result": {"agent": {
-            "pane_id": pane, "workspace_id": space, "agent_status": "done", "state_change_seq": 42}}}))
+            "name": name, "pane_id": pane, "workspace_id": space, "agent_status": "done", "state_change_seq": 42}}}))
         return p, pane, space, {"FAKE_AGENT_GET_FILE": str(agent), **self.herdr_of(p.pid, 2)}
 
     def reset_env(self, tab, **env):
@@ -4390,6 +4762,29 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotIn("sleep 60", calls, "--now waited for quiet minutes")
         self.assertFalse([c for c in calls if c.startswith(("tab ", "workspace "))], "it opened or closed a tab")
 
+    def test_reset_of_an_operator_started_by_hand_starts_it_as_operator_under_its_contract(self):
+        # acceptance-operator-reset-hand-started: a plain Claude, its title of
+        # several words no name Herdr takes, its transcript naming no role.
+        p, pane, space, env = self.live_operator(title="Operator role", role=None, name=None)
+        r, calls = self.reset("--now", **env)
+        self.assertEqual((r.returncode, r.stdout), (0, f"reload name=operator pane={pane}\n"), r.stderr)
+        self.gone(p, "the old operator was not ended")
+        named = self.at(calls, rf"agent rename {pane} operator")
+        start = self.at(calls, rf"agent start operator --kind claude --pane {pane} -- .*")
+        self.assertLess(named, self.at(calls, rf"agent prompt {pane} Reload for a reset: .*"))
+        self.assertEqual(self.claude_args(), ["--name", "operator", "--agent", "meta-operator"])
+        self.assertLess(start, self.at(calls, rf"agent prompt {pane} Reloaded for a reset: .*"))
+
+    def test_reset_whose_fresh_operator_does_not_start_resumes_the_old_one_told_why(self):
+        # acceptance-reload-refused: the same for one started by hand.
+        p, pane, space, env = self.live_operator(title="Operator role", role=None, name=None)
+        r, calls = self.reset("--now", FAKE_START_FAIL_FRESH="1", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.gone(p, "the old operator was not ended")
+        self.assertEqual(self.claude_args(), ["--name", "operator", "--agent", "meta-operator", "--resume", "s-op",
+                                              "--model", "default", "--system-prompt-snapshot", "off"])
+        self.at(calls, rf"delivered {pane} Your reload failed, so your old conversation goes on here\. Why: .*no pane.*")
+
     def test_reset_by_the_operator_itself_names_its_change_once_it_has_gone_quiet(self):
         # roles-contract-change: without --now it waits the ten quiet minutes.
         p, pane, space, env = self.live_operator()
@@ -4427,17 +4822,30 @@ class HerdrWrapperTest(unittest.TestCase):
         goal = self.at(calls, rf"agent prompt {pane} /goal the goal it kept in the background --wait .*")
         self.assertEqual(sorted([stop, home, handover, fresh, goal]), [stop, home, handover, fresh, goal])
 
+    def test_reset_that_cannot_bring_the_conversation_home_shows_the_human(self):
+        # transport-reload: the pane's old Claude ended first, and its
+        # background conversation starts nowhere.
+        p, pane, space, env = self.live_operator()
+        self.recorded(p, kind="interactive", parkedJobId="job-1")
+        bg = self.claude(f"{space}:p9", f"{space}:t9", space, "s-bg", agent="meta-operator", name="ops-10")
+        self.recorded(bg, kind="bg", jobId="job-1")
+        self.transcript("s-bg")
+        r, calls = self.reset("--now", FAKE_START_FAIL_OTHER="1", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.at(calls, rf"notification show Reload of ops-10 failed --body The reload of ops-10 \({pane}\) failed: .*")
+        self.assertFalse([c for c in calls if c.startswith("agent prompt ")], "it sent a message to no agent")
+
     def exited_operator(self):
         # A fleet operator whose Claude exited, its pane named in its
         # session's operator.toml: its session, ops-10's, is older than an
         # ended implementer's and than a running operator's of another Herdr
-        # session, neither of which it is.
+        # session, neither of which it is. Claude gave it a title of its own.
         space = f"w-{uuid.uuid4()}"
         pane = f"{space}:p1"
         self.operator(pane)
         twin = self.claude(f"{space}:p2", f"{space}:t2", space, "s-twin", agent="meta-operator",
                            HERDR_SESSION=f"test-{uuid.uuid4().hex}")
-        for n, (sid, role, name) in enumerate((("s-old", "meta-operator", "ops-10"),
+        for n, (sid, role, name) in enumerate((("s-old", "meta-operator", "Operator role"),
                                                ("s-impl", "implementer", "implementer-ann-1"),
                                                ("s-twin", "meta-operator", "ops-twin"))):
             os.utime(self.transcript(sid, role, name), (1_700_000_000 + n, 1_700_000_000 + n))
@@ -4445,13 +4853,14 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def test_reset_of_an_exited_operator_starts_it_fresh_in_its_pane(self):
         # acceptance-operator-reset-exited: no hand-over is left to ask for.
+        # Herdr knows it by no name now, so it starts as operator.
         pane, space, twin = self.exited_operator()
         self.panes.write_text(f"{pane}\n")
         r, calls = self.reset()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"pane={pane} ", r.stdout)
-        self.at(calls, rf"agent start ops-10 --kind claude --pane {pane} -- .*")
-        self.assertEqual(self.claude_args(), ["--name", "ops-10", "--agent", "meta-operator"])
+        self.at(calls, rf"agent start operator --kind claude --pane {pane} -- .*")
+        self.assertEqual(self.claude_args(), ["--name", "operator", "--agent", "meta-operator"])
         state = re.escape(str(self.session_dir()))
         first = self.at(calls, rf"agent prompt {pane} Reloaded for a reset after your last session exited: read"
                                rf" {state}/operator\.brief\.md first; it may be older than"
@@ -4466,7 +4875,7 @@ class HerdrWrapperTest(unittest.TestCase):
         pane, space, _ = self.exited_operator()
         r, calls = self.reset()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.at(calls, rf"tab create --workspace {space} --label ops-10 --cwd {re.escape(str(self.cwd))} .*")
+        self.at(calls, rf"tab create --workspace {space} --label operator --cwd {re.escape(str(self.cwd))} .*")
         self.assertIn("pane=w1:p1 ", r.stdout)
         self.at(calls, r"agent prompt w1:p1 Reloaded for a reset after your last session exited: .*")
 
@@ -4504,6 +4913,7 @@ class HerdrWrapperTest(unittest.TestCase):
             f"reload name=ops-10 pane={pane}"])
         for ended in (stray, bg):
             self.gone(ended, "a second operator still runs")
+        self.assertIn(f"agent get {space}:p3", self.calls().splitlines(), "it did not wait for Herdr to free the name")
         self.assertNotIn(f"{space}:p3", self.records())
         self.assertIn(f"{space}:p6", self.records())
         self.assertIn("claude stop job-9", self.calls().splitlines())
@@ -4519,10 +4929,10 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual((r.stdout, calls), ("", []))
         self.assertIsNone(stray.poll(), "a refused reset ended a Claude")
 
-    def handed_to(self, pane, model):
+    def handed_to(self, pane, model, name="ops-10"):
         # The fresh Claude in pane carries model in its env and system prompt.
         self.assertEqual(self.exported_in(pane), str(model))
-        self.assertEqual(self.claude_prompt(), self.part("ops-10") + "\n" + model.read_text())
+        self.assertEqual(self.claude_prompt(), self.part(name) + "\n" + model.read_text())
 
     def test_reset_from_a_shell_with_no_model_keeps_the_old_operators(self):
         # acceptance-operator-reset-model, transport-reload: the operator, in
@@ -4557,7 +4967,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"operating_model={model}", r.stdout)
         self.at(calls, rf"agent prompt {pane} Reloaded for a reset after your last session exited: .*")
-        self.handed_to(pane, model)
+        self.handed_to(pane, model, "operator")
 
     # --- restart (herdr-transport.spec.html#transport-restart) -------------
 

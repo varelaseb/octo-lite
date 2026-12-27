@@ -58,6 +58,36 @@ holder() {
   if [[ "$(ps -o stat= -p "$pid")" == T* ]]; then echo "Claude $pid, stopped (kill -KILL $pid ends it)"
   else echo "Claude $pid, running"; fi
 }
+# The fleet operator's pane, as the caller's session's operator.toml names it,
+# or nothing.
+operator_pane() {
+  sed -n 's/^pane *= *"\(.*\)"$/\1/p' \
+    "$("${session_lookup%/*}/../../../scripts/octo-lite-state")/operator.toml" 2>/dev/null || :
+}
+# True when $1 has the form of a name Herdr accepts, the one copy of its rule
+# (herdr-transport.spec.html#transport-spawn-name).
+name_form() { local LC_ALL=C; [[ "$1" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; }
+# True when Herdr would start an agent in pane $1 under name $2: its form, and
+# no other pane's agent holds it.
+name_ok() {
+  name_form "$2" && herdr agent list 2>/dev/null |
+    jq -e --arg p "$1" --arg n "$2" 'any(.result.agents[]?; .name == $n and .pane_id != $p) | not' >/dev/null
+}
+# The name an agent starts under in pane $1, none when that is a new tab's:
+# the one Herdr knows its agent by, else operator in the fleet operator's pane,
+# else its session's title $2 made a name Herdr accepts, else one of the pane's
+# and title's own; the first no other agent holds. Fails when Herdr does not
+# answer (herdr-transport.spec.html#transport-reload).
+name_for() {
+  local n
+  for n in "$(herdr agent get "$1" 2>/dev/null | jq -r '.result.agent.name // empty')" \
+    "$([[ -z "$1" || "$1" != "$(operator_pane)" ]] || echo operator)" \
+    "$(printf %s "$2" | LC_ALL=C tr A-Z a-z | LC_ALL=C tr -cs a-z0-9_ - | cut -c-32 | sed 's/^[^a-z]*//; s/-*$//')" \
+    "agent-$(printf %s "$1 $2" | sha256sum | cut -c-12)"; do
+    ! name_ok "$1" "$n" || { echo "$n"; return; }
+  done
+  return 1
+}
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 (($# == 1)) || { echo "usage: herdr-claude-session PANE" >&2; exit 64; }
 
