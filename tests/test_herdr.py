@@ -2943,7 +2943,7 @@ class HerdrWrapperTest(unittest.TestCase):
         return [i for i, c in enumerate(calls) if c == f"delivered {pane} write your brief"], calls
 
     def test_reload_asks_for_the_hand_over_again_after_anything_taken_in_since(self):
-        # acceptance-reload-late-message, transport-reload (ANN-1917): a
+        # acceptance-operator-reset-late, transport-reload (ANN-1917): a
         # message after the hand-over's turn ended, one taken in during that
         # turn, Herdr showing no idle between, a peer's, and a background
         # task's notice. The agent ends only on a hand-over nothing follows.
