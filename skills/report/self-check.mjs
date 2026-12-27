@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright-core'
+import { launch } from '../implement-spec/assets/prototype-video/browser.mjs'
 
 // A link into a GitHub repo that anonymous fetch cannot read, such as a private one, is read through the box's authenticated gh, its API,
 // never its token: each API path the link can name (a blob, tree, or raw link's once per way its ref and path split) until one answers.
@@ -31,7 +31,7 @@ function viaGh(paths, r) {
 const dir = path.resolve(process.argv[2])
 const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)])
 const bad = [], trust = ['paper', 'preprint', 'primary', 'practitioner', 'vendor', 'unverified']
-const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {})
+const browser = await launch()
 for (const [width, colorScheme] of [[390, 'light'], [390, 'dark'], [1280, 'light']]) {
   const page = await browser.newPage({ viewport: { width, height: 844 }, colorScheme })
   await page.goto(pathToFileURL(path.join(dir, 'summary.html')).href)
