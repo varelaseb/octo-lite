@@ -91,7 +91,9 @@ RUNNERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time
            "timeout", "nice", "exec", "command", "setsid", "xargs", "octo-lite-lock"}
 OPTION = re.compile(r"-.*|[\d.]+[smhd]?", re.S)
 VALUED = {"-u", "-g", "-I"}
-DATABASE = re.compile(r"(?:.*-)?psql|pgcli|mysql|mariadb|sqlite3|mongosh|redis-cli|duckdb|clickhouse-client")
+DATABASE = re.compile(r"(?:[\w.-]*-)?psql|pgcli|mysql|mariadb|sqlite3|mongosh|redis-cli|duckdb|clickhouse-client")
+# A database client opening a command substitution, read in the raw line.
+SUBSTITUTED = re.compile(rf"(?:\$\(\s*|`)(?:\S*/)?({DATABASE.pattern})\s")
 PATCH = re.compile(r"-p|-u|-U\d+|--patch.*|--unified.*")
 NO_PATCH = re.compile(r"-s|-q|--(?:no-patch|quiet|check|raw|web|summary|(?:short|num|dir)?stat|name-only|name-status)(?:=.*)?")
 INTERPRETER = re.compile(r"python[\d.]*|node")
@@ -510,8 +512,11 @@ def own_script(name: str, args: list, cwd: Path) -> bool:
 
 def hands_on(command: str, cwd: str) -> str | None:
     """The hands-on warning, for each kind of work the programs command runs
-    are (octo-lite.spec.html#roles-operator-hands-on-table)."""
-    line, at, kinds = Line(command), Path(cwd), {}
+    are (octo-lite.spec.html#roles-operator-hands-on-table). Line takes double
+    quotes as text, so a database client opening a substitution in them is
+    found in the raw command, one that single quotes only quote included."""
+    line, at = Line(command), Path(cwd)
+    kinds = {"a database query": client for client in SUBSTITUTED.findall(command)}
     for program, *args in line.commands:
         name = program.rpartition("/")[2]
         if name == "cd" and args:
