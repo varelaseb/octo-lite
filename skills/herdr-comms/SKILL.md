@@ -396,7 +396,9 @@ caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
 (`spec/domains/herdr-transport.spec.html#transport-wake-parked`). The message
 it resumed on ends with what it no longer has, when anything: each folder whose
 packages are not installed, and each scratch entry its next `herdr-close` ages
-out; after a slash command, that comes as a message of its own. A resume
+out, past 10 their count and a file in its scratch folder listing them,
+`next-close-removes.txt`, written anew at each resume; after a slash command,
+that comes as a message of its own. A resume
 that fails exits 1, its error output naming the target and the failed
 resume, never 69, so its sender sends it again. A target whose Claude is
 stopped, which Herdr reports not ready or no longer finds, gets no message:

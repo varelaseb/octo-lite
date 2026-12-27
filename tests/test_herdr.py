@@ -5877,6 +5877,36 @@ class HerdrWrapperTest(unittest.TestCase):
         self.close_worker(TMPDIR=str(owner))
         self.assertEqual(sorted(p.name for p in owner.iterdir()), ["fresh.log", "site"])
 
+    def test_a_resumed_owner_with_much_stale_scratch_gets_its_count_and_a_file_listing_it(self):
+        # acceptance-disk-scratch-age-told, transport-wake-parked: names past
+        # 128 KB in all, more than one argument holds, still reach the owner;
+        # the list of its last resume is written over and never lists itself.
+        owner = self.made(self.folder("ann45"), "fresh.log")
+        names = [f"{n:04}-{'x' * 240}" for n in range(600)]
+        self.assertGreater(len("".join(names)), 128 * 1024)
+        self.made(owner, *names)
+        listed = self.made(owner, "next-close-removes.txt") / "next-close-removes.txt"
+        self.stale(listed, *(owner / name for name in names))
+        k = self.owner_parked()
+        r = self.say("ann45", "go on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [message] = self.told(k)
+        self.assertRegex(message, rf"^go on \[.*{owner}.*: 600 entries, listed in {listed};")
+        self.assertNotIn(names[0], message)
+        self.assertEqual(listed.read_text().splitlines(), names)
+
+    def test_a_resumed_owner_whose_scratch_list_cannot_be_written_still_gets_its_count(self):
+        # transport-wake-parked: a folder holds the list's place.
+        owner = self.made(self.folder("ann45"), "next-close-removes.txt/kept")
+        names = [f"{n:02}.log" for n in range(11)]
+        self.made(owner, *names)
+        self.stale(*(owner / name for name in names))
+        k = self.owner_parked()
+        r = self.say("ann45", "go on")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [message] = self.told(k)
+        self.assertRegex(message, rf"^go on \[.*{owner}, .*: 11 entries;")
+
     def test_a_resumed_owner_missing_nothing_gets_its_message_as_given(self):
         # transport-wake-parked
         self.made(self.folder("ann45"), "fresh.log")
