@@ -449,6 +449,7 @@ The name it starts under is the one Herdr knows the agent by; for an agent Herdr
 In the fleet operator's pane, an old session with no role starts fresh under the fleet operator's.
 The reload settles that name, and that Herdr accepts it and no other agent holds it, before it ends the old agent.
 A start that fails once the old agent has ended never leaves the pane silently empty: the reload resumes the old conversation in the pane under that name and tells it the reload failed and why.
+The pane decides whether that conversation is back, not what its resume reported: one that came up there though its resume reported a failure is told, and gets its goal, all the same.
 When no agent runs in the pane even so, as when that resume fails too, the reload tells the fleet operator, naming the agent, its pane, and why, or, for the fleet operator's own pane or when the operator cannot be reached, shows the human that as a Herdr notification.
 The fresh session inherits its <a href="#roles-operating-model">operating model</a> from the old Claude, never from the reload's caller, so a reload run from a shell that carries none keeps the agent's model, as the agent's reload of itself does.
 The agent has gone quiet once it has stayed idle for ten minutes with nothing typed into its prompt; each message it is sent sets it working and starts those ten minutes again, so a reload never starts while a human is in dialogue with it, a message being typed included.

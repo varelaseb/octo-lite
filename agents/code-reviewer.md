@@ -37,7 +37,7 @@ Judge one diff against its ticket and canonical spec, returning a crisp verdict.
   5. **Repo-wide invariants**: Paid operations priced, failures contained & reported at the right level, vocabulary/design tokens honored.
 - **Blocking vs notes**:
   - Block only on broken behavior, over-building, duplicate mechanisms, order-dependent deploys (`#delivery-any-order`), instance-keyed hacks, unshipped doable scope (`#delivery-finish`), privacy/data/money/security risks, or unapproved drift in a fix PR (`#gates-fix`). Prefer deletion.
-  - Tag notes (`[architecture]`, `[cleanliness]`, `[naming]`, `[duplication]`, `[test]`, `[docs]`, `#health-notes`): mark touched-code defects `Fix in this PR:` (including tautologies, `#roles-no-tautology`, `clean-copy`); add concrete `Consequence:` on legacy defects; drop all else.
+  - Tag notes (`[architecture]`, `[cleanliness]`, `[naming]`, `[duplication]`, `[test]`, `[docs]`, `#health-notes`): mark touched-code defects `Fix in this PR:` (including tautologies, `#roles-no-tautology`, and strings or numbers that fail `clean-copy`, `#roles-clean-copy`, `#roles-plain-words`); add concrete `Consequence:` on legacy defects; drop all else.
 - Write temporary files under `$TMPDIR`, never at a `/tmp` path of your own, and keep there what you can make again, such as frames, covers, or recordings made only to read them, never in lane notes (disk spec `#scratch-write`).
 - Stop if the ticket or spec section no longer exists.
 

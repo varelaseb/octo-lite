@@ -1,6 +1,6 @@
 ---
 name: clean-copy
-description: "Cut interface copy that shouldn't exist: captions that restate a label, hints that pre-empt a worry the user never had, warnings that are scar tissue from a fixed bug. Use when writing or reviewing any user-facing string (labels, hints, empty states, toasts, confirmations, button text), or when asked to clean up / tighten copy."
+description: "Cut interface copy that shouldn't exist: captions that restate a label, hints that pre-empt a worry the user never had, warnings that are scar tissue from a fixed bug. Then put what stays in plain words and numbers that read at a glance: no vendor, module, or measure names, no bare, mixed-scale, or repeated number. Use when writing or reviewing any user-facing string or number (labels, hints, empty states, toasts, confirmations, button text, dashboard figures, report summaries), or when asked to clean up / tighten copy."
 ---
 
 # Cleaning copy
@@ -11,7 +11,8 @@ be phrased"; it's **should this exist**.
 
 ## The ladder
 
-Walk a string down these in order. Stop at the first one that fires and delete.
+Walk a string down 1 to 4 in order. Stop at the first one that fires and delete. What stays
+then passes 5 and 6, which rewrite it.
 
 **1. Does this need to surface at all?**
 Is the thing being described something the user would ever have wondered about, unprompted? If
@@ -42,6 +43,19 @@ the count seems off for a moment".
 Don't preserve a hint just because there was a hint there. An empty `hint` prop comes off the
 component; an explanatory `<p>` gets deleted, not shortened to a stub.
 
+**5. Does it name the machinery?**
+Use words a fifth grader reads, and name what the thing does for its user, never the vendor,
+code module, or technical measure behind it: "Transcribing videos", not the speech service's
+name; "Picks the right topic 8 times in 10", not "0.8 precision". A name the screen's users
+already know the thing by stays.
+
+**6. Does the number read at a glance?**
+A number someone decides by carries its unit and what it compares to, on one scale and one
+period with the numbers around it: "Wait time: 9 s, was 40 s last week", not "9", and not
+seconds beside minutes. Show it once in a view: cut its repeat in a badge, a bar's label, or a
+row. Never make up a comparison: with nothing measured to compare to, it stands with its unit
+alone.
+
 ## What survives
 
 Copy stays when the user genuinely cannot act without it:
@@ -52,7 +66,7 @@ Copy stays when the user genuinely cannot act without it:
   keys need rotating first."* The checkbox alone doesn't tell them whether it applies to them.
 - What a blank state means and what to do next. *"No projects yet. Create one and it will
   appear here."*
-- Units, scale, or format on a bare value.
+- Units, scale, or format on a bare value, and what a number to decide by compares to.
 
 Note the first example is one sentence. Had it continued *"; only use this when a sync is
 stuck"*, that half would go: it instructs the user on when they're allowed to press a button

@@ -187,17 +187,18 @@ if [[ -n "$reload" ]]; then
   # pane never silently empty: session $sid resumes there and is told, then
   # gets its goal back, as every resumed agent does. A fresh agent that started
   # but never got ready still holds the pane, and an AGY agent has no session
-  # to resume. With no old conversation back and told, the fleet operator is
-  # told, else the human by a Herdr notification.
+  # to resume. The pane decides whether the conversation is back, not what its
+  # resume reported. With no old conversation back and told, the fleet operator
+  # is told, else the human by a Herdr notification.
+  manned() { freed "$pane"; herdr agent get "$pane" >/dev/null 2>&1 || holder "$pane" >/dev/null; }
   failed() {
     local why="$1" err="" goal told operator
-    freed "$pane"
-    if herdr agent get "$pane" >/dev/null 2>&1 || holder "$pane" >/dev/null; then
+    if manned; then
       why+="; an agent still holds the pane"
     elif [[ -z "$sid" ]]; then
       why+="; no agent runs there"
     elif ! err="$("$here/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} --cwd "$cwd" \
-        --resume "$sid" -- claude 2>&1 >/dev/null)"; then
+        --resume "$sid" -- claude 2>&1 >/dev/null)" && ! manned; then
       why+="; its old conversation did not resume, so no agent runs there: $(paste -sd ' ' <<<"$err")"
     elif err="$("$here/herdr-say" "$pane" "Your reload failed, so your old conversation goes on here. Why: $why" 2>&1 >/dev/null)"; then
       goal="$(last_goal "$pane")"
@@ -259,7 +260,7 @@ if [[ -n "$reload" ]]; then
     kill -TERM "$(jq -r .pid <<<"$session")"
     freed "$pane"
     err="$("$here/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} \
-      --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || failed "$(paste -sd ' ' <<<"$err")"
+      --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || manned || failed "$(paste -sd ' ' <<<"$err")"
   fi
   quiet "$minutes"
   "$here/herdr-say" "$pane" "$last" >/dev/null
