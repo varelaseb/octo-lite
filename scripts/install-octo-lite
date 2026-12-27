@@ -1146,8 +1146,21 @@ redeploy_changed() {
   while IFS= read -r f; do cmp -s "$want/$f" "$stageshow/$f" || rm -f "$stageshow/$f"; done < <(cd "$want" && find . -type f)
   rm -r "$want"
 }
+# Fetches the pins, trying again over a minute while the server answers 5xx, in
+# skillfile's words `HTTP 503 fetching <url>`; any other failure is final.
+fetch_pins() {
+  local err wait status
+  for wait in 5 15 40 ""; do
+    status=0
+    { err="$(skillfile install -q 2>&1 >&3)" || status=$?; } 3>&1
+    [[ -z "$err" ]] || printf '%s\n' "$err" >&2
+    [[ "$status" != 0 && -n "$wait" && "$err" =~ HTTP\ 5[0-9][0-9]\ fetching ]] || return "$status"
+    echo "trying again in ${wait}s" >&2
+    sleep "$wait"
+  done
+}
 if [[ "$check" != true && -z "$why" ]]; then
-  if ! (cd "$root" && skillfile install -q && redeploy_changed && skillfile install -q); then
+  if ! (cd "$root" && fetch_pins && redeploy_changed && skillfile install -q); then
     why="skillfile install failed"
   elif ! npm_deps "$stageshow"; then why="npm ci failed"
   elif ! playwright_chromium "$stageshow" || ! record_chromium; then why="browser install failed"
