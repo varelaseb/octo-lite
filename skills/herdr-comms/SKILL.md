@@ -249,8 +249,8 @@ or model in its own pane
 (`spec/domains/herdr-transport.spec.html#transport-replace`). Never close its
 tab for that: a close removes its worktree. Prints `herdr-spawn`'s line; then
 send the brief, then the goal, as after any spawn. A working agent is refused
-with exit 75; the caller's own pane, or an agent with no name or role on
-record or given, with 65; nothing is ended. After a failed start, run it again.
+with exit 75; the caller's own pane, an agent with no name or role on
+record or given, or a name Herdr would not take, with 65; nothing is ended. After a failed start, run it again.
 
 ## Reload an agent
 
@@ -273,11 +273,15 @@ check to be lost with it; until the fresh start, a send to the pane fails at
 its sender. It then goes on as a spawn into the pane in place of a new tab: it
 waits up to a minute until Herdr, which holds an ended agent's name a while,
 finds no agent in the pane, brings the box current (the after-pull step), and
-starts Claude fresh there under the old session's name (its
-record's), role (its transcript's latest `agent-setting`), and goal (its
+starts Claude fresh there under the name it settled before it returned, the
+role (its transcript's latest `agent-setting`), and goal (its
 latest `goal_status`; none once met or failed), then sends FIRST, then
-`/goal GOAL`. Its errors print to the pane's terminal, so a failure once that
-Claude has ended shows at the shell prompt left in the pane. The
+`/goal GOAL`. That name, printed as `reload name= pane=`, is Herdr's own for the
+agent, else one Herdr accepts and no other agent holds, given to the running
+agent at once; which one, and what role an operator with none gets:
+`#transport-reload`. A start that fails once that Claude has ended resumes the
+old conversation in the pane and tells it why; with no agent back there, it
+tells the fleet operator, else shows a Herdr notification. The
 pane keeps its id, so no record naming it changes. The old session's
 background tasks, its waits included, end with it, and its conversation stays
 in its transcript, unread by the fresh session. A pane with no Claude session

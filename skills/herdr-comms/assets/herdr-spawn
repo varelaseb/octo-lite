@@ -19,12 +19,13 @@
 # parked agent resumes in the pane it was parked from
 # (spec/domains/herdr-transport.spec.html#transport-resume), refusing a pane
 # still holding a Claude, running or stopped; --reload PANE LAST
-# FIRST spawns so into a running Claude agent's own pane (#transport-reload).
+# FIRST spawns so into a running Claude agent's own pane, and never leaves that
+# pane silently empty when the spawn fails (#transport-reload).
 # Each Claude agent it starts, resumes, or reloads it keeps a record of, which
 # a box restart resumes from (#transport-restart).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # freed PANE, latest TRANSCRIPT TYPE, holder PANE
+. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_for
 
 argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" agy_model="" minutes=10
 
@@ -33,18 +34,21 @@ usage() {
 usage:
   herdr-spawn --workspace ID --name NAME --label LABEL --cwd DIR --role ROLE \
     [--operating-model FILE] [--agy-model MODEL] [--resume SESSION] -- claude|codex|pi|agy
-  herdr-spawn --pane PANE --name NAME [--role ROLE] [--agy-model MODEL] --resume SESSION -- claude
+  herdr-spawn --pane PANE --name NAME [--role ROLE] [--agy-model MODEL] [--resume SESSION] -- claude|codex|pi|agy
   herdr-spawn [--cwd DIR] [--operating-model FILE] [--agy-model MODEL] --reload [--now] PANE LAST FIRST
 
 Spawn bare, then send the brief, then any /goal, in the order herdr-comms
 SKILL.md, Spawn an agent, states. Claude gets --name NAME, and
 --agent ROLE when given --role. --resume SESSION continues a parked Claude
-session (Claude only), with no role when its parked line names none.
+session (Claude only), with no role when its parked line names none, under
+NAME made one Herdr accepts when it is none.
 --pane PANE starts it in that pane, at its shell prompt, instead of a new tab,
 refusing a pane still holding a Claude. A resume runs on the model the box
 user's Claude settings name, else Claude's default. --reload, run by a Claude agent on its own pane as a turn's last step, returns
-at once; once the agent has gone quiet it sends LAST, then replaces the agent
-in PANE with a fresh Claude under its old name, role, and goal, and sends FIRST.
+at once, printing `reload name= pane=`, the name the fresh agent gets; once the
+agent has gone quiet it sends LAST, then replaces the agent in PANE with a fresh
+Claude under that name and its old role and goal, and sends FIRST. When the
+fresh start fails it resumes the old conversation there and tells it why.
 Its operating model is the one --operating-model names, else the old Claude's,
 never its caller's. --now, for a reload a human asks for from any shell, waits
 only until the agent is idle with nothing typed.
@@ -74,7 +78,7 @@ while (($#)); do
     *) echo "herdr-spawn: unknown option $1" >&2; exit 64 ;;
   esac
 done
-[[ -n "$reload" || ( -n "$workspace" || -n "$pane" ) && -n "$name" && ( -n "$role" || -n "$resume" ) && $# -gt 0 ]] ||
+[[ -n "$reload" || ( -n "$workspace" || -n "$pane" ) && -n "$name" && ( -n "$role" || -n "$resume" || -n "$pane" ) && $# -gt 0 ]] ||
   { usage >&2; exit 64; }
 [[ -d "$cwd" ]] || { echo "herdr-spawn: no such worktree: $cwd" >&2; exit 66; }
 cwd="$(cd "$cwd" && pwd -P)"
@@ -93,6 +97,11 @@ esac
 (($# == 1)) || { echo "herdr-spawn: no args after the runtime; spawn bare, then send the brief with herdr-say" >&2; exit 64; }
 # Only Claude keeps the per-process session file parking resumes from.
 [[ -z "$resume" || "$kind" == claude ]] || { echo "herdr-spawn: --resume is Claude only" >&2; exit 64; }
+# A resume under a stored title Herdr takes as no name would be refused for
+# ever, so it goes by the name a reload would give it.
+if [[ -n "$resume" ]] && ! name_form "$name"; then
+  name="$(name_for "$pane" "$name")" || { echo "herdr-spawn: Herdr did not say which names are free; not resumed" >&2; exit 1; }
+fi
 
 # A resumed session's transcript the box still holds is touched first, so no
 # archive run, the one this spawn may start included, takes it as unchanged
@@ -110,8 +119,8 @@ fi
 
 # A reload (spec/domains/herdr-transport.spec.html#transport-reload) ends the
 # running Claude agent of PANE once it has gone quiet and had its hand-over,
-# then goes on below as a spawn into that pane, under the name, role, and goal
-# the old session ran under. Run by that agent on itself, it returns at once
+# then spawns into that pane under the name name_for gives it and the role and
+# goal the old session ran under. Run by that agent on itself, it returns at once
 # and goes on in a session of its own, so it outlives the Claude it ends.
 if [[ -n "$reload" ]]; then
   find_agy_pid() {
@@ -122,22 +131,32 @@ if [[ -n "$reload" ]]; then
     return 1
   }
   if [[ -z "${HERDR_SPAWN_RELOADING:-}" ]]; then
+    # The name is settled before anything ends, and Herdr gives it to the
+    # running agent, so none takes it while the reload waits; the rest of the
+    # reload, below, gets it in HERDR_SPAWN_RELOADING.
+    settle_name() {
+      name="$(name_for "$pane" "$1")" && herdr agent rename "$pane" "$name" >/dev/null ||
+        { echo "herdr-spawn: Herdr gave the agent of $pane no name to start under; not reloaded" >&2; exit 1; }
+      echo "reload name=$name pane=$pane"
+    }
     if session="$("$here/herdr-claude-session" "$pane" 2>/dev/null)"; then
+      settle_name "$(jq -r '.name // empty' <<<"$session")"
       # Its stderr is the pane's terminal, Claude's stdin, so a failure once that
       # Claude has ended prints at the shell prompt it leaves in the pane.
-      HERDR_SPAWN_RELOADING=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
+      HERDR_SPAWN_RELOADING="$name" setsid -f "$here/herdr-spawn" "${argv[@]}" \
         </dev/null >/dev/null 2>"/proc/$(jq -r .pid <<<"$session")/fd/0"
       exit
     fi
     if agypid="$(find_agy_pid)"; then
-      HERDR_SPAWN_RELOADING=1 HERDR_SPAWN_RELOAD_AGY=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
+      settle_name ""
+      HERDR_SPAWN_RELOADING="$name" HERDR_SPAWN_RELOAD_AGY=1 setsid -f "$here/herdr-spawn" "${argv[@]}" \
         </dev/null >/dev/null 2>"/proc/$agypid/fd/0"
       exit
     fi
     echo "herdr-spawn: no Claude session in $pane; reload is Claude only" >&2
     exit 65
   fi
-  reload_agent=""
+  name="$HERDR_SPAWN_RELOADING" reload_agent="" sid=""
   [[ "${HERDR_SPAWN_RELOAD_AGY:-}" != 1 ]] || reload_agent=agy
   unset HERDR_SPAWN_RELOADING HERDR_SPAWN_RELOAD_AGY
   # True when a human has typed into the agent's prompt. Its input line is the
@@ -162,23 +181,50 @@ if [[ -n "$reload" ]]; then
       sleep 60
     done
   }
+  # The role an old session with none starts fresh under.
+  orphan="$([[ "$pane" != "$(operator_pane)" ]] || echo meta-operator)"
+  # Ends a reload that failed, for reason $1, once the old agent has ended, the
+  # pane never silently empty: session $sid resumes there and is told, then
+  # gets its goal back, as every resumed agent does. A fresh agent that started
+  # but never got ready still holds the pane, and an AGY agent has no session
+  # to resume. With no old conversation back and told, the fleet operator is
+  # told, else the human by a Herdr notification.
+  failed() {
+    local why="$1" err="" goal told operator
+    freed "$pane"
+    if herdr agent get "$pane" >/dev/null 2>&1 || holder "$pane" >/dev/null; then
+      why+="; an agent still holds the pane"
+    elif [[ -z "$sid" ]]; then
+      why+="; no agent runs there"
+    elif ! err="$("$here/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} --cwd "$cwd" \
+        --resume "$sid" -- claude 2>&1 >/dev/null)"; then
+      why+="; its old conversation did not resume, so no agent runs there: $(paste -sd ' ' <<<"$err")"
+    elif err="$("$here/herdr-say" "$pane" "Your reload failed, so your old conversation goes on here. Why: $why" 2>&1 >/dev/null)"; then
+      goal="$(last_goal "$pane")"
+      [[ -z "$goal" ]] || "$here/herdr-say" "$pane" "/goal $goal" >/dev/null || :
+      exit 1
+    else
+      why+="; its old conversation resumed but was not told: $(paste -sd ' ' <<<"$err")"
+    fi
+    told="The reload of $name ($pane) failed: $why"
+    echo "herdr-spawn: $told" >&2
+    operator="$(operator_pane)"
+    [[ -n "$operator" && "$pane" != "$operator" ]] && "$here/herdr-say" "$operator" "$told" >/dev/null ||
+      herdr notification show "Reload of $name failed" --body "$told" >/dev/null || :
+    exit 1
+  }
   if [[ "$reload_agent" == agy ]]; then
     kind=agy
-    agypid="$(for e in /proc/[0-9]*/environ; do
-      ours "$e" "HERDR_PANE_ID=$pane" && tr '\0' '\n' <"${e%/environ}/cmdline" 2>/dev/null | head -1 | grep -qE '(^|/)agy$' &&
-        { p="${e#/proc/}"; echo "${p%/environ}"; break; }
-    done)"
+    agypid="$(find_agy_pid || :)"
     unset OCTO_LITE_OPERATING_MODEL OCTO_LITE_OPERATING_MODEL_HANDED
     if [[ -n "$agypid" && -r "/proc/$agypid/environ" ]]; then
       while IFS= read -r -d '' v; do
         [[ "$v" != OCTO_LITE_OPERATING_MODEL?(_HANDED)=* ]] || export "$v"
       done <"/proc/$agypid/environ"
     fi
-    info="$(herdr agent get "$pane" 2>/dev/null || :)"
-    name="$(jq -r '.result.agent.name // "operator"' <<<"$info")"
     agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
     prev_role="$(sed -n 's/^description: "octo-lite \(.*\) agent"$/\1/p' "$HOME/.gemini/config/agents/octo-lite-${agy_session}-${name}.md" 2>/dev/null || :)"
-    role="${prev_role:-meta-operator}"
+    role="${prev_role:-$orphan}"
     goal=""
     quiet "$minutes"
     "$here/herdr-say" "$pane" "$last" >/dev/null
@@ -206,37 +252,47 @@ if [[ -n "$reload" ]]; then
     "$HOME"/.claude/sessions/[0-9]*.json 2>/dev/null | head -1 || :)"
   if [[ -n "$bg" ]]; then
     env -u CLAUDE_CODE_DISABLE_AGENT_VIEW claude stop "$job" >/dev/null
-    kill -TERM "$(jq -r .pid <<<"$session")"
     sid="$(jq -r .sessionId <<<"$bg")"
     transcript="$(printf '%s' "$HOME"/.claude/projects/*/"$sid".jsonl)"
     role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
+    role="${role:-$orphan}"
+    kill -TERM "$(jq -r .pid <<<"$session")"
     freed "$pane"
-    "$here/herdr-spawn" --pane "$pane" --name "$(jq -r .name <<<"$session")" ${role:+--role "$role"} \
-      --cwd "$cwd" --resume "$sid" -- claude >/dev/null
+    err="$("$here/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} \
+      --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || failed "$(paste -sd ' ' <<<"$err")"
   fi
   quiet "$minutes"
   "$here/herdr-say" "$pane" "$last" >/dev/null
+  # Its role is its transcript's latest, which the send above made sure exists.
+  session="$("$here/herdr-claude-session" "$pane")"
+  sid="$(jq -r .sessionId <<<"$session")"
+  transcript="$(jq -r '.transcript // empty' <<<"$session")"
+  role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
+  role="${role:-$orphan}"
   quiet 0
   # It ends the agent at once, so nothing reaches it between the last quiet
   # read and its end, to be lost with it. Its transcript, read after, is final.
-  session="$("$here/herdr-claude-session" "$pane")"
   kill -TERM "$(jq -r .pid <<<"$session")"
-  transcript="$(jq -r '.transcript // empty' <<<"$session")"
-  name="$(jq -r .name <<<"$session")"
-  role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
   # A goal Claude ended, met or failed, is none.
-  goal="$(latest "$transcript" goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition')"
-  # The spawn goes on once Herdr frees the pane. Until the start, a send to the
-  # pane fails at its sender, and a failure prints at the shell prompt the
-  # agent left.
+  goal="$(latest "$transcript" goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition' || :)"
+  # Until the start, a send to the pane fails at its sender.
   freed "$pane"
   fi
+  # The start, its errors shown at the shell prompt the agent left too. The
+  # fresh session opens on FIRST, then takes up the old one's goal.
+  err="$("$here/herdr-spawn" --pane "$pane" --name "$name" ${role:+--role "$role"} --cwd "$cwd" \
+    ${model:+--operating-model "$model"} ${agy_model:+--agy-model "$agy_model"} -- "$kind" 2>&1 >/dev/null |
+    { tee /dev/stderr || :; })" || failed "$(paste -sd ' ' <<<"$err")"
+  err="$("$here/herdr-say" "$pane" "$first" 2>&1 >/dev/null)" ||
+    failed "the fresh agent never got its first message: $(paste -sd ' ' <<<"$err")"
+  [[ -z "$goal" ]] || err="$("$here/herdr-say" "$pane" "/goal $goal" 2>&1 >/dev/null)" ||
+    failed "the fresh agent never got its goal: $(paste -sd ' ' <<<"$err")"
+  exit
 fi
 
 # A pane still holding a Claude, running or stopped, as one an earlier park
 # left stopped and alive, gets none beside it, so no copy of an agent starts
-# beside a Claude holding its memory; a reload has ended its own
-# (#transport-resume).
+# beside a Claude holding its memory (#transport-resume).
 if [[ -n "$pane" ]] && held="$(holder "$pane")"; then
   echo "herdr-spawn: $pane still holds $held; not started" >&2; exit 1
 fi
@@ -455,8 +511,7 @@ handed_env=("TMPDIR=$scratch")
 # the handed env before the agent starts there, then clears the screen, so no
 # conversation it showed is read as a dialog (#transport-spawn-fail). A failed
 # export is printed and the spawn goes on: the agent still gets its scratch
-# folder and model in its system prompt, and a reload has ended the old agent
-# already.
+# folder and model in its system prompt.
 tab=""
 if [[ -z "$pane" ]]; then
   tab_env=(--env "HOME=$HOME")
@@ -661,12 +716,6 @@ elif [[ "$kind" == agy ]]; then
       session: $session, operating_model: (if $model == "" then null else $model end)}' >"$running/$pane"
 fi
 
-# The fresh session opens on FIRST, then takes up the old one's goal.
-if [[ -n "$reload" ]]; then
-  "$here/herdr-say" "$pane" "$first" >/dev/null
-  [[ -z "$goal" ]] || "$here/herdr-say" "$pane" "/goal $goal" >/dev/null
-fi
-
-# Then the operating model handed, or none (#roles-operating-model), and for a
+# The operating model handed, or none (#roles-operating-model), and for a
 # resume the model it came back on (#transport-resume).
 echo "name=$name role=$role tab=$tab pane=$pane cwd=$cwd contract=$contract provider_session_id=$provider_session_id operating_model=${model:-none}${resume:+ model=$resumed_on}"

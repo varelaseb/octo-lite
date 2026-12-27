@@ -59,9 +59,10 @@
 # PANE as a park does, whatever its runtime, running or stopped, then starts
 # RUNTIME there by herdr-spawn --pane and prints that spawn's line. It closes
 # and removes nothing. Refused with nothing ended: a working agent (75), the
-# caller's own pane, or one whose agent has no name or role to go by (65). A
-# start that fails has what it left running in the pane ended too, so the pane
-# is at its shell prompt and the same command runs again.
+# caller's own pane, one whose agent has no name or role to go by, or a name
+# Herdr would not take (65). A start that fails has what it left running in the
+# pane ended too, so the pane is at its shell prompt and the same command runs
+# again.
 #
 # Once the processes it ended have exited, or at 5s, a close removes the
 # scratch folder of each agent in what it closed, a parked one's included: the
@@ -102,7 +103,7 @@ usage() {
        "[--agy-model MODEL] -- claude|codex|pi|agy" >&2
   exit 64
 }
-. "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE
+. "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE; name_ok, name_for
 
 # Scratch folders are in the folder octo-lite-state gives them, or in the cache
 # one an earlier octo-lite used, each named as octo-lite-state names one.
@@ -316,6 +317,9 @@ if [[ "${1:-}" == --replace ]]; then
   [[ -n "$role" ]] || role="$(role_in "$old")"
   [[ -n "$name" && -n "$role" ]] ||
     { echo "herdr-close: $pane has no agent with a name and role on record; not replaced: give --name and --role" >&2; exit 65; }
+  name_ok "$pane" "$name" ||
+    { echo "herdr-close: Herdr takes no agent named $name in $pane; not replaced: give --name" \
+        "a free one, lowercase letters, digits, - or _, a letter first, 32 at most" >&2; exit 65; }
   cwd="${cwd:-$(had cwd)}"
   [[ -n "$cwd" ]] || cwd="$(herdr pane list | jq -er --arg p "$pane" '.result.panes[] | select(.pane_id == $p).cwd')" || exit 1
   main_of "$session"
@@ -356,7 +360,9 @@ if [[ "${1:-}" == --park ]]; then
   [[ "$(jq -r .result.agent.agent_status <<<"$agent")" == @(idle|done) ]] || { echo "herdr-close: $pane is not idle; not parked" >&2; exit 75; }
   main="$(jq -r .pid <<<"$session")"
   shell_of
-  name="$(jq -r .result.agent.name <<<"$agent")"
+  # A Claude started by hand has no Herdr name; its resume needs one.
+  name="$(name_for "$pane" "$(jq -r '.name // empty' <<<"$session")")" ||
+    { echo "herdr-close: Herdr did not say which names are free; $pane not parked" >&2; exit 1; }
   agents="$name"$'\n'"$pane"
   # Its operating model is its running record's, absent when that names none
   # or there is none (#transport-park); read before unrecord drops it.
