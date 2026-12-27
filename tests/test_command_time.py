@@ -147,6 +147,10 @@ class HookCase(unittest.TestCase):
         text = payload if isinstance(payload, str) else json.dumps(payload)
         return subprocess.run([str(self.script)], input=text, capture_output=True, text=True, env=self.env)
 
+    def start(self, source: str = "startup", **event: str) -> subprocess.CompletedProcess:
+        return self.hook({"session_id": "s-op", "transcript_path": "/dev/null", "cwd": str(self.repo),
+                          "hook_event_name": "SessionStart", "source": source, "model": "opus", **event})
+
     def session(self, session: str, name: str, source: str = "user", **record) -> None:
         """Claude's own record of a session: herdr-spawn's --name is a user name."""
         records = self.tmp / ".claude/sessions"
@@ -999,11 +1003,12 @@ class StallReportTests(HookCase):
 
 class ChangeNoticeTests(HookCase):
     """spec/domains/octo-lite.spec.html#roles-contract-notice, criteria
-    #acceptance-contract-notice-once and #acceptance-contract-notice-owner:
-    the fixture is an octo-lite clone the hook runs from, the box's onboarding
-    file keeping two operating models, and Claude's record of each session,
-    started a minute ago; each file last changed an hour ago, until a test
-    changes it as a pull would."""
+    #acceptance-contract-notice-once, #acceptance-contract-notice-fetched, and
+    #acceptance-contract-notice-owner: the fixture is an octo-lite clone the
+    hook runs from, the box's onboarding file keeping two operating models, one
+    of a clone of an origin and two repositories', one in no clone, and
+    Claude's record of each session, started a minute ago; each file last
+    changed an hour ago, until a test changes it as a pull would."""
 
     OPERATOR, OWNER = "w9:p1", "w9:p5"
     TOOK = "octo-lite: this command took 1.2s."
@@ -1014,20 +1019,43 @@ class ChangeNoticeTests(HookCase):
         (self.clone / "scripts").mkdir(parents=True)
         self.script = self.clone / "scripts" / HOOK.name
         shutil.copy2(HOOK, self.script)
+        shutil.copy2(ROOT / "scripts/octo-lite-state", self.clone / "scripts")
         self.contract, self.part = self.clone / "agents/meta-operator.md", self.clone / "agents/parts/every-role.md"
         self.models = [self.tmp / "aa/AGENTS.md", self.tmp / "bb/AGENTS.md"]
+        self.origin = self.tmp / "aa-origin"
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.origin))
+        self.merge("v1\n")
+        self.git(self.tmp, "clone", "-q", str(self.origin), str(self.models[0].parent))
         hour_ago = time.time() - 3600
         for path in (self.contract, self.part, self.clone / "agents/orchestrator.md", *self.models):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("v1\n")
             os.utime(path, (hour_ago, hour_ago))
         self.operator(pane=self.OPERATOR)
+        self.env["HERDR_PANE_ID"] = self.OPERATOR
         (self.state / "octo-lite/onboarding.toml").write_text(
             f'status = "done"\noperating_model = "{self.models[0]}"\n\n[operating_models]\n'
-            f'"owner/aa" = "{self.models[0]}"\n"owner/bb" = "{self.models[1]}"\n')
+            f'"owner/aa" = "{self.models[0]}"\n"owner/bb" = "{self.models[1]}"\n'
+            f'"owner/cc" = "{self.models[0]}"\n')
         started = round((time.time() - 60) * 1000)
         self.session("s-op", "ops-1", startedAt=started)
         self.session("s-owner", "ann1-owner", startedAt=started)
+
+    def git(self, repo: Path, *args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, env=self.env)
+
+    def merge(self, text: str) -> None:
+        """The operating model's text on its origin's main from now on."""
+        (self.origin / "AGENTS.md").write_text(text)
+        self.git(self.origin, "add", "-A")
+        self.git(self.origin, "commit", "-qm", "model")
+
+    def fetch(self) -> None:
+        self.git(self.models[0].parent, "fetch", "-q", "origin")
+
+    def pull(self) -> None:
+        self.git(self.models[0].parent, "pull", "-q", "--ff-only")
 
     def change(self, path: Path) -> None:
         time.sleep(0.05)  # past the file clock's tick of the last command's record
@@ -1062,6 +1090,43 @@ class ChangeNoticeTests(HookCase):
         self.change(self.part)
         self.assertEqual(self.notice(f"the every-role part ({self.part})"), self.run_in(self.OPERATOR, "s-op"))
         self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_a_fetched_model_change_is_told_once_and_not_again_when_pulled(self) -> None:
+        # acceptance-contract-notice-fetched; the fetch may come before the
+        # session's first command, a compaction between.
+        told = self.notice(f"the operating model ({self.models[0]})")
+        self.start()
+        for text, first in (("v2\n", True), ("v3\n", False)):
+            with self.subTest(first=first):
+                self.merge(text)
+                self.fetch()
+                self.start("compact")
+                self.assertEqual(told, self.run_in(self.OPERATOR, "s-op"))
+                self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+                self.pull()
+                self.assertEqual(text, self.models[0].read_text())
+                self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_a_model_change_pulled_or_made_in_its_clone_is_told_once(self) -> None:
+        # roles-contract-notice: the text a spawn would hand has changed.
+        told = self.notice(f"the operating model ({self.models[0]})")
+        self.start()
+        self.merge("v2\n")
+        for change in (self.pull, lambda: self.change(self.models[0])):
+            change()
+            self.assertEqual(told, self.run_in(self.OPERATOR, "s-op"))
+            self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+
+    def test_a_model_change_from_before_the_session_is_not_told(self) -> None:
+        # roles-contract-notice: the session started with that text, which the
+        # operator's last one had not seen.
+        self.start()
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op"))
+        self.merge("v2\n")
+        self.fetch()
+        self.start(session_id="s-op2")
+        self.session("s-op2", "ops-2", startedAt=round(time.time() * 1000))
+        self.assertEqual(self.TOOK, self.run_in(self.OPERATOR, "s-op2"))
 
     def test_lane_owner_is_told_nothing(self) -> None:
         # acceptance-contract-notice-owner, the last pane one the operator's
@@ -1219,10 +1284,6 @@ class MissingAskTests(OperatorCase):
 
 class InvariantsTests(OperatorCase):
     """spec/domains/octo-lite.spec.html#roles-operator-invariants."""
-
-    def start(self, source: str = "startup", **event: str) -> subprocess.CompletedProcess:
-        return self.hook({"session_id": "s-op", "transcript_path": "/dev/null", "cwd": str(self.repo),
-                          "hook_event_name": "SessionStart", "source": source, "model": "opus", **event})
 
     def hold(self, *lines: str) -> str:
         path = self.dir / "operator.invariants.md"
