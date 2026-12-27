@@ -476,6 +476,8 @@ class WiringTest(unittest.TestCase):
     def test_a_desk_in_its_own_worktree_goes_on_there_in_its_pane_through_the_real_close(self):
         # acceptance-desk-worktree, transport-replace: closing the desk's tab
         # would remove this worktree, off main and with nothing uncommitted.
+        # A first failover, whose Claude starts but never gets ready, leaves
+        # none in the pane, so the next pass still reads the desk down.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             bin_, home, repo, tree = root / "bin", root / "home", root / "repo", root / "desk"
@@ -496,8 +498,16 @@ class WiringTest(unittest.TestCase):
             env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "OCTO_LITE_", "XDG_"))},
                    **fake_herdr_env(self, root), "PATH": f"{bin_}:{os.environ['PATH']}", "HOME": str(home),
                    "HERDR_SESSION": f"test-{uuid.uuid4().hex}", "FAKE_PANE_LIST": json.dumps({"result": {"panes": [pane]}}),
-                   "FAKE_AGENT_LIST": '{"result":{"agents":[]}}'}
-            for name, body in (("herdr", FAKE_HERDR), ("herdr-say", '#!/bin/sh\necho "say $*" >>"$FAKE_LOG"\n')):
+                   "HERDR_SPAWN_READY_RETRIES": "1"}
+            # Herdr lists the desk idle while a Claude started in its pane runs.
+            listing = """#!/usr/bin/env bash
+if [[ "$1 $2" == "agent list" ]]; then
+  ps -o stat= -p "$(paste -sd, "$FAKE_CLAUDES" 2>/dev/null)" 2>/dev/null | grep -q '^[^Z]' &&
+    a='{"pane_id":"w5:p2","agent":"claude","agent_status":"idle","name":"desk"}'
+  echo "{\\"result\\":{\\"agents\\":[${a:-}]}}"; exit
+fi
+"""
+            for name, body in (("herdr", listing + FAKE_HERDR), ("herdr-say", '#!/bin/sh\necho "say $*" >>"$FAKE_LOG"\n')):
                 (bin_ / name).write_text(body)
                 (bin_ / name).chmod(0o755)
             for real in (CLOSE, STATE):
@@ -507,8 +517,15 @@ class WiringTest(unittest.TestCase):
             (state / "lanes").mkdir(parents=True)
             record = state / "lanes/desk.toml"
             record.write_text('owner = "w5:p2"\ngoal = "g"\nruntime = "agy"\nstanding = true\n')
-            done = subprocess.run([str(SCRIPT), "--stall-minutes", "0"], env=env, capture_output=True, text=True,
-                                  timeout=120)
+
+            def run_pass(**more):
+                return subprocess.run([str(SCRIPT), "--stall-minutes", "0"], env={**env, **more}, capture_output=True,
+                                      text=True, timeout=120)
+            first = run_pass(FAKE_CLAUDE_BOOT="99")
+            self.assertIn("desk: start on claude failed; next pass tries again", first.stdout, first.stderr)
+            self.assertEqual(tomllib.loads(record.read_text())["runtime"], "agy")
+            (root / "gone").write_text("w5:p2\ndesk\n")
+            done = run_pass()
             calls = (root / "calls.log").read_text()
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("-> failover to claude", done.stdout)

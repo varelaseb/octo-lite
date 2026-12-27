@@ -4,5 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# What a pass starts apart runs on after it: the teller of a test kept through
+# a replacement, and the archive run a spawn may start.
+KillMode=process
 Environment="PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=%h/.local/bin/octo-desk-watchdog --once

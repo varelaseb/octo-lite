@@ -59,7 +59,9 @@
 # PANE as a park does, whatever its runtime, running or stopped, then starts
 # RUNTIME there by herdr-spawn --pane and prints that spawn's line. It closes
 # and removes nothing. Refused with nothing ended: a working agent (75), the
-# caller's own pane, or one whose agent has no name or role to go by (65).
+# caller's own pane, or one whose agent has no name or role to go by (65). A
+# start that fails has what it left running in the pane ended too, so the pane
+# is at its shell prompt and the same command runs again.
 #
 # Once the processes it ended have exited, or at 5s, a close removes the
 # scratch folder of each agent in what it closed, a parked one's included: the
@@ -258,6 +260,16 @@ halt() {
   [[ -z "$main" ]] || ! ps -o stat= -p "$main" 2>/dev/null | grep -qv '^Z' ||
     { echo "herdr-close: $pane: its agent's process $main is still alive after its kill; no $1 done" >&2; return 1; }
 }
+# The main process of $pane's agent, whose shell is $shell, into main: its
+# Claude, by session $1, else the shell's job running a runtime, else empty.
+main_of() {
+  local pid argv0
+  main="$(jq -r '.pid // empty' <<<"$1")"
+  [[ -n "$main" ]] || for pid in $(cat /proc/"$shell"/task/*/children 2>/dev/null); do
+    IFS= read -r -d '' argv0 <"/proc/$pid/cmdline"
+    [[ "${argv0##*/}" != @(claude|codex|pi|agy) ]] || { main="$pid"; break; }
+  done 2>/dev/null
+}
 # The role spawn name $1 carries, <role>-<ticket>, a numbered one's with its
 # number dropped, or nothing.
 role_in() { jq -nr --arg n "$1" '$n | capture("^(?<r>.+?)[0-9]*-[a-z0-9]+-[0-9]+$").r'; }
@@ -306,12 +318,7 @@ if [[ "${1:-}" == --replace ]]; then
     { echo "herdr-close: $pane has no agent with a name and role on record; not replaced: give --name and --role" >&2; exit 65; }
   cwd="${cwd:-$(had cwd)}"
   [[ -n "$cwd" ]] || cwd="$(herdr pane list | jq -er --arg p "$pane" '.result.panes[] | select(.pane_id == $p).cwd')" || exit 1
-  # Its main process: its Claude, else the shell's job running a runtime.
-  main="$(jq -r '.pid // empty' <<<"$session")"
-  [[ -n "$main" ]] || for pid in $(cat /proc/"$shell"/task/*/children 2>/dev/null); do
-    IFS= read -r -d '' argv0 <"/proc/$pid/cmdline"
-    [[ "${argv0##*/}" != @(claude|codex|pi|agy) ]] || { main="$pid"; break; }
-  done 2>/dev/null
+  main_of "$session"
   # Its operating model: its record's, else the one handed to its process,
   # or to its pane's shell once it exited.
   model="$(jq -r '.operating_model // empty' <<<"$record")"
@@ -325,6 +332,9 @@ if [[ "${1:-}" == --replace ]]; then
   env -u OCTO_LITE_OPERATING_MODEL -u OCTO_LITE_OPERATING_MODEL_HANDED \
     "$here/herdr-spawn" --pane "$pane" --name "$name" --role "$role" --cwd "$cwd" "${opts[@]}" -- "$runtime" || {
     rc=$?
+    # One that started but never got ready still runs in the pane.
+    main_of "$("$here/herdr-claude-session" "$pane")"
+    halt replacement
     echo "herdr-close: $pane: its agent ended, but none started on $runtime; run it again with --name $name --role $role" >&2
     exit "$rc"; }
   # herdr-spawn wrote a Claude's or an AGY's record over the old one.

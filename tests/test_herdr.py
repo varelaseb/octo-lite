@@ -1887,9 +1887,10 @@ class HerdrWrapperTest(unittest.TestCase):
 
     # --- replace -----------------------------------------------------------
 
-    def agent_of(self, runtime, name="ann45", role="orchestrator", model=None, stopped=False, record=True):
+    def agent_of(self, runtime, name="ann45", role="orchestrator", model=None, stopped=False, record=True, runs=""):
         # Agent name on runtime in a pane of its own, working in self.cwd,
-        # with a process it runs of its own, under the pane's shell; with
+        # with a process it runs of its own, under the pane's shell, and the
+        # test runs, by_recipe("suite", until_end("suite")), when given; with
         # its running record, and AGY's agent file, unless not record. Stopped,
         # it is a foreground job of the pane's interactive bash that a TSTP
         # stopped, as Herdr then lists it no more.
@@ -1900,8 +1901,9 @@ class HerdrWrapperTest(unittest.TestCase):
         if not binary.exists():
             binary.symlink_to(shutil.which("bash"))
         p = self.claude(pane, tab, space, "s-1" if runtime == "claude" else None, agent=role, shell=True, job=stopped,
-                        cmd=(str(binary), "-c", "sleep 600; :"))
-        self.assertTrue(self.until(lambda: len(self.tagged_pids(tab)) == 3), "the agent never got going")
+                        cmd=(str(binary), "-c", f"{runs and runs + ' & '}sleep 600; :"))
+        self.assertTrue(self.until(self.file("suite.ran").exists if runs else lambda: len(self.tagged_pids(tab)) == 3),
+                        "the agent never got going")
         if stopped:
             os.killpg(p.claude, signal.SIGTSTP)
             self.assertTrue(self.until(lambda: self.stat(p.claude)[0] == "T"), "the agent never stopped")
@@ -2024,6 +2026,29 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertIsNone(a.p.poll(), "the failed replacement ended the pane's shell")
         self.gone_file.write_text(f"{a.pane}\n")
         self.assert_replaced(a, self.replace(a, "--", "agy"), "agy")
+
+    def test_replace_ends_an_agent_that_starts_but_never_gets_ready_so_it_runs_again(self):
+        # transport-replace: the pane is left at its shell prompt, the old
+        # agent's recorded test running on, the records as they were.
+        tree = self.cwd = self.lane(self.checkout())
+        self.addCleanup(self.file("suite.end").touch)
+        a = self.agent_of("agy", runs=by_recipe("suite", f'sh -c "{self.until_end("suite")}"'))
+        test = int((Path(self.git(tree, "rev-parse", "--absolute-git-dir").strip()) / "pids/suite").read_text())
+        self.addCleanup(lambda: alive(test) and os.killpg(test, signal.SIGKILL))
+        lane, before = self.owned(a, 'runtime = "agy"\n'), self.records()
+        r = self.replace(a, "--", "claude", FAKE_CLAUDE_BOOT="99", HERDR_SPAWN_READY_RETRIES="1")
+        self.assertEqual(r.returncode, 69, r.stderr)
+        self.assertIn(a.pane, r.stderr)
+        (new,) = map(int, Path(self.env["FAKE_CLAUDES"]).read_text().split())
+        self.assertFalse(self.running(new), "the agent that never got ready runs on in the pane")
+        self.assertIsNone(a.p.poll(), "the failed replacement ended the pane's shell")
+        self.assertFalse(self.running(a.p.claude))
+        self.assertTrue(alive(test), "the failed replacement ended a recorded test")
+        self.assertEqual(self.records(), before)
+        self.assertEqual(tomllib.loads(lane.read_text())["runtime"], "agy")
+        self.file("suite.end").touch()
+        self.gone_file.write_text(f"{a.pane}\n{a.name}\n")
+        self.assert_replaced(a, self.replace(a, "--", "claude"), "claude")
 
     def stat(self, pid):
         # Process pid's /proc stat from its state on: state, ppid, pgrp,
