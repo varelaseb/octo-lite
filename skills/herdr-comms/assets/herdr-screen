@@ -33,16 +33,14 @@ def herdr(*args: str) -> str:
 
 def row(line: str) -> dict:
     """A row's whole text; its text not dim; and, of its first character, the
-    background color, whether bold, and whether dim."""
-    text = plain = ""
-    style = {"bold": False, "dim": False, "bg": None}
-    first, at = None, 0
+    background color, whether bold, and whether dim. An inverse run right
+    before dim text is dim too: Claude's cursor on its placeholder."""
+    none = {"bold": False, "dim": False, "inverse": False, "bg": None}
+    style, runs, at = dict(none), [], 0
     for m in [*ESCAPE.finditer(line), None]:
         run = line[at:m.start() if m else None]
         if run:
-            first = first or dict(style)
-            text += run
-            plain += "" if style["dim"] else run
+            runs.append((run, dict(style)))
         if m is None:
             break
         at = m.end()
@@ -55,14 +53,18 @@ def row(line: str) -> dict:
                     style["bg"] = tuple(codes[:n])
                 del codes[:n]
             elif c == 0:
-                style = {"bold": False, "dim": False, "bg": None}
-            elif c in (1, 2):
-                style["bold" if c == 1 else "dim"] = True
+                style = dict(none)
+            elif c in (1, 2, 7):
+                style[{1: "bold", 2: "dim", 7: "inverse"}[c]] = True
             elif c == 22:
                 style["bold"] = style["dim"] = False
+            elif c == 27:
+                style["inverse"] = False
             elif c == 49 or 40 <= c <= 47 or 100 <= c <= 107:
                 style["bg"] = None if c == 49 else c
-    return {"text": text, "plain": plain, **(first or style)}
+    after = [*(st["dim"] for _, st in runs[1:]), False]
+    plain = "".join(run for (run, st), dim in zip(runs, after) if not (st["dim"] or st["inverse"] and dim))
+    return {"text": "".join(run for run, _ in runs), "plain": plain, **(runs[0][1] if runs else style)}
 
 
 def boxed(rows: list, markers: str) -> tuple:
@@ -92,13 +94,17 @@ def main() -> None:
         rows = [row(line.replace("\r", "")) for line in lines]
         held = []
         if cli == "codex":
-            # No border: its last row on a bold marker, then the rows on that
-            # row's background color, which its footer has not.
+            # Its last row on a bold marker, then the rows on that row's
+            # background color, which its footer has not; drawn with none, the
+            # rows up to its closing border.
             at = max((i for i, r in enumerate(rows) if r["text"][:1] == "›" and r["bold"] and not r["dim"]), default=None)
             if at is not None:
                 end = at + 1
-                while end < len(rows) and rows[at]["bg"] is not None and rows[end]["bg"] == rows[at]["bg"]:
-                    end += 1
+                if rows[at]["bg"] is None:
+                    end = next((i for i in range(end, len(rows)) if BORDER.fullmatch(rows[i]["text"].strip())), end)
+                else:
+                    while end < len(rows) and rows[end]["bg"] == rows[at]["bg"]:
+                        end += 1
                 held = [STARFIELD.sub("", r["plain"]) for r in rows[at:end]]
         elif box := boxed(rows, "❯!" if cli == "claude" else ">"):
             at, bottom = box

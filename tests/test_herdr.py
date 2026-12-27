@@ -469,6 +469,11 @@ OFF, DIM, GRAY, CODEX_BG = "\x1b[0m", "\x1b[2m", "\x1b[38;2;168;168;168m", "\x1b
 AGY_QUEUED = "▸ {} (alt+m to send immediately)"
 
 
+def under_cursor(char):
+    # A character of a focused Claude prompt with its cursor on it.
+    return f"{OFF}\x1b[7m{char}{OFF}"
+
+
 def claude_screen(*prompt):
     return "\r\n".join(("● on it", "", f"{OFF}\x1b[38;2;136;136;136m{'─' * 40} a1 ─{OFF}", *prompt,
                         f"{OFF}\x1b[38;2;136;136;136m{BORDER}{OFF}", f"  {GRAY}⏵⏵ auto mode on · esc to interrupt{OFF}"))
@@ -477,6 +482,13 @@ def claude_screen(*prompt):
 def codex_screen(first, *rest):
     rows = [f"{CODEX_BG}\x1b[1m›{OFF}{CODEX_BG} {first}{OFF}", *(f"{CODEX_BG}{line}{OFF}" for line in rest)]
     return "\r\n".join((f"{DIM}\x1b[1m›{OFF} old message", "", "• Done.", "", *rows, f"  {DIM}gpt-6 high{OFF}", "  ? for shortcuts"))
+
+
+def codex_bordered_screen(*prompt):
+    # As Codex 0.180.0 draws it on a terminal whose background it cannot read.
+    border = f"{OFF}\x1b[38;2;128;128;128m{BORDER}{OFF}"
+    return "\r\n".join(("• Done.", " ", border, *prompt, border, f"  {OFF}\x1b[38;2;246;226;183mgpt-6 default{OFF} · ~/proj",
+                        f"  {OFF}\x1b[1m←{OFF} for agents · {OFF}\x1b[1m? {OFF}for shortcuts"))
 
 
 def agy_screen(*prompt, above=(), footer="? for shortcuts      auto · Gemini Neon · high"):
@@ -2594,8 +2606,13 @@ class HerdrWrapperTest(unittest.TestCase):
                 ("first line blank", "claude", claude_screen("❯\u00a0", "  and then", "", "  the rest")),
                 ("typed before a completion", "claude", claude_screen(f"❯\u00a0/com{DIM}pact{OFF}")),
                 ("shell mode", "claude", claude_screen("!\u00a0")),
+                ("cursor on its only character", "claude", claude_screen(f"❯\u00a0{under_cursor('x')}")),
+                ("cursor in its middle", "claude", claude_screen(f"❯\u00a0what {under_cursor('i')}s in fl")),
                 ("line", "codex", codex_screen("what is in fl")),
                 ("first line blank", "codex", codex_screen("", "  and then")),
+                ("bordered", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF} what is in fl")),
+                ("bordered, first line blank", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF}", "  second row")),
+                ("bordered, blank lines", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF}", " ", "  third row")),
                 ("line", "agy", agy_screen("> what is in fl"))):
             for status in ("idle", "working"):
                 with self.subTest(cli=cli, prompt=name, status=status):
@@ -2610,9 +2627,16 @@ class HerdrWrapperTest(unittest.TestCase):
         for name, cli, text in (
                 ("empty", "claude", claude_screen("❯\u00a0")),
                 ("suggestion", "claude", claude_screen(f"❯\u00a0{OFF}{DIM}status of the lanes?{OFF}")),
+                ("focused placeholder", "claude", claude_screen(
+                    f'❯\u00a0{under_cursor("T")}{DIM}ry "create a util..."{OFF}')),
+                ("focused queue placeholder", "claude", claude_screen(
+                    f"❯\u00a0{under_cursor('P')}{DIM}ress up to edit queued messages{OFF}")),
                 ("old message above", "claude", BORDER + "\n❯ old message\n\n" + claude_screen("❯\u00a0")),
                 ("placeholder", "codex", codex_screen(f"{DIM}Ask Codex to do anything{OFF}")),
                 ("starfield", "codex", codex_screen(f"{DIM}Ask Codex{OFF}{CODEX_BG} \u2802\u2840{DIM}\u2801")),
+                ("bordered, placeholder", "codex", codex_bordered_screen(
+                    f"{OFF}\x1b[1m›{OFF} {OFF}{DIM}Ask Codex to do anything{OFF}")),
+                ("bordered, empty", "codex", codex_bordered_screen(f"{OFF}\x1b[1m›{OFF}")),
                 ("empty", "agy", agy_screen(">")),
                 ("old message above", "agy", BORDER + "\n> old message\n\n● Done.\n\n" + agy_screen(">")),
                 ("unread", "pi", claude_screen("❯\u00a0what is in fl"))):
