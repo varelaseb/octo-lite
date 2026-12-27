@@ -4,7 +4,8 @@ screen whole into the folder, or nothing when the page cannot be reached. Spec:
 spec/domains/octo-lite.spec.html#roles-report-folder, #roles-report-visual,
 #roles-report-gallery; criteria #acceptance-report-folder,
 #acceptance-research-visual-source, #acceptance-research-gallery,
-#acceptance-research-gallery-screen. It runs the skill's own self-check.mjs and
+#acceptance-research-gallery-screen, #acceptance-report-self-check-driver, and
+spec/domains/install.spec.html#install-recorder. It runs the skill's own self-check.mjs and
 capture.mjs by the commands its SKILL.md gives, through the installed skill
 link, in a browser: run `npm ci && npx playwright-core install chromium` at the
 clone root once per clone. Only the GitHub fixture links outside the folder,
@@ -14,7 +15,9 @@ as the box's authenticated gh would."""
 from __future__ import annotations
 
 import base64
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -169,6 +172,51 @@ class ReportSelfCheckTest(unittest.TestCase):
         folder = write(self.tmp / "gh", {"summary.html": page(SUMMARY), **FILES,
                                          "findings.html": page(FINDINGS + f'\n<p data-anchor="gh" id="gh">{links}</p>')})
         self.assertEqual(set(self.self_check(folder)), {f"findings.html: {u} answers gh: Not Found (HTTP 404)" for u in unread})
+
+    def use_a_clone_without_packages(self, *, box: bool) -> Path:
+        """Install the skill from a clone with no installed packages, nothing set by hand, on a box where
+        octo-lite is installed, as its onboarding file says, or not; returns that clone."""
+        clone, home = self.tmp / "clone", Path(self.env["HOME"])
+        shutil.copytree(ROOT / "skills", clone / "skills", symlinks=True, ignore=shutil.ignore_patterns("node_modules"))
+        (home / ".claude/skills/report").unlink()
+        (home / ".claude/skills/report").symlink_to(clone / "skills/report")
+        for name in ("CHROME_PATH", "NODE_PATH", "XDG_STATE_HOME"):
+            self.env.pop(name, None)
+        # The box's home holds the driver's Chromium; this fake home does not.
+        self.env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(Path.home() / ".cache/ms-playwright"))
+        if box:
+            step = [str(ROOT / "scripts/install-octo-lite"), "--after-pull", "--prefix", "/box"]
+            onboarding = home / ".local/state/octo-lite/onboarding.toml"
+            onboarding.parent.mkdir(parents=True)
+            onboarding.write_text(f'status = "done"\nafter_pull = {json.dumps(step)}\n')
+        return clone
+
+    def test_a_clone_without_packages_uses_the_boxs_driver_and_browser(self) -> None:
+        # #acceptance-report-self-check-driver
+        self.use_a_clone_without_packages(box=True)
+        folder = write(self.tmp / "good", {"summary.html": page(SUMMARY), "findings.html": page(FINDINGS), **FILES})
+        self.assertEqual(self.self_check(folder), ["ok"])
+        r = self.capture((folder / "summary.html").as_uri(), "summary")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.tmp / "report/screens/summary.png").is_file())
+
+    def test_a_driver_without_its_chromium_uses_the_boxs_chrome(self) -> None:
+        # The clone's own driver comes first; a stand-in for one whose Chromium is not installed, beside a Chrome.
+        driver = self.use_a_clone_without_packages(box=False) / "node_modules/playwright-core"
+        driver.mkdir(parents=True)
+        (driver / "index.js").write_text(
+            f"const real = require({json.dumps(str(ROOT / 'node_modules/playwright-core'))})\n"
+            "module.exports = { errors: real.errors, chromium: { launch: async options => {\n"
+            "  if (options.channel !== 'chrome') throw new Error(\"Executable doesn't exist\")\n"
+            "  return real.chromium.launch()\n} } }\n")
+        folder = write(self.tmp / "good", {"summary.html": page(SUMMARY), "findings.html": page(FINDINGS), **FILES})
+        self.assertEqual(self.self_check(folder), ["ok"])
+
+    def test_no_driver_names_it_and_the_installer(self) -> None:
+        self.use_a_clone_without_packages(box=False)
+        r = self.capture("about:blank", "blank")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("playwright-core is not installed: run install-octo-lite", r.stderr)
 
 
 if __name__ == "__main__":

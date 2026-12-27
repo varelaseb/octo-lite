@@ -697,7 +697,7 @@ class LaneRecordTests(unittest.TestCase):
         # adds no worktree or branch, and proves each fix test fails on the last
         # reviewed head and passes on the batch head.
         reviewer = " ".join((ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8").split())
-        clone = re.search(r"`(git clone [^`]*)`", reviewer).group(1)
+        clone = re.search(r"`(src=[^`]*git clone [^`]*)`", reviewer).group(1)
         swap = re.search(r"`(git checkout <batch head> -- <test file>)`", reviewer).group(1)
 
         with tempfile.TemporaryDirectory() as tmp:

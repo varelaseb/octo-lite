@@ -115,7 +115,7 @@ A hand-off on either page starts the next round. Before rewriting, move the top-
 
 ## Self-check
 
-Before any link to the report goes out, run the skill's `self-check.mjs` on the report folder, as the every-role part (`agents/parts/every-role.md`) runs a test: it renders the summary at a phone's width and a desktop's, checks every link and image in every page of the folder, and that each picture of the summary links a finding (headless Chromium from the octo-lite clone's `playwright-core`; `CHROME_PATH` overrides):
+Before any link to the report goes out, run the skill's `self-check.mjs` on the report folder, as the every-role part (`agents/parts/every-role.md`) runs a test: it renders the summary at a phone's width and a desktop's, checks every link and image in every page of the folder, and that each picture of the summary links a finding (it finds its [driver and browser](../../spec/domains/install.spec.html#install-recorder) itself, so set nothing by hand):
 
 ```sh
 node ~/.claude/skills/report/self-check.mjs <report folder>

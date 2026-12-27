@@ -4,6 +4,9 @@ set -euo pipefail
 # Hard-links lockfile-SHA256-verified node_modules via ~/.cache/octo-lite/nm-cas/<rel>/<sha256>
 # (plus matching .tsbuildinfo caches) in <0.5s with cp -al; falls back to clean npm ci
 # ONLY when package-lock.json SHA256 changes, seeding the CAS cache for all sibling lanes.
+# A new branch starts from origin's main as just fetched, given main as [base-ref] too, unless the
+# local main holds commits origin's lacks; with no origin, from the local main. FAST_WT_NO_FETCH=1
+# skips the fetch (spec/domains/octo-lite.spec.html#roles-burst-offload).
 
 if [ $# -lt 1 ]; then
   echo "Usage: fast-worktree <worktree-path> [branch-name] [base-ref]" >&2
@@ -47,22 +50,32 @@ SRC_REPO="$(resolve_repo)"
 CAS_ROOT="${OCTO_LITE_NM_CAS:-${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/nm-cas}"
 
 if [ ! -d "$WT_PATH" ]; then
-  if [ "${FAST_WT_NO_FETCH:-0}" != "1" ] && git -C "$SRC_REPO" remote get-url origin >/dev/null 2>&1; then
-    git -C "$SRC_REPO" fetch origin main --quiet 2>/dev/null || true
+  has_ref() { git -C "$SRC_REPO" show-ref --verify --quiet "$1"; }
+  ORIGIN_MAIN="refs/remotes/origin/main"
+  HAS_ORIGIN=0
+  if git -C "$SRC_REPO" remote get-url origin >/dev/null 2>&1; then HAS_ORIGIN=1; fi
+  # The refspec is named, so a clone whose own leaves main out gets it too.
+  if [ "$HAS_ORIGIN" = 1 ] && [ "${FAST_WT_NO_FETCH:-0}" != "1" ] \
+    && ! git -C "$SRC_REPO" fetch --quiet origin "+refs/heads/main:$ORIGIN_MAIN"; then
+    echo "fast-worktree: could not fetch origin's main$(! has_ref "$ORIGIN_MAIN" || echo "; using it as last fetched")" >&2
   fi
-  BASE_REF="$EXPLICIT_BASE"
-  if [ -z "$BASE_REF" ]; then
-    if git -C "$SRC_REPO" rev-parse --verify --quiet origin/main >/dev/null; then
-      BASE_REF="origin/main"
-    elif git -C "$SRC_REPO" rev-parse --verify --quiet main >/dev/null; then
-      BASE_REF="main"
-    else
-      BASE_REF="HEAD"
-    fi
-  fi
-  if git -C "$SRC_REPO" show-ref --verify --quiet "refs/heads/$BRANCH"; then
+  if has_ref "refs/heads/$BRANCH"; then
     git -C "$SRC_REPO" worktree add "$WT_PATH" "$BRANCH"
   else
+    BASE_REF="${EXPLICIT_BASE:-main}"
+    if [ "$BASE_REF" = main ] && [ "$HAS_ORIGIN" = 1 ]; then
+      if ! has_ref "$ORIGIN_MAIN"; then
+        echo "fast-worktree: origin's main was never fetched, so nothing was created" >&2
+        exit 1
+      fi
+      if [ -z "$EXPLICIT_BASE" ]; then
+        BASE_REF="origin/main"
+      elif ! has_ref refs/heads/main || [ -z "$(git -C "$SRC_REPO" rev-list -n 1 "$ORIGIN_MAIN..refs/heads/main")" ]; then
+        BASE_REF="$ORIGIN_MAIN^0" # its commit, so the branch does not track it, as one based on main never did
+      fi
+    elif [ -z "$EXPLICIT_BASE" ] && ! has_ref refs/heads/main; then
+      BASE_REF="HEAD"
+    fi
     git -C "$SRC_REPO" worktree add -b "$BRANCH" "$WT_PATH" "$BASE_REF"
   fi
 fi

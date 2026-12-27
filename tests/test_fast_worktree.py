@@ -1,6 +1,7 @@
 """Lockfile-SHA256 content-addressed worktree provisioning via scripts/fast-worktree
 (spec/domains/octo-lite.spec.html#roles-burst-offload,
-#acceptance-burst-offload-fast-worktree)."""
+#acceptance-burst-offload-fast-worktree), based on the origin's current main
+(#acceptance-fast-worktree-current-main)."""
 
 from __future__ import annotations
 
@@ -124,6 +125,88 @@ class FastWorktreeTest(unittest.TestCase):
                        capture_output=True, text=True, check=True)
         self.assertNotEqual((wt / "app/node_modules/pkg/installed.json").read_text(), "stale\n")
         self.assertEqual(len(self.npm_calls()), 2)
+
+
+class FastWorktreeBaseTest(unittest.TestCase):
+    """A main checkout one commit behind its origin, a bare repository beside it."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.origin, self.repo, self.wt = (self.tmp / name for name in ("origin.git", "repo", "wt"))
+        self.env = {**{k: v for k, v in os.environ.items() if k != "FAST_WT_NO_FETCH"},
+                    "XDG_CACHE_HOME": str(self.tmp / "cache"), "FAST_WT_REPO": str(self.repo)}
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git(self.tmp, "init", "-q", "-b", "main", str(self.repo))
+        self.old = self.commit("old")
+        self.git(self.repo, "remote", "add", "origin", str(self.origin))
+        self.git(self.repo, "push", "-q", "origin", "main")
+        self.new = self.commit("new")
+        self.git(self.repo, "push", "-q", str(self.origin), "main")
+        self.git(self.repo, "reset", "-q", "--hard", self.old)
+
+    def git(self, cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, name: str) -> str:
+        self.git(self.repo, "commit", "-q", "--allow-empty", "-m", name)
+        return self.git(self.repo, "rev-parse", "HEAD")
+
+    def provision(self, *base: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([str(FAST_WT), str(self.wt), "lane", *base], env={**self.env, **env},
+                              capture_output=True, text=True)
+
+    def assert_based_on(self, commit: str, r: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.git(self.wt, "rev-parse", "HEAD"), commit)
+
+    def assert_nothing_created(self, r: subprocess.CompletedProcess[str]) -> None:
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("never fetched", r.stderr)
+        self.assertFalse(self.wt.exists())
+        self.assertEqual(self.git(self.repo, "branch", "--list", "lane"), "")
+
+    def test_main_as_the_base_is_the_origins_as_just_fetched(self) -> None:
+        self.assert_based_on(self.new, self.provision("main"))
+
+    def test_no_base_is_the_origins_main_as_just_fetched(self) -> None:
+        self.assert_based_on(self.new, self.provision())
+
+    def test_a_clone_whose_refspec_leaves_main_out_gets_it_too(self) -> None:
+        self.git(self.repo, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+        self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        self.assert_based_on(self.new, self.provision("main"))
+
+    def test_a_local_main_holding_commits_the_origin_lacks_is_the_base(self) -> None:
+        self.git(self.repo, "reset", "-q", "--hard", self.new)
+        self.assert_based_on(self.commit("unpushed"), self.provision("main"))
+
+    def test_another_base_is_kept(self) -> None:
+        self.assert_based_on(self.old, self.provision(self.old))
+
+    def test_a_failed_fetch_is_named_and_the_last_fetched_main_used(self) -> None:
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.origin.rename(self.tmp / "gone.git")
+        r = self.provision("main")
+        self.assert_based_on(self.new, r)
+        self.assertIn("could not fetch origin's main; using it as last fetched", r.stderr)
+
+    def test_an_origin_whose_main_was_never_fetched_creates_nothing(self) -> None:
+        self.git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        self.origin.rename(self.tmp / "gone.git")
+        for base in ((), ("main",)):
+            with self.subTest(base=base):
+                self.assert_nothing_created(self.provision(*base))
+        with self.subTest("no fetch asked"):
+            self.assert_nothing_created(self.provision("main", FAST_WT_NO_FETCH="1"))
+
+    def test_no_origin_uses_its_own_main(self) -> None:
+        self.git(self.repo, "remote", "remove", "origin")
+        r = self.provision("main")
+        self.assert_based_on(self.old, r)
+        self.assertEqual(r.stderr.count("fast-worktree:"), 0, r.stderr)
 
 
 if __name__ == "__main__":
