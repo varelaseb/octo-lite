@@ -212,14 +212,16 @@ herdr-close --park PANE >>"$lanes/<lane>.handoffs.jsonl"
 session of PANE, a pane of the caller's session, by `herdr-claude-session`
 (below), ends that Claude and every process under the pane's shell (its
 `shell_pid` from `herdr pane process-info`): what the agent ran in its
-terminal, its waits among them, but its tests. The caller's own waits on it
-end first, sending no message. Its tests, each one it ran by its own record
-(the every-role part's recipe) and still waits on, a box lock job in line
-included, run on with all under them, a job in line keeping its place. Once
+terminal, its waits among them, but its recorded runs. The caller's own waits
+on it end first, sending no message. Its recorded runs, each one it started by
+its own record (the every-role part's recipe) and still waits on, a test, a box
+lock job in line, or a [merge set to run once checks
+pass](../octo-lite-github/SKILL.md#merge-and-linear-sync), run on with all
+under them, a job in line keeping its place. Once
 one ends, the park's teller sends PANE, by `herdr-say`, one message naming its
 command, its folder, and its output file, which resumes the agent while
 parked (`spec/domains/herdr-transport.spec.html#transport-park-test`); closing
-the tab ends the tests and the teller and sends nothing. It closes nothing: the pane stays at its shell prompt in
+the tab ends the runs and the teller and sends nothing. It closes nothing: the pane stays at its shell prompt in
 its tab and space under its id, the agent's scratch folder stays, and what the
 agent started apart from its terminal, as the every-role part starts a
 server, runs on until the tab closes. Herdr then lists no agent in
@@ -240,7 +242,7 @@ that is a Git linked worktree, off its repository's main branch (the one
 `origin/HEAD` names, else `main`), that no live process but the pane's shell
 has, or a folder under it, as its working folder or `TMPDIR` once the agent
 has ended. A main checkout, an install clone, and a
-worktree another agent, a server the parked one left running, or a test it
+worktree another agent, a server the parked one left running, or a run it
 kept works in keep theirs, and every other file stays. The resumed agent links main's again or
 installs its own, as the every-role part's packages rule says
 (`spec/domains/disk.spec.html#park-resume`).
@@ -391,7 +393,12 @@ Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
 caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
 `pane=` and the `model=` it came back on; then the agent gets its goal back
-(`spec/domains/herdr-transport.spec.html#transport-wake-parked`). A resume
+(`spec/domains/herdr-transport.spec.html#transport-wake-parked`). The message
+it resumed on ends with what it no longer has, when anything: each folder whose
+packages are not installed, and each scratch entry its next `herdr-close` ages
+out, past 10 their count and a file in its scratch folder listing them,
+`next-close-removes.txt`, written anew at each resume; after a slash command,
+that comes as a message of its own. A resume
 that fails exits 1, its error output naming the target and the failed
 resume, never 69, so its sender sends it again. A target whose Claude is
 stopped, which Herdr reports not ready or no longer finds, gets no message:

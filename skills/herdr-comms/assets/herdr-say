@@ -67,7 +67,9 @@
 # worker in the caller's space (spec/domains/herdr-transport.spec.html
 # #transport-resume). Once the message is delivered, the agent resumed gets its
 # goal back (#transport-wake-parked); a goal send that fails is named on
-# stderr, the exit still the message's 0. A resume that fails exits 1 naming
+# stderr, the exit still the message's 0. An agent resumed is told with the
+# message, at its end, what it no longer has (lost); a slash command stays as
+# given, and that goes after it as a message of its own. A resume that fails exits 1 naming
 # it, never 69, since a sender sends again what did not exit 0. Every re-send
 # does the same, so a target parked during a wait is resumed. A log line that
 # is not one JSON object is skipped, its log and line number named on stderr.
@@ -76,7 +78,7 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # last_goal PANE, holder PANE
+. "$here/herdr-claude-session" # last_goal PANE, holder PANE, in_use, stale
 
 # The latest parked line naming TARGET by pane or name. A line without name is
 # the lane owner: the lane's name, its log's stem. Each log is read on its own
@@ -108,7 +110,7 @@ while (($#)); do
   esac
 done
 (($# == 2)) || { usage; exit 64; }
-target="$1"; message="$2"
+target="$1" given="$2" message="$2" note=""
 
 # Until $1's prompt holds no unsent text: a read every two seconds, as long in
 # all as the rate-limit waits below.
@@ -212,6 +214,45 @@ limited() {
   [[ "$(jq -r '.error?' <<<"$r")" == rate_limit ]]
 }
 
+# What the agent of parked line $1 can no longer count on, or nothing: each
+# folder of its worktree with a package lockfile Git tracks and no node_modules
+# beside it, and each entry of its scratch folder that its next herdr-close
+# removes, past 10 their count and a file in that folder listing them, one per
+# line, since the message is one argument, 128 KB at most
+# (#transport-wake-parked).
+lost() {
+  local top dir scratch list uses entry bare=() old=() out=""
+  if top="$(git -C "$(jq -r .cwd <<<"$1")" rev-parse --show-toplevel 2>/dev/null)"; then
+    while IFS= read -r -d '' dir; do
+      dir="$top/$dir" dir="${dir%/.}"
+      [[ -e "$dir/node_modules" ]] || bare+=("$dir")
+    done < <(git -C "$top" ls-files -z -- \
+      ':(glob)**/'{package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb} |
+      xargs -0r dirname -z -- | sort -zu)
+  fi
+  scratch="$("$here/../../../scripts/octo-lite-state" --scratch "$(jq -r .name <<<"$1")")"
+  list="$scratch/next-close-removes.txt"
+  rm -f -- "$list" 2>/dev/null # an earlier resume's
+  uses="$(in_use | grep -F "$scratch/")"
+  while IFS= read -r -d '' entry; do
+    ! stale "$entry" "$uses" || old+=("${entry##*/}")
+  done < <(find "$scratch" -mindepth 1 -maxdepth 1 -print0 2>/dev/null | sort -z)
+  if ((${#bare[@]})); then
+    out="$(printf ', %s' "${bare[@]}")"
+    out=" Packages are not installed in ${out:2}: install or link them before your next run that needs them."
+  fi
+  if ((${#old[@]})); then
+    if ((${#old[@]} <= 10)); then
+      entry="$(printf ', %s' "${old[@]}")"
+    else
+      entry=", ${#old[@]} entries"
+      ! { printf '%s\n' "${old[@]}" >"$list"; } 2>/dev/null || entry+=", listed in $list"
+    fi
+    out+=" Your next herdr-close removes from your scratch folder $scratch, as unchanged for 2 days: ${entry:2}; touch each you still need before it."
+  fi
+  [[ -z "$out" ]] || echo "[You were parked.$out]"
+}
+
 # One send, the first and every re-send: the message goes to $name, resuming
 # first a target Herdr does not find that a parked line names (one parked
 # during a wait is named by its pane or name); $pane is then its pane.
@@ -236,6 +277,9 @@ send() {
       fi || { echo "herdr-say: $target: its resume failed; not sent" >&2; exit 1; }
       name="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$started")" resumed=1
       echo "pane=$name model=$(sed -n 's/.* model=\([^ ]*\).*/\1/p' <<<"$started")"
+      note="$(lost "$line")" || note=""
+      message="$given"
+      [[ -z "$note" || "$given" == /* ]] || message+=" $note"
     fi
     prompt "$name"
   fi
@@ -253,6 +297,8 @@ while limited; do
   sleep "${waits[sends - 1]}"
   send; sends=$((sends + 1))
 done
+[[ -z "$note" || "$given" != /* ]] || "$0" "$name" "$note" ||
+  echo "herdr-say: $target: message delivered; telling $name what its park cost it failed: $note" >&2
 # The message delivered, an agent resumed gets its goal back
 # (#transport-wake-parked). Its resume keeps its session, so its pane's
 # transcript holds that goal.
