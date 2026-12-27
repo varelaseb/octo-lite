@@ -324,10 +324,11 @@ if [[ "${1:-}" == --replace ]]; then
   [[ -n "$cwd" ]] || cwd="$(herdr pane list | jq -er --arg p "$pane" '.result.panes[] | select(.pane_id == $p).cwd')" || exit 1
   main_of "$session"
   # Its operating model: its record's, else the one handed to its process,
-  # or to its pane's shell once it exited.
+  # or to its pane's shell once it exited, past the hand-over's last ":/", as
+  # herdr-spawn splits it.
   model="$(jq -r '.operating_model // empty' <<<"$record")"
   [[ -n "$model" ]] || model="$(tr '\0' '\n' 2>/dev/null <"/proc/${main:-$shell}/environ" |
-    sed -n 's/^OCTO_LITE_OPERATING_MODEL_HANDED=[^:]*://p')"
+    sed -n 's/^OCTO_LITE_OPERATING_MODEL_HANDED=.*:\//\//p')"
   [[ ! -f "$model" ]] || opts=(--operating-model "$model" "${opts[@]}")
   agents="$old"$'\n'"$pane"
   halt replacement || exit 71

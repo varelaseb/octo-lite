@@ -354,11 +354,13 @@ fi
 # is gone, such as a torn-down worktree's, counts as none and is named.
 inherited=""
 if [[ -v OCTO_LITE_OPERATING_MODEL_HANDED ]]; then
-  handed_file="${OCTO_LITE_OPERATING_MODEL_HANDED#*:}"
+  # Split at its last ":/": the file is an absolute path, and an origin such as
+  # ssh://host/owner/name holds colons of its own.
+  handed_file="/${OCTO_LITE_OPERATING_MODEL_HANDED##*:/}"
   [[ "${OCTO_LITE_OPERATING_MODEL-$handed_file}" == "$handed_file" ]] ||
     echo "herdr-spawn: OCTO_LITE_OPERATING_MODEL is $OCTO_LITE_OPERATING_MODEL, not the handed $handed_file:" \
       "a shell startup file exports it, which \`install-octo-lite --check\` finds" >&2
-  [[ -n "$repo" && "${OCTO_LITE_OPERATING_MODEL_HANDED%%:*}" != "$repo" ]] || inherited="$handed_file"
+  [[ -n "$repo" && "${OCTO_LITE_OPERATING_MODEL_HANDED%:/*}" != "$repo" ]] || inherited="$handed_file"
 fi
 for m in "$model" "$inherited" "$entry" "$default"; do
   [[ -n "$m" ]] || continue

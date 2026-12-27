@@ -522,12 +522,15 @@ def fake_herdr_env(test, d):
             "FAKE_SHELL_PID": str(shell.pid), **offline_origins(d)}
 
 
+GITHUB = ("git@github.com:", "https://github.com/", "ssh://git@github.com/")
+
+
 def offline_origins(d):
     """The env under which git reaches no network: each GitHub origin a fixture
     names is the repository of that path in folder d's origins, none until a
     test makes it (origin_of)."""
-    return {"GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": "2",
-            **{f"GIT_CONFIG_{at}_{n}": value for n, url in enumerate(("git@github.com:", "https://github.com/"))
+    return {"GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": str(len(GITHUB)),
+            **{f"GIT_CONFIG_{at}_{n}": value for n, url in enumerate(GITHUB)
                for at, value in (("KEY", f"url.{d}/origins/.insteadOf"), ("VALUE", url))}}
 
 
@@ -542,7 +545,7 @@ def git(folder, *args):
 def origin_of(d, url):
     """The repository a clone in folder d reaches at GitHub origin url, its main
     one empty commit, made once."""
-    path = d / "origins" / re.sub(r"^git@github.com:|^https://github.com/", "", url)
+    path = d / "origins" / re.sub("|".join(f"^{re.escape(host)}" for host in GITHUB), "", url)
     if not path.exists():
         path.mkdir(parents=True)
         git(path, "init", "-q", "--bare", "-b", "main")
@@ -1343,6 +1346,25 @@ class HerdrWrapperTest(unittest.TestCase):
                                OCTO_LITE_OPERATING_MODEL_HANDED=f"o/lane:{own}")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout, r" operating_model=none\n$")
+
+    def test_a_hand_over_made_under_an_origin_holding_a_colon_reaches_its_agents(self):
+        # spec/domains/herdr-transport.spec.html#roles-operating-model: a
+        # repository whose key is its ssh:// origin as configured, keeping
+        # another file since; its lane's owner spawns a worker there and a
+        # reviewer in no repository.
+        self.dialog.write_text("none\n")
+        self.box_with_onboarding()
+        lane = self.clone("lane", "ssh://git@github.com/o/lane.git")
+        own = self.model_in(lane, "# Own\n")
+        self.assertEqual(self.spawn(["--operating-model", str(own)], cwd=lane).returncode, 0)
+        owner = {var: self.tab_env(var) for var in HANDED}
+        self.assertEqual(owner[HANDED[1]], f"ssh://git@github.com/o/lane.git:{own}")
+        self.assertEqual(self.spawn(["--operating-model", str(self.model_in(lane, "# Since\n", "since.md"))], cwd=lane).returncode, 0)
+        for cwd in (lane, self.cwd):
+            with self.subTest(cwd=cwd):
+                r = self.spawn(cwd=cwd, **owner)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                self.assertEqual(self.claude_prompt(), self.part() + "\n# Own\n")
 
     def test_setting_one_repositorys_model_never_changes_anothers(self):
         # Project rule spec/domains/herdr-transport.spec.html
@@ -2222,6 +2244,18 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(self.records()[a.pane]["kind"], "agy")
         self.assertEqual(tomllib.loads(lane.read_text()),
                          {"owner": a.pane, "issue": "ANN-45", "pr": 7, "runtime": "agy"})
+
+    def test_replace_keeps_a_model_handed_under_an_origin_holding_a_colon(self):
+        # transport-replace: an agent with no record, its model the one its
+        # process was handed in a repository of an ssh:// origin.
+        model = self.model_in(self.cwd, "# Its\n")
+        self.env.update(zip(HANDED, (str(model), f"ssh://git@github.com/o/lane.git:{model}")))
+        a = self.agent_of("claude", record=False)
+        for var in HANDED:
+            del self.env[var]
+        r = self.replace(a, "--name", a.name, "--role", "orchestrator", "--", "agy")
+        self.assert_replaced(a, r, "agy")
+        self.assertIn(f"operating_model={model}", r.stdout)
 
     def test_replace_moves_an_agy_owner_to_claude_and_drops_its_agent_file(self):
         a = self.agent_of("agy")
