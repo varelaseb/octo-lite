@@ -25,6 +25,9 @@ import subprocess
 import sys
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # run through the installer's link
+import octo_handoffs  # noqa: E402
+
 BIASES: tuple[str, ...] = (
     "Keep the system lightweight - never solve tooling bugs with more rules or process.",
     "Keep prompts lean and non-constraining.",
@@ -227,21 +230,14 @@ def collect_complaints(state_dir: Path) -> list[dict[str, Any]]:
 
     for path, lane in handoff_files:
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = octo_handoffs.read(path)
         except OSError:
             continue
-        for raw in lines:
-            stripped = raw.strip()
-            if not stripped:
-                continue
-            if stripped.startswith("{"):
-                try:
-                    row = json.loads(stripped)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("kind") == "complaint":
+        for row in (piece for pieces in lines for piece in pieces):
+            if isinstance(row, dict):
+                if row.get("kind") == "complaint":
                     _record(seen, text=row.get("text"), at=row.get("at", ""), lane=lane, name=row.get("name", ""), source="handoffs")
-            elif m := ANNOYED_RE.search(stripped):
+            elif not row.lstrip().startswith("{") and (m := ANNOYED_RE.search(row.strip())):
                 _record(seen, text=m.group(1), lane=lane, source="handoffs-raw")
 
     research_notes = lanes_dir / "archive" / "research-agent-complaints-notes"

@@ -32,6 +32,9 @@ import tomllib
 from typing import Any
 from urllib.parse import urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # run through the installer's link
+import octo_handoffs  # noqa: E402
+
 RUNTIMES = ("claude", "codex", "agy")
 PROVIDER = {"claude": "claude", "codex": "codex", "agy": "antigravity"}  # CLIProxyAPI's provider names
 SHORT = timedelta(minutes=30)  # a reset sooner than this is waited out, later fails over
@@ -237,19 +240,16 @@ def parked(path: Path, pane: str) -> bool:
     object is named and skipped (octo-lite.spec.html#handoff-lines-json)."""
     log = path.with_suffix(".handoffs.jsonl")
     try:
-        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = octo_handoffs.read(log)
     except FileNotFoundError:
         return False
     latest: dict = {}
-    for number, text in enumerate(lines, 1):
-        try:
-            line = json.loads(text)
-        except ValueError:
-            line = None
-        if not isinstance(line, dict):
+    for number, pieces in enumerate(lines, 1):
+        if any(isinstance(piece, str) for piece in pieces):
             print(f"{log}: line {number} is not a JSON object; skipped")
-        elif line.get("kind") == "parked" and str(line.get("at")) >= str(latest.get("at", "")):
-            latest = line
+        for line in pieces:
+            if isinstance(line, dict) and line.get("kind") == "parked" and str(line.get("at")) >= str(latest.get("at", "")):
+                latest = line
     return latest.get("pane") == pane
 
 

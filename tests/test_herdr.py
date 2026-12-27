@@ -778,6 +778,30 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertTrue(self.closed.exists(), "a failed spawn must not orphan its tab")
 
+    def test_a_name_another_live_agent_holds_is_refused_and_leaves_that_agents_file(self):
+        # spec/domains/herdr-transport.spec.html#transport-spawn-name: the file
+        # is Codex's profile or AGY's main-agent file, named by the agent. A
+        # start in the agent's own pane, as a reload's, goes through.
+        held = Path(self.tmp.name) / "held"
+        agents = json.dumps({"result": {"agents": [{"name": "a1", "pane_id": "w9:p1"}]}})
+        for runtime, path in (("codex", ".codex/{}.config.toml"), ("agy", ".gemini/config/agents/{}.md")):
+            with self.subTest(runtime=runtime):
+                self.dialog.write_text("none\n")
+                held.write_text("99")
+                file = Path(self.env["HOME"]) / path.format(f"octo-lite-{self.env['HERDR_SESSION']}-a1")
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("the first agent's")
+                r = self.spawn_as(runtime, FAKE_AGENT_LIST=agents, FAKE_HELD=str(held))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertEqual(file.read_text() if file.exists() else None, "the first agent's")
+                self.assertRegex(r.stderr, r"\Aherdr-spawn: [^\n]*\ba1\b[^\n]*another live agent holds[^\n]*\n\Z")
+                self.assertNotIn("tab create", self.calls())
+                held.unlink()
+                r = self.spawn_as(runtime, ("--pane", "w9:p1"), FAKE_AGENT_LIST=agents)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotEqual(file.read_text(), "the first agent's")
+                self.log.unlink()
+
     def test_agent_not_ready_is_a_started_agent_awaiting_the_trust_keystroke(self):
         # Regression: treating agent_not_ready as fatal tore down a tab whose
         # agent had in fact started and was sitting on its trust dialog.
@@ -2988,6 +3012,38 @@ class HerdrWrapperTest(unittest.TestCase):
         calls = self.calls().splitlines()
         self.assertEqual(calls.count(f"delivered {a.pane} write your brief"), 2)
         self.at(calls, rf"agent start ann45 --kind agy --pane {a.pane} .*")
+
+    def test_reload_of_an_agy_agent_asks_again_after_a_message_queued_during_its_hand_over(self):
+        # transport-reload (ANN-1917): taken in during the hand-over's turn, it
+        # shows Herdr no idle between, only AGY's queue. Herdr may read the
+        # agent as done while one is queued. The hand-over itself queued, or
+        # nothing, is asked for once.
+        self.operator("w5:p2")
+        for n, (above, running, asks) in enumerate((
+                ((AGY_QUEUED.format("ANN-9 too"),), True, 2), ((AGY_QUEUED.format("ANN-9 too"),), False, 2),
+                ((AGY_QUEUED.format("write your b…"),), True, 1), ((), True, 1))):
+            with self.subTest(above=above, running=running):
+                self.log.unlink(missing_ok=True)
+                a = self.agent_of("agy", name=f"ann{n}")
+                self.addCleanup(self.reap, a.tab)  # its child outlives its TERM
+                a.file.write_text('description: "octo-lite orchestrator agent"\n')
+                agent = {"agent": "agy", "name": a.name, "pane_id": a.pane, "agent_status": "idle", "state_change_seq": 42}
+                gate = Path(self.tmp.name) / f"turn-ends-{n}"
+                env = self.reset_env(f"w-shell:t-{uuid.uuid4()}", FAKE_AGENT_GET=json.dumps({"result": {"agent": agent}}),
+                                     FAKE_PROMPT=str(self.screen(agy_screen(">", above=above))),
+                                     **({"FAKE_WAIT_GATE": str(gate)} if running else {}), **self.herdr_of(a.p.claude))
+                self.addCleanup(gate.touch)
+                r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],
+                                   capture_output=True, text=True, env=env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                ended = lambda: not self.tagged_pids(env["HERDR_TAB_ID"], "--reload")
+                self.assertTrue(self.until(lambda: ended() or self.calls().count("agent wait ") > 1), "it never waited")
+                self.screen(agy_screen(">"))  # AGY takes in what it queued
+                gate.touch()
+                self.assertTrue(self.until(ended), "the reload never ended")
+                calls = self.calls().splitlines()
+                self.assertEqual(calls.count(f"delivered {a.pane} write your brief"), asks)
+                self.at(calls, rf"agent start {a.name} --kind agy --pane {a.pane} .*")
 
     def test_reload_carries_no_goal_once_met(self):
         # Sent a message at the seventh minute, between two reads, it is quiet

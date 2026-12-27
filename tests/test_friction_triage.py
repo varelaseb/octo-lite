@@ -105,6 +105,18 @@ class FrictionTriageTest(unittest.TestCase):
         self.assertNotIn("\u2014", md)
         self.assertNotIn("\u2013", md)
 
+    def test_a_complaint_appended_after_a_cut_off_line_is_collected(self) -> None:
+        # spec/domains/octo-lite.spec.html#handoff-lines-json, run as the
+        # command the installer links.
+        row = {"at": "2026-12-19T10:00:00Z", "kind": "complaint", "name": "n", "text": "npm ci ran twice."}
+        (self.state / "lanes/lane-a.handoffs.jsonl").write_text('{"at": "2026-12-19T09' + json.dumps(row) + "\n")
+        command = Path(self.tmp.name) / "bin/octo-friction-triage"
+        command.parent.mkdir()
+        command.symlink_to(SCRIPT)
+        r = subprocess.run([command, "--state-dir", self.state, "--dry-run"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads((self.state / "friction-triage-latest.json").read_text())["total_complaints"], 1)
+
     def test_cli_dry_run_and_ticket_filing_ledger(self) -> None:
         for idx, lane in enumerate(("lane-1", "lane-2", "lane-3"), 1):
             (self.state / f"lanes/{lane}.handoffs.jsonl").write_text(

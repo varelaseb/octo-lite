@@ -78,7 +78,7 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale, taken_in
+. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale, taken_in, shows
 export PATH="$PATH:$HOME/.local/bin" # a job's may lack it, where Herdr installs
 
 # The latest parked line naming TARGET by pane or name. A line without name is
@@ -169,12 +169,9 @@ others_text() {
     def bare: gsub("\\s"; ""); .unsent // "" | bare as $t
     | ($m | bare | contains($t)) or ($t | test("^\\[Pastedtext#[^\\]]*\\]$")) | not' >/dev/null
 }
-# True when an AGY agent's screen shows the message queued: a row of its queue
-# may show only the message's start, cut or wrapped.
+# True when an AGY agent's screen shows the message queued.
 queued() {
-  "$here/herdr-screen" "$name" 2>/dev/null | jq -e --arg m "$message" '
-    def fold: gsub("\\s+"; " ") | ltrimstr(" ");
-    ($m | fold) as $m | any(.queued[] | fold; . != "" and (. as $row | $m | startswith($row)))' >/dev/null
+  "$here/herdr-screen" "$name" 2>/dev/null | jq -e --arg m "$message" "$shows"'any(.queued[]; shows($m))' >/dev/null
 }
 taken() { local r; r="$(reply "$pane")" && [[ "$r" != '"queued"' ]]; }
 # The last send's reply in the transcript of pane $1's Claude session: the

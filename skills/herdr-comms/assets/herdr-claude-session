@@ -58,6 +58,12 @@ taken_in='def taken_in:
     ([$m | capture("^(?<n>/\\S+)\\s*(?<a>[\\s\\S]*)") | "<command-name>\(.n)</command-name>", "<command-args>\(.a)</command-args>"]
       | . != [] and all(. as $x | $s | contains($x))));
 '
+# jq: true of a row of AGY's queue, as herdr-screen gives it, that shows message
+# $m: a row may hold only the message's start, cut or wrapped. The one such
+# reading: herdr-say finds its message by it, herdr-spawn --reload any other.
+shows='def fold: gsub("\\s+"; " ") | ltrimstr(" ");
+  def shows($m): fold as $row | $row != "" and ($m | fold | startswith($row));
+'
 # The latest goal pane $1's Claude session ran under, met or not, or nothing
 # when Claude judged it failed or it had none: what an agent resumed from a
 # park or a restart is sent back (herdr-transport.spec.html

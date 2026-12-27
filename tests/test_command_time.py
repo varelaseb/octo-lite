@@ -1391,6 +1391,23 @@ class MissingAskTests(OperatorCase):
         self.lane("ann1-a", self.gate("spec review", "asked"))
         self.assertEqual(self.notice("ann1-a (spec review)"), self.beside("true"), "asked again")
 
+    def test_a_gate_line_appended_after_a_cut_off_one_is_read_whole(self) -> None:
+        # spec/domains/octo-lite.spec.html#handoff-lines-json: the answer lands
+        # on the cut-off line. An ask herdr-ask appends, its `at` after its
+        # fields, takes a line of its own past a cut-off one.
+        self.lane("ann1-a", self.gate("merge", "asked"))
+        log = self.dir / "lanes/ann1-a.handoffs.jsonl"
+        with log.open("a") as f:
+            f.write('{"at": "2026-12-27T00:0')
+        self.lane("ann1-a", self.gate("merge", "answered"))
+        self.assertEqual("", self.beside("true"))
+        with log.open("a") as f:
+            f.write('{"at": "2026-12-27T00:0')
+        ask = Path(__file__).resolve().parents[1] / "skills/herdr-comms/assets/herdr-ask"
+        fields = json.dumps({"gate": "answer", "link": "u", "verb": "answer"})
+        subprocess.run([ask, "--sent", "ann1-a", fields], check=True, env={**os.environ, **self.env})
+        self.assertEqual(self.notice("ann1-a (answer)"), self.beside("true"))
+
     def test_only_the_operator_is_told_and_a_failure_adds_nothing(self) -> None:
         self.lane("ann1-a", self.gate("merge", "asked"))
         self.env["HERDR_PANE_ID"] = self.OWNER

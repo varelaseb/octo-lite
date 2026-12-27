@@ -26,7 +26,7 @@
 # a box restart resumes from (#transport-restart).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_for, agent_key, agent_file, taken_in
+. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_ok, name_for, agent_key, agent_file, taken_in, shows
 
 argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" agy_model="" minutes=10
 
@@ -232,14 +232,23 @@ if [[ -n "$reload" ]]; then
     # AGY keeps no transcript, so Herdr's number of its last change of state
     # decides: another once it is idle than as the hand-over's turn ended means
     # it worked on something since, so it is asked again (#transport-reload).
+    # So it is after a message it queued during that turn, which shows no idle
+    # between: its queue is read about once a second, a second's wait apart.
+    # Herdr may read it as done while it holds one queued, its turn not over.
     while :; do
       "$here/herdr-say" "$pane" "$last" >/dev/null
-      until ended="$(herdr agent wait "$pane" --until idle --until done --timeout 60000 2>/dev/null)"; do
+      late=""
+      while :; do
+        ended="$(herdr agent wait "$pane" --until idle --until done --timeout 1000 2>/dev/null)" || ended=""
+        queue="$("$here/herdr-screen" "$pane" 2>/dev/null | jq -r --arg m "$last" "$shows"'
+          .queued[] | if shows($m) then "last" else "late" end')" || queue=""
+        [[ "$queue" != *late* ]] || late=1
+        [[ -z "$ended" || -n "$queue" ]] || break
         herdr agent get "$pane" >/dev/null 2>&1 || exit 1
-        sleep 1
+        [[ -z "$ended" ]] || sleep 1
       done
       quiet 0
-      [[ "${at#* }" != "$(jq -r .result.agent.state_change_seq <<<"$ended")" ]] || break
+      [[ -n "$late" || "${at#* }" != "$(jq -r .result.agent.state_change_seq <<<"$ended")" ]] || break
     done
     [[ -z "$agypid" ]] || kill -TERM "$agypid" 2>/dev/null || :
     freed "$pane"
@@ -319,6 +328,12 @@ fi
 # beside a Claude holding its memory (#transport-resume).
 if [[ -n "$pane" ]] && held="$(holder "$pane")"; then
   echo "herdr-spawn: $pane still holds $held; not started" >&2; exit 1
+fi
+# Nor does a name another live agent holds: the file generated below goes by the
+# name, so it would replace that agent's, and Herdr refuse the start only then
+# (#transport-spawn-name). A name of a form Herdr takes from none is its to refuse.
+if name_form "$name" && ! name_ok "$pane" "$name"; then
+  echo "herdr-spawn: $name not started: another live agent holds that name, or Herdr did not say who does" >&2; exit 1
 fi
 
 # The box comes current before the agent starts, its contract included: when
