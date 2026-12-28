@@ -69,7 +69,6 @@ import time
 import tomllib
 import types
 import unittest
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -2565,7 +2564,7 @@ class HerdrWrapperTest(unittest.TestCase):
             p = subprocess.Popen(["octo-lite-lock", "sh", "-c", self.until_end(name)], cwd=self.tmp.name,
                                  env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                  start_new_session=True)
-        self.addCleanup(lambda: (p.terminate(), p.wait(30)))
+        self.addCleanup(lambda: (p.terminate(), progress.ended(p, f"job {name} outlived its stop")))
 
     def hold(self):
         # The box held whole by a job of all its CPUs.
@@ -6040,18 +6039,21 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def serving(self, folder):
         # A server answering with the files of its working folder, folder, as
-        # Python's does; its port.
+        # Python's does, and its port.
         p = subprocess.Popen([sys.executable, "-u", "-m", "http.server", "0", "--bind", "127.0.0.1"], cwd=folder,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True,
                              env=self.env)
         self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
-        return int(re.search(r"port (\d+)", p.stdout.readline()).group(1))
+        return p, int(re.search(r"port (\d+)", p.stdout.readline()).group(1))
 
-    def answer(self, port, name):
-        # What the server on port answers for file name.
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(f"http://127.0.0.1:{port}/{name}") as r:
-            return r.read().decode()
+    def answer(self, server, port, name):
+        # What server, on port, answers for file name: judged by server alone, as
+        # a curl left waiting wakes each second, so it never reads as stalled.
+        p = subprocess.Popen(["curl", "-fsS", "--noproxy", "*", f"http://127.0.0.1:{port}/{name}"],
+                             stdout=subprocess.PIPE, text=True, env=self.env)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.progressing(server, lambda: p.poll() is not None, f"the server never answered for {name}")
+        return p.stdout.read()
 
     def test_close_keeps_a_scratch_folder_a_service_its_agent_started_works_in(self):
         # acceptance-disk-scratch-close-cwd, scratch-end: started apart from
@@ -6060,13 +6062,13 @@ class HerdrWrapperTest(unittest.TestCase):
         tab = f"w1:t-{uuid.uuid4()}"
         folder = self.made(self.folder("implementer-ann-1"), "site/index.html")
         worker = self.tagged(tab, "w1", TMPDIR=str(folder))
-        port = self.serving(folder / "site")
+        server, port = self.serving(folder / "site")
         r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True,
                            env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"))})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.gone(worker)
         self.assertEqual(self.tree(folder), {"site": None, "site/index.html": "made"})
-        self.assertEqual(self.answer(port, "index.html"), "made")
+        self.assertEqual(self.answer(server, port, "index.html"), "made")
 
     def stale(self, *paths):
         # Each of paths, and everything under it, last changed 3 days ago.
@@ -6112,14 +6114,14 @@ class HerdrWrapperTest(unittest.TestCase):
         # folder, a suite has another for TMPDIR, each unchanged for 3 days.
         owner = self.made(self.folder("ann45"), "site/public/index.html", "tmp.run/x", "old/run.log")
         self.stale(owner / "site", owner / "tmp.run", owner / "old")
-        port = self.serving(owner / "site/public")
+        server, port = self.serving(owner / "site/public")
         suite = subprocess.Popen(["sleep", "600"], start_new_session=True,
                                  env={**self.env, "TMPDIR": str(owner / "tmp.run")})
         self.addCleanup(lambda: (suite.kill(), suite.wait()))
         self.close_worker(TMPDIR=str(owner))
         self.assertEqual(self.tree(owner), {"site": None, "site/public": None, "site/public/index.html": "made",
                                             "tmp.run": None, "tmp.run/x": "made"})
-        self.assertEqual(self.answer(port, "index.html"), "made")
+        self.assertEqual(self.answer(server, port, "index.html"), "made")
         self.assertIsNone(suite.poll())
 
     def test_a_close_from_no_scratch_folder_ages_nothing_out(self):
