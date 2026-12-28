@@ -3,13 +3,22 @@
 # agent in its pane, or replace one agent there with one on another runtime.
 #
 # Closing a tab or space kills its panes, but a detached command child (setsid)
-# survives, reparented. Every process started in a tab carries
-# HERDR_TAB_ID=<tab> and HERDR_WORKSPACE_ID=<space> in its environ, so that tag,
-# not the process tree, finds them. A tab id is <space>:<tab>; an id without a
-# colon is a space. Run it from outside what it closes: the spawner owns teardown.
+# survives, reparented. herdr_own.py proves which processes the agents in it
+# started, by their environment, descent, and the agents' scratch folders
+# (spec/domains/herdr-transport.spec.html#transport-close-own), read before the
+# close, which reparents an ended process's children, and once more after it,
+# for what started meanwhile. A tab id is <space>:<tab>; an id without a colon
+# is a space. Run it from outside what it closes: the spawner owns teardown.
 # Herdr ids repeat across sessions, so only processes of the caller's Herdr
 # session count: those whose HERDR_SESSION equals the caller's, unset in both
 # for the default session.
+#
+# --leftovers (#transport-close-leftovers) ends, by that proof, what agents
+# closed earlier left running, printing for each its pid, the scratch folder
+# that proves it, and its command. It closes no tab and removes no file, and
+# ends nothing, with exit 69, when Herdr does not say which agents are open;
+# one still alive after its kill is named on stderr, with exit 71.
+#
 # Herdr leaves `herdr agent wait` on an agent running when the agent's tab
 # closes; herdr-await bounds its every wait, so another caller's wait on an
 # agent in what it closes ends as gone at its bound. The caller's own
@@ -71,8 +80,8 @@
 # before the close, only one in octo-lite's scratch folder or in the user's
 # cache folder, where an earlier octo-lite put it, and only while no live
 # process outside what it closed still has it, or a folder under it, as its
-# working folder or TMPDIR, as a service the agent started there that outlives
-# the tab does. Herdr ids repeat across sessions and that read takes every
+# working folder or TMPDIR, as a service the box's service manager runs there
+# for the agent does. Herdr ids repeat across sessions and that read takes every
 # session's processes, so it also reads the folder of another session's agent
 # under the same ids, named for that session, and keeps it while that agent
 # runs. An agent spawned again
@@ -99,7 +108,7 @@ set -uo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 
 usage() {
-  echo "usage: herdr-close TAB|SPACE | --park PANE" >&2
+  echo "usage: herdr-close TAB|SPACE | --park PANE | --leftovers" >&2
   echo "       herdr-close --replace PANE [--name NAME] [--role ROLE] [--cwd DIR] [--operating-model FILE]" \
        "[--agy-model MODEL] -- claude|codex|pi|agy" >&2
   exit 64
@@ -391,6 +400,24 @@ if [[ "${1:-}" == --park ]]; then
   exit 0
 fi
 
+if [[ "${1:-}" == --leftovers ]]; then
+  (($# == 1)) || usage
+  found="$(python3 "$here/herdr_own.py" --leftovers "${roots[@]}")" || exit 69
+  [[ -n "$found" ]] || exit 0
+  mapfile -t ended < <(cut -d' ' -f1 <<<"$found")
+  kill -TERM "${ended[@]}" 2>/dev/null
+  exited
+  kill -KILL "${ended[@]}" 2>/dev/null
+  exited
+  rc=0
+  while IFS= read -r line; do
+    if ps -o stat= -p "${line%% *}" | grep -qv '^Z'; then
+      echo "herdr-close: still alive after its kill: $line" >&2; rc=71
+    else echo "$line"; fi
+  done <<<"$found"
+  exit "$rc"
+fi
+
 id="${1:-}"
 [[ -n "$id" && "$id" != -* && $# -eq 1 ]] || usage
 
@@ -400,7 +427,10 @@ else kind=space; tag=HERDR_WORKSPACE_ID; field=workspace_id; cmd=(workspace clos
 # The names and pane ids of the agents Herdr lists in it, one per line.
 agents="$(herdr agent list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
   '.result.agents[]? | select(.[$f] == $id) | (.name // empty), .pane_id' 2>/dev/null)"
-tagged() { ours "/proc/$1/environ" "$tag=$id"; }
+# The processes the agents in it started, one pid per line.
+own() { python3 "$here/herdr_own.py" "$tag=$id" "${scratch[@]}" | cut -d' ' -f1; }
+# True when process $1 is one of those, as it was read or as it shows now.
+inside() { [[ " ${pids[*]} " == *" $1 "* ]] || own | grep -xF "$1" >/dev/null; }
 
 # Each scratch folder in it, read before the close ends its panes' shells: the
 # TMPDIR of a process it tags, when that is a scratch folder.
@@ -419,9 +449,11 @@ trees="$(jq -r '.[]?.cwd // empty' <<<"$panes" 2>/dev/null |
 
 # Its own awaits end before the close, so none waits again on a closed agent.
 own_waits
+mapfile -t pids < <(own)
 rc=0
 herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
-sweep "$tag=$id" tagged
+mapfile -t pids < <({ printf '%s\n' "${pids[@]}"; own; } | grep . | sort -un)
+for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null && ended+=("$pid"); done
 jq -r '.[]?.pane_id' <<<"$panes" 2>/dev/null | while IFS= read -r p; do unrecord "$p"; done
 while IFS= read -r a; do
   [[ -z "$a" || "$a" == *:* ]] || unfile "$a"
@@ -430,14 +462,14 @@ exited
 # Each, unless a live process outside what it closed still uses it: one inside
 # it still running at 5s keeps none.
 for dir in "${scratch[@]}"; do
-  used "$dir" tagged || wipe "$dir"
+  used "$dir" inside || wipe "$dir"
 done
 # Each, but one a live process still uses, or one on no branch, whose commits
 # only it holds.
 removed=() kept=()
 while IFS= read -r top; do
   [[ -n "$top" ]] || continue
-  if ! used "$top" tagged && git -C "$top" symbolic-ref -q HEAD >/dev/null &&
+  if ! used "$top" inside && git -C "$top" symbolic-ref -q HEAD >/dev/null &&
      git -C "$top" worktree remove "$top" >/dev/null 2>&1; then
     removed+=("$top")
   else

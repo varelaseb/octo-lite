@@ -5,7 +5,7 @@
 # session and to none of the default one. The default session's directory is
 # octo-lite's top one, beside the box's onboarding file; a named session's is
 # sessions/<key> under it, as Herdr keeps its own.
-# --scratch NAME prints the scratch folder of the session's agent NAME instead
+# --scratch NAME... prints the scratch folder of each agent NAME of the session
 # (disk.spec.html#scratch-folder): in ~/.ol, which only the user can write,
 # named by 12 hex characters of the sha256 of <key>/NAME, so a home of 15
 # characters leaves a program 30 of the 62 Chromium allows its TMPDIR.
@@ -47,8 +47,11 @@ if [[ "${1:-}" == --repo ]]; then
 fi
 key="${HERDR_SESSION:-default}"
 if [[ "${1:-}" == --scratch ]]; then
-  hash="$(printf '%s/%s' "$key" "${2:?usage: octo-lite-state [--scratch NAME]}" | sha256sum)"
-  printf '%s/%.12s\n' "$HOME/.ol" "$hash"
+  : "${2:?usage: octo-lite-state [--scratch NAME...]}"
+  for name in "${@:2}"; do
+    hash="$(printf '%s/%s' "$key" "$name" | sha256sum)"
+    printf '%s/%.12s\n' "$HOME/.ol" "$hash"
+  done
   exit
 fi
 dir="${XDG_STATE_HOME:-$HOME/.local/state}/octo-lite"
