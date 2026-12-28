@@ -69,7 +69,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
 
   let state = null
   let mark = null // the mark of the press down now
-  let item = null // the item a drag lifts, and where under the pointer it was taken up
+  let item = null // the item a drag lifts, drawn from its first dragenter, and where under the pointer it was taken up
   const ringAt = (x, y) => {
     const el = document.createElement('div')
     el.className = 'mark'
@@ -85,6 +85,10 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
       { duration: MARK.fade, easing: 'cubic-bezier(0.25, 0.8, 0.25, 1)', fill: 'forwards' })
     animation.currentTime = since
     animation.finished.then(() => el.remove())
+  }
+  const drop = () => {
+    item?.el.remove()
+    item = null
   }
   const move = (x, y) => {
     mount()
@@ -113,6 +117,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
       own(at.firstChild, [{ transform: 'scale(0.7)' }, { transform: 'scale(1)' }],
         { duration: MARK.grow, easing: 'ease-out', fill: 'forwards' }).currentTime = state.down
     } else if (state.down === null && mark) {
+      drop() // a page that drew its item anew on the drop tells the window of no dragend
       mark.remove()
       mark = null
       fade(state.lifted.x, state.lifted.y, state.lifted.since)
@@ -125,6 +130,13 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
   if (touch) addEventListener('touchmove', e => follow(e.touches[0]), options)
   else addEventListener('mousemove', follow, options)
   addEventListener('dragover', follow, options)
+  // A drag opens with a dragenter, the one event sent when a single move carries it all the way; one the page refuses, by
+  // preventing its dragstart, sends none, so its item is never drawn.
+  addEventListener('dragenter', e => {
+    // Under the mark and the cursor.
+    if (item && !item.el.parentNode) root.insertBefore(item.el, root.querySelector('.beat').nextSibling)
+    follow(e)
+  }, options)
   // The item as the page draws it as the drag starts, each part with the styles the page gives it, lifted. Each takes
   // the overlay's pointer-events, none, so no drag or drop finds it. It is taken up where the press went down, which
   // the browser's dragstart carries, however far the move past its threshold that starts the drag has gone.
@@ -139,14 +151,9 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     })
     Object.assign(el.style, { position: 'absolute', inset: 'auto', left: '0', top: '0', margin: '0', transition: 'none',
       animation: 'none', opacity: '0.92', boxShadow: '0 14px 30px rgba(0, 0, 0, 0.28)' })
-    root.insertBefore(el, root.querySelector('.beat').nextSibling) // under the mark and the cursor
     item = { el, dx: clientX - box.left, dy: clientY - box.top }
-    move(state.x, state.y)
   }, options)
-  addEventListener('dragend', () => {
-    item?.el.remove()
-    item = null
-  }, options)
+  addEventListener('dragend', drop, options)
   addEventListener('octo-lite-recorder', e => draw(e.detail), options)
   addEventListener('toggle', e => {
     if (e.target !== host && e.newState === 'open' && host.isConnected) {
