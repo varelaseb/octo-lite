@@ -26,7 +26,7 @@
 # a box restart resumes from (#transport-restart).
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_for
+. "$here/herdr-claude-session" # freed, latest, last_goal, holder, operator_pane, name_form, name_ok, name_for, agent_key, agent_file, taken_in, shows
 
 argv=("$@") workspace="" name="" label="" cwd="$PWD" role="" resume="" pane="" reload="" model="" agy_model="" minutes=10
 
@@ -170,9 +170,10 @@ if [[ -n "$reload" ]]; then
   # Until the agent has stayed idle at one Herdr state, with nothing typed, for
   # $1 reads a minute apart after the first: a read that finds it working, at
   # a new state (it worked between two reads), or with text typed starts them
-  # again. A pane Herdr no longer finds leaves nothing to reload.
+  # again. A pane Herdr no longer finds leaves nothing to reload. That state
+  # and its number stay in $at.
   quiet() {
-    local at="" s n=0
+    local s n=0; at=""
     while :; do
       s="$(herdr agent get "$pane" 2>/dev/null | jq -r '.result.agent | "\(.agent_status) \(.state_change_seq)"')" || exit 1
       if [[ "$s" != @(idle|done)\ * ]] || typed; then at=""
@@ -224,13 +225,31 @@ if [[ -n "$reload" ]]; then
         [[ "$v" != OCTO_LITE_OPERATING_MODEL?(_HANDED)=* ]] || export "$v"
       done <"/proc/$agypid/environ"
     fi
-    agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
-    prev_role="$(sed -n 's/^description: "octo-lite \(.*\) agent"$/\1/p' "$HOME/.gemini/config/agents/octo-lite-${agy_session}-${name}.md" 2>/dev/null || :)"
+    prev_role="$(sed -n 's/^description: "octo-lite \(.*\) agent"$/\1/p' "$(agent_file "$name" agy)" 2>/dev/null || :)"
     role="${prev_role:-$orphan}"
     goal=""
     quiet "$minutes"
-    "$here/herdr-say" "$pane" "$last" >/dev/null
-    quiet 0
+    # AGY keeps no transcript, so Herdr's number of its last change of state
+    # decides: another once it is idle than as the hand-over's turn ended means
+    # it worked on something since, so it is asked again (#transport-reload).
+    # So it is after a message it queued during that turn, which shows no idle
+    # between: its queue is read about once a second, a second's wait apart.
+    # Herdr may read it as done while it holds one queued, its turn not over.
+    while :; do
+      "$here/herdr-say" "$pane" "$last" >/dev/null
+      late=""
+      while :; do
+        ended="$(herdr agent wait "$pane" --until idle --until done --timeout 1000 2>/dev/null)" || ended=""
+        queue="$("$here/herdr-screen" "$pane" 2>/dev/null | jq -r --arg m "$last" "$shows"'
+          .queued[] | if shows($m) then "last" else "late" end')" || queue=""
+        [[ "$queue" != *late* ]] || late=1
+        [[ -z "$ended" || -n "$queue" ]] || break
+        herdr agent get "$pane" >/dev/null 2>&1 || exit 1
+        [[ -z "$ended" ]] || sleep 1
+      done
+      quiet 0
+      [[ -n "$late" || "${at#* }" != "$(jq -r .result.agent.state_change_seq <<<"$ended")" ]] || break
+    done
     [[ -z "$agypid" ]] || kill -TERM "$agypid" 2>/dev/null || :
     freed "$pane"
   else
@@ -264,16 +283,28 @@ if [[ -n "$reload" ]]; then
       --cwd "$cwd" --resume "$sid" -- claude 2>&1 >/dev/null)" || manned || failed "$(paste -sd ' ' <<<"$err")"
   fi
   quiet "$minutes"
-  "$here/herdr-say" "$pane" "$last" >/dev/null
-  # Its role is its transcript's latest, which the send above made sure exists.
-  session="$("$here/herdr-claude-session" "$pane")"
-  sid="$(jq -r .sessionId <<<"$session")"
-  transcript="$(jq -r '.transcript // empty' <<<"$session")"
-  role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
-  role="${role:-$orphan}"
-  quiet 0
-  # It ends the agent at once, so nothing reaches it between the last quiet
-  # read and its end, to be lost with it. Its transcript, read after, is final.
+  # True when the agent took a message in after LAST, as its transcript shows
+  # past its size $from before LAST was sent, a turn of its own or the
+  # hand-over's, so the hand-over may leave it out.
+  outrun() {
+    tail -c "+$((from + 1))" "$transcript" 2>/dev/null | jq -nRe --arg m "$last" "$taken_in"'
+      [inputs | fromjson? | taken_in | carries($m)] | any and (last | not)' >/dev/null
+  }
+  while :; do
+    transcript="$("$here/herdr-claude-session" "$pane" | jq -r '.transcript // empty')"
+    from="$(stat -c %s "$transcript" 2>/dev/null || echo 0)"
+    "$here/herdr-say" "$pane" "$last" >/dev/null
+    # Its role is its transcript's latest, which the send above made sure exists.
+    session="$("$here/herdr-claude-session" "$pane")"
+    sid="$(jq -r .sessionId <<<"$session")"
+    transcript="$(jq -r '.transcript // empty' <<<"$session")"
+    role="$(latest "$transcript" agent-setting | jq -r '.agentSetting // empty')"
+    role="${role:-$orphan}"
+    quiet 0
+    outrun || break
+  done
+  # It ends the agent at once, so nothing reaches it between the last check
+  # and its end, to be lost with it. Its transcript, read after, is final.
   kill -TERM "$(jq -r .pid <<<"$session")"
   # A goal Claude ended, met or failed, is none.
   goal="$(latest "$transcript" goal_status | jq -r 'select(.attachment.met == false and (.attachment.failed | not)) | .attachment.condition' || :)"
@@ -298,12 +329,19 @@ fi
 if [[ -n "$pane" ]] && held="$(holder "$pane")"; then
   echo "herdr-spawn: $pane still holds $held; not started" >&2; exit 1
 fi
+# Nor does a name another live agent holds: the file generated below goes by the
+# name, so it would replace that agent's, and Herdr refuse the start only then
+# (#transport-spawn-name). A name of a form Herdr takes from none is its to refuse.
+if name_form "$name" && ! name_ok "$pane" "$name"; then
+  echo "herdr-spawn: $name not started: another live agent holds that name, or Herdr did not say who does" >&2; exit 1
+fi
 
 # The box comes current before the agent starts, its contract included: when
 # the octo-lite clone moved since the install last ran, run the after-pull step
 # the install published (install.spec.html#install-after-pull). The step records
 # the commit it ran at, so it runs once per move. Parallel spawns queue on the
-# onboarding file's lock, and those after the first find nothing to do. A
+# onboarding file's lock, which the step writes that file under, handed down on
+# descriptor 9, and those after the first find nothing to do. A
 # failing step is printed and the spawn goes on. No onboarding file, no step.
 # The same file keeps each repository's operating model and the box's default
 # (herdr-transport.spec.html#roles-operating-model): a given one from a clone
@@ -322,7 +360,7 @@ d = tomllib.load(open(sys.argv[1], "rb"))
 print(d.get("commit", ""), *d.get("after_pull", []), sep="\n")' "$onboarding")
   step=("${record[@]:1}")
   if ((${#step[@]})) && [[ "$(git -C "$(dirname "${step[0]}")" rev-parse HEAD 2>/dev/null)" != "${record[0]}" ]]; then
-    err="$("${step[@]}" 2>&1 >/dev/null </dev/null 9<&-)" ||
+    err="$("${step[@]}" 2>&1 >/dev/null </dev/null)" ||
       printf '%s\nherdr-spawn: after-pull step failed; spawning anyway\n' "$err" >&2
   fi
   # Under the same lock, the archive run starts apart from the agent, at most
@@ -414,15 +452,16 @@ fi
 
 # The role contract. A Claude agent loads it itself through `--agent ROLE`,
 # derived from --role. Codex has no custom-agent file, so the contract goes
-# in at the developer layer as one TOML string argv. Delivered as a prompt
-# instead, Codex treats it as a task and starts working it. Pi has neither,
+# in at the developer layer, by a Codex profile of the agent's own. Delivered as
+# a prompt instead, Codex treats it as a task and starts working it. Pi has neither,
 # and appends the contract file to its system prompt.
 #
 # The installed profile is the lookup, so a contract owned by any peer
 # repository resolves without this script knowing which one.
 contract_file="$HOME/.claude/agents/$role.md"
 contract="not-found"
-agy_agent="" agy_agent_file=""
+# The file generated for an AGY or a Codex agent, and the name it goes by.
+agent_key="$(agent_key "$name")" agent_file="$(agent_file "$name" "$kind")"
 # `agent start --kind` supplies the executable.
 if [[ "$kind" == claude ]]; then
   contract="loaded-by-agent-flag"
@@ -447,9 +486,6 @@ if [[ "$kind" == claude ]]; then
     launch_argv+=(--resume "$resume" --model "$resumed_on" --system-prompt-snapshot off)
   fi
 elif [[ "$kind" == agy ]]; then
-  agy_session="$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)"
-  agy_agent="octo-lite-${agy_session}-${name}"
-  agy_agent_file="$HOME/.gemini/config/agents/$agy_agent.md"
   agy_dir="$HOME/.gemini/antigravity-cli"
   agy_settings="$agy_dir/settings.json"
   mkdir -p -- "$agy_dir"
@@ -471,7 +507,7 @@ elif [[ "$kind" == agy ]]; then
   else
     resolved_agy_model="gemini-4-carbon-high"
   fi
-  launch_argv=(--dangerously-skip-permissions --model "$resolved_agy_model" --agent "$agy_agent")
+  launch_argv=(--dangerously-skip-permissions --model "$resolved_agy_model" --agent "$agent_key")
   if [[ -f "$contract_file" ]]; then
     contract="loaded-by-agy-agent"
   else
@@ -489,7 +525,7 @@ else
   # --no-daemon keeps the thread and its commands in this tab's process tree,
   # tagged with HERDR_TAB_ID, so herdr-close can end all of it. The shared
   # app-server daemon would outlive the tab.
-  launch_argv=(--no-daemon)
+  launch_argv=(-p "$agent_key" --no-daemon)
   if [[ -f "$contract_file" ]]; then
     contract="developer-instructions"
   else
@@ -524,14 +560,16 @@ fi
 # TMPDIR, and an optional operating model, handed over at every start, resume,
 # and reload, so the agent needs no global instruction file. Claude and pi
 # append them to their system prompt, pi ahead of the contract, the line as
-# text. Claude keeps only the last appended file, and a new pane's terminal cuts
-# the launch line Herdr types into it at 4096 bytes until its shell is reading,
-# so Claude gets them in one temporary file, which it reads once at its start
-# and the spawn removes as it ends. AGY loads them ahead of the contract body
-# (stripped of Claude frontmatter) through one generated custom mainAgent file
-# in ~/.gemini/config/agents/. Codex takes them ahead of the contract in the
-# one developer_instructions string. Pi takes the model's text as a file in the
-# agent's scratch folder.
+# text. A pane's terminal cuts the launch line Herdr types into it at 4096 bytes
+# until its shell is reading, so none of it goes on that line
+# (#transport-spawn-bare). Claude keeps only the last appended file, so it gets
+# them in one temporary file, which it reads once at its start and the spawn
+# removes as it ends. AGY loads them ahead of the contract body (stripped of
+# Claude frontmatter) through one generated custom mainAgent file in
+# ~/.gemini/config/agents/. Codex takes them ahead of the contract as the
+# developer_instructions of one generated profile, ~/.codex/NAME.config.toml,
+# which -p NAME lays over the user's own config. Pi takes the model's text as a
+# file in the agent's scratch folder.
 part="$(readlink -f "$here/../../../agents/parts/every-role.md")"
 line="$(printf 'Your scratch folder, `$TMPDIR`, is `%s`.' "$scratch")"
 handed() { cat "$part"; echo; echo "$line"; [[ -z "$model" ]] || { echo; printf '%s\n' "$model_text"; }; }
@@ -541,16 +579,16 @@ if [[ "$kind" == claude ]]; then
   handed >"$prompt"
   launch_argv=(--append-system-prompt-file "$prompt" "${launch_argv[@]}")
 elif [[ "$kind" == agy ]]; then
-  mkdir -p -- "$(dirname "$agy_agent_file")"
+  mkdir -p -- "$(dirname "$agent_file")"
   {
     printf -- '---\nname: %s\ndescription: "octo-lite %s agent"\nmainAgent: true\ntools: ["read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web", "invoke_subagent", "define_subagent", "manage_subagents", "send_message", "run_workflow", "update_steps", "ask_question", "schedule"]\n---\n\n' \
-      "$agy_agent" "${role:-agent}"
+      "$agent_key" "${role:-agent}"
     handed
     if [[ -f "$contract_file" ]]; then
       echo
       awk 'NR==1 && /^---$/ { fm=1; next } fm && /^---$/ { fm=0; next } !fm { print }' "$contract_file"
     fi
-  } >"$agy_agent_file"
+  } >"$agent_file"
 elif [[ "$kind" == pi ]]; then
   if [[ -n "$model" ]]; then
     printf '%s\n' "$model_text" >"$scratch/operating-model.md"
@@ -558,8 +596,9 @@ elif [[ "$kind" == pi ]]; then
   fi
   launch_argv=(--append-system-prompt "$part" --append-system-prompt "$line" "${launch_argv[@]}")
 else
-  instructions="$({ handed; echo; [[ ! -f "$contract_file" ]] || cat "$contract_file"; } | jq -Rs .)"
-  launch_argv=(-c "developer_instructions=$instructions" "${launch_argv[@]}")
+  mkdir -p -- "$(dirname "$agent_file")"
+  (umask 077 && { handed; echo; [[ ! -f "$contract_file" ]] || cat "$contract_file"; } |
+    jq -Rrs '"developer_instructions = \(tojson)"' >"$agent_file")
 fi
 
 # What the agent and every descendant carry in their env of what it was
@@ -594,7 +633,7 @@ fi
 # A failed spawn closes the tab it created; one into a pane created none, so the
 # pane stays, and its failures name no tab.
 close_orphan_tab() {
-  [[ -z "$agy_agent_file" ]] || rm -f -- "$agy_agent_file"
+  [[ -z "$agent_file" ]] || rm -f -- "$agent_file"
   [[ -z "$tab" ]] || herdr tab close "$tab" >/dev/null 2>&1 || true
 }
 
@@ -642,8 +681,7 @@ done
 #
 # Three agents, three shapes. Claude marks the selected row with U+276F and
 # offers "Yes, I trust this folder"; Codex marks it with U+203A and offers
-# "1. Yes, continue" or, since 2026-09, "1. Trust and continue" (plus single-key
-# hook trust); AGY marks the selected row with ASCII ">" and asks "Do you trust
+# "1. Yes, continue" or, since 2026-09, "1. Trust and continue"; AGY marks the selected row with ASCII ">" and asks "Do you trust
 # the contents of this project?" offering "Yes, I trust this folder".
 #
 # Never confirm blindly. The highlighted row is whatever the CLI last left
@@ -662,8 +700,9 @@ pane_text() { herdr pane read "$pane" --source visible --lines 60 2>/dev/null; }
 screen=""
 dialog_state() {
   screen="$(pane_text)" || return 2
-  grep -qiE 'Quick safety check|trust this folder|trust the contents of this (directory|project)|Trust and continue|Trust folders in|Press t to trust' <<<"$screen" && return 0
+  grep -qiE 'Quick safety check|trust this folder|trust the contents of this (directory|project)|Trust and continue|Trust folders in' <<<"$screen" && return 0
   is_auto_mode_offer <<<"$screen" && return 0
+  is_hook_review <<<"$screen" && return 0
   is_appearance_wizard <<<"$screen" && return 0
   return 1
 }
@@ -672,6 +711,13 @@ dialog_state() {
 # dismissed it. Accepting runs a scan of the box, so it is declined with esc,
 # which confirms no row, whichever is highlighted.
 is_auto_mode_offer() { grep -qiE 'Teach auto mode about your environment\?'; }
+
+# Codex's review of new or changed hooks. A hook's trust is the operator's to
+# give, so only the row that goes on without it is ever confirmed, and a review
+# with no such row gets no key and fails the spawn (#transport-spawn-fail).
+# "Review hooks", never confirmed, is the one way to the screens whose key `t`
+# trusts them (Codex 0.180.0), so no spawn meets those, or types it.
+is_hook_review() { grep -qiE 'Trust all and continue|Continue without trusting'; }
 
 # Claude's first-run appearance wizard. Every option is a preference and none of
 # them is destructive, so unlike a trust dialog this one may be confirmed as it
@@ -697,11 +743,12 @@ answer_dialog() {
   local state=0
   dialog_state || state=$?
   [[ "$state" == 0 ]] || return "$state"
-  if grep -qiE 'Press t to trust' <<<"$screen"; then
-    # hook trust: a single key, not a menu
-    herdr pane send-text "$pane" "t" >/dev/null 2>&1 || send_key t
-  elif is_auto_mode_offer <<<"$screen"; then
+  if is_auto_mode_offer <<<"$screen"; then
     send_key esc
+  elif is_hook_review <<<"$screen"; then
+    if grep -qi 'Continue without trusting' <<<"$(selected_row)"; then send_key Enter
+    elif grep -qi 'Continue without trusting' <<<"$screen"; then send_key Down
+    fi
   elif is_appearance_wizard <<<"$screen"; then
     send_key Enter
   elif grep -qiE 'trust (this folder|the contents)|Yes, continue|Trust and continue|^[^A-Za-z]*[0-9]+\. *Yes' <<<"$(selected_row)"; then
@@ -720,13 +767,15 @@ answer_dialog() {
 # holds the status Claude writes there once its prompt takes input. Claude's
 # auto mode offer may draw a moment after that, and a brief sent then lands in
 # it, so a Claude agent in a new tab is ready only once the pane has shown no
-# dialog at $settle reads in a row with its status reported.
+# dialog at $settle reads in a row with its status reported. So is a Codex
+# agent, which loads for seconds, its status unknown to Herdr, before it draws
+# its hook review.
 # A pane spawned into, a resume's or a reload's, may be at a folder Claude
 # keeps no trust for, the box user's home folder after a restart among them,
 # and its screen, cleared, shows the resumed conversation once Claude reports
 # its status, so a dialog there is read only until then (#transport-spawn-fail).
 provider_session_id=""; ready="" calm=0 settle="${HERDR_SPAWN_SETTLE_READS:-5}"
-[[ -n "$tab" && "$kind" == claude ]] || settle=1
+[[ -n "$tab" && "$kind" == claude || "$kind" == codex ]] || settle=1
 for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-30}"); do
   reported=""
   [[ "$kind" != claude ]] || ! session="$("$here/herdr-claude-session" "$pane" 2>/dev/null)" ||
@@ -739,6 +788,7 @@ for _ in $(seq 1 "${HERDR_SPAWN_READY_RETRIES:-30}"); do
   # Readiness is the reported status, not the session id: Herdr resolves a
   # provider session on some hosts and not others, but a status means the agent
   # is attached.
+  [[ "$kind" != codex || "$agent_status" != unknown ]] || agent_status=""
   if [[ "$state" == 1 && -n "$agent_status" ]] && [[ "$kind" != claude || -n "$reported" ]]; then
     ((++calm < settle)) || { ready=1; break; }
   else
@@ -752,8 +802,10 @@ if [[ -z "$ready" ]]; then
   case "$state" in
     0) # Print what was actually on screen: an unrecognised dialog shape is a
        # fixable report, where a bare "did not clear" is a guessing game.
+       ! is_hook_review <<<"$screen" ||
+         echo "herdr-spawn: Codex's review of new or changed hooks is open, which only a person answers: do so once in a Codex of your own" >&2
        echo "herdr-spawn: a startup dialog did not clear; failing closed. Pane showed:" >&2
-       pane_text | grep -vE '^[[:space:]]*$' | tail -12 >&2 ;;
+       grep -vE '^[[:space:]]*$' <<<"$screen" | tail -12 >&2 ;;
     2) echo "herdr-spawn: could not read the pane to verify the dialog; failing closed" >&2 ;;
     *) echo "herdr-spawn: agent never reported a status; it is not ready for prompts" >&2 ;;
   esac

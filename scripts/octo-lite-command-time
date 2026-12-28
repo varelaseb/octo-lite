@@ -626,6 +626,8 @@ def missing_asks() -> str | None:
     answer, while no ask in the asks queue names the lane
     (octo-lite.spec.html#roles-operator-asks)."""
     import tomllib
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # run through the installer's link
+    import octo_handoffs
     queue = state() / "operator.asks.toml"
     asks = tomllib.loads(queue.read_text()).get("ask", []) if queue.exists() else []
     queued, missing = {ask.get("lane") for ask in asks}, []
@@ -634,11 +636,7 @@ def missing_asks() -> str | None:
         if record.stem in queued or not log.exists():
             continue
         gates = {}
-        for text in log.read_text().splitlines():
-            try:
-                line = json.loads(text)
-            except ValueError:
-                continue  # one torn line hides no lane's ask
+        for line in (piece for pieces in octo_handoffs.read(log) for piece in pieces):
             if isinstance(line, dict) and line.get("kind") == "gate":
                 gates[line.get("gate")] = line.get("event")
         asked = [str(gate) for gate, event in gates.items() if event == "asked"]

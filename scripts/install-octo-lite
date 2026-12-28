@@ -49,6 +49,17 @@ onboarding="$state_home/octo-lite/onboarding.toml"
 toml_str() { local s="${1//\\/\\\\}"; printf '"%s"' "${s//\"/\\\"}"; }
 toml_list() { local a out=""; for a; do out+=", $(toml_str "$a")"; done; printf '[%s]' "${out:2}"; }
 
+# The onboarding file's one lock, which every writer takes from its read to its
+# write, by `flock` on descriptor 9, and lets go of right after, so no child
+# keeps it (install.spec.html#install-onboarding). herdr-spawn holds it while
+# it runs the after-pull step and hands the step its descriptor, whose lock is
+# this run's too; any other run opens its own. Options go to flock.
+lock_onboarding() {
+  mkdir -p "$(dirname "$onboarding")"
+  [[ /proc/self/fd/9 -ef "$onboarding" ]] || exec 9<>"$onboarding"
+  flock "$@" 9
+}
+
 # A repository's operating model (install.spec.html#install-operating-model):
 # this one writer records the file's full path as the entry of the repository
 # whose clone holds it, or holds --project, the checkout herdr-spawn keeps a
@@ -61,9 +72,7 @@ if [[ -n "$operating_model" ]]; then
   repo="$("$root/scripts/octo-lite-state" --repo "${project:-$(dirname "$file")}")"
   [[ -n "$repo" ]] || { echo "install-octo-lite: ${project:-$file} is in no repository; nothing recorded" >&2; exit 65; }
   key="$(toml_str "$repo") = "
-  mkdir -p "$(dirname "$onboarding")"
-  exec 9<>"$onboarding"
-  flock 9
+  lock_onboarding
   text="" table=false put=false
   while IFS= read -r l || [[ -n "$l" ]]; do
     [[ "$l" != \[* ]] || table=false
@@ -80,8 +89,7 @@ fi
 # writer of the box's default, operating_model at the file's top level, removes
 # it, in place, under the same lock, every other line as found.
 if [[ "$clear_model" == true ]]; then
-  exec 9<>"$onboarding"
-  flock 9
+  lock_onboarding
   text="" top=true
   while IFS= read -r l || [[ -n "$l" ]]; do
     [[ "$l" != \[* ]] || top=false
@@ -127,7 +135,7 @@ act() {
 # starts as the run starts, where every call starts below, and runs beside the
 # rest, so the run takes about as long as its slowest call, never their sum
 # (install.spec.html#install-check-time). `call NAME COMMAND...` starts one, its
-# input empty and its error output kept with its output; `answer NAME` reads
+# input empty, no onboarding lock held, and its error output kept with its output; `answer NAME` reads
 # its exit status and output into status and said. Each program a call runs
 # goes through `bounded`, which stops it, with all it started, once it has run
 # `bound` seconds, early enough that the check still answers within its host's
@@ -138,7 +146,7 @@ bounded() { timeout -s KILL "$bound" "$@"; }
 declare -A calls=()
 call() {
   local fd
-  exec {fd}< <(status=0; said="$("${@:2}" 2>&1 </dev/null)" || status=$?; printf '%s\n%s' "$status" "$said")
+  exec {fd}< <(exec 9<&-; status=0; said="$("${@:2}" 2>&1 </dev/null)" || status=$?; printf '%s\n%s' "$status" "$said")
   calls[$1]=$fd
 }
 answer() { { IFS= read -r status; IFS= read -r -d '' said || true; } <&"${calls[$1]}"; }
@@ -619,12 +627,14 @@ for h in json.loads(sys.argv[1]).get("hosts", []):
               "online" if h.get("online") and h.get("remoteControlEnabled", True) else "offline", sep="\t")' "$@" 2>/dev/null || true
 }
 aside_record() {
+  lock_onboarding
   python3 - "$onboarding" "$1" "$2" <<'PY'
 import json, re, sys
 path, host, door = sys.argv[1:]
 text = re.sub(r"(?ms)^\[aside\]\n.*?(?=^\[|\Z)", "", open(path).read()).rstrip("\n")
 open(path, "w").write(f"{text}\n\n[aside]\nhost = {json.dumps(host)}\ndoor = {json.dumps(door)}\n")
 PY
+  exec 9<&-
 }
 # The setup task (aside.spec.html#aside-mac-setup), sent through the route,
 # whose instructions name the door key.
@@ -919,8 +929,11 @@ fi
 # there plus this run's, so a removed one drops only in the run whose prune
 # judged its links ours (#install-collision).
 # Written before any step that can stop the run, so a failing run is recorded
-# too and herdr-spawn runs it once per move. The file is rewritten in place:
-# herdr-spawn holds its lock while it runs the step.
+# too and herdr-spawn runs it once per move. The file is rewritten in place,
+# under its lock. A spawn started before this clone's pull holds that lock
+# without handing it down, waiting on this very run, so the wait is bounded
+# rather than hang that spawn and every later one.
+[[ "$check" == true ]] || lock_onboarding -w 60 || echo "onboarding file's lock not let go in 60s, written without it: $onboarding"
 mapfile -t checkouts < <(python3 -I -S -c 'import sys, tomllib
 d = tomllib.load(open(sys.argv[1], "rb"))
 print(*d.get("checkouts", []), sep="\n")' "$onboarding" 2>/dev/null)
@@ -929,7 +942,6 @@ if [[ "$check" != true ]]; then
   model="$(grep -m1 '^operating_model = ' "$onboarding" 2>/dev/null || true)"
   [[ -z "$model" ]] || model+=$'\n'
   [[ -z "$tables" ]] || tables=$'\n'"$tables"$'\n'
-  mkdir -p "$(dirname "$onboarding")"
   commit="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
   main="$main_root/scripts/install-octo-lite"
   kept=("$root")
@@ -940,6 +952,7 @@ if [[ "$check" != true ]]; then
     "$(toml_list "${main%/*}/octo-lite-lock" --queue "$state_home")" \
     "$(toml_list "$main" "${installer[@]:1}" --operating-model)" "$(toml_str "$commit")" "$(toml_list "${kept[@]}")" \
     "$model" "$tables" >"$onboarding"
+  exec 9<&-
   echo "onboarding done: $onboarding"
   [[ "$onboard" != true ]] || each_key onboard_key
 fi
@@ -997,54 +1010,12 @@ link_one() {
 }
 make_link() { mkdir -p "$(dirname "$2")" && ln -s "$1" "$2"; }
 
-# Known legacy octo-lite symlinks from earlier role/adapter names. One still
-# resolving into this repo is a leftover of ours; a dangling one is the prune's
-# below, which judges every dangling link by one rule. Any other file or link at
-# these exact paths is left untouched.
-legacy_links=(
-  ".codex/octo-lite-role-skills.json"
-  ".claude/agents/octo-lite-implementer.md"
-  ".claude/agents/octo-lite-reviewer.md"
-  ".codex/agents/octo-lite-implementer.toml"
-  ".codex/agents/octo-lite-reviewer.toml"
-  ".codex/agents/meta-operator.toml"
-  ".codex/agents/orchestrator.toml"
-  ".codex/agents/implementer.toml"
-  ".codex/agents/code-reviewer.toml"
-  ".codex/agents/qa-capture.toml"
-  ".codex/agents/qa-reviewer.toml"
-  ".codex/agents/reconciler.toml"
-  ".claude/agents/qa-capture.md"
-  ".claude/agents/qa-reviewer.md"
-  ".claude/agents/reconciler.md"
-  ".claude/agents/tdd-observer.md"
-  ".codex/octo-lite/roles.toml"
-  ".claude/octo-lite/roles.toml"
-  ".codex/octo-lite/roles"
-  ".claude/octo-lite/roles"
-  ".codex/octo-lite/workflows"
-  ".claude/octo-lite/workflows"
-  ".claude/skills/octo-lite-loop"
-  ".codex/skills/octo-lite-loop"
-  ".claude/skills/octo-lite-issue-shaper"
-  ".codex/skills/octo-lite-issue-shaper"
-  ".claude/skills/qa-evidence-capture"
-  ".codex/skills/qa-evidence-capture"
-)
-
-for legacy in "${legacy_links[@]}"; do
-  target="$prefix/$legacy"
-  if [[ -L "$target" && -e "$target" && "$(readlink -f "$target")" == "$root"/* ]]; then
-    act "leftover legacy link: $target" rm -f "$target"
-  fi
-done
-
 # A dangling link whose target was inside a clone of this repository, or a
 # checkout an install ran from, is ours: install prunes it, so linking
 # links its path again, and --check names it. Any other dangling link is
 # reported, not a problem, so on standard output, and left untouched
 # (install.spec.html#install-collision, #install-check). The prune walks every
-# directory the installer links into or a legacy link lies in.
+# directory the installer links into or an earlier one did.
 prune() { rm -rf "$1"; echo "pruned: $1"; }
 links=()
 for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" "$prefix/.gemini/config/skills" \
@@ -1268,7 +1239,8 @@ done
 # `Repo skills: a/skill, b/skill`, and they link from the given live main
 # checkout only. An existing link resolving anywhere else is stale: warn,
 # leave it, continue; a verifying run names it as a problem. Never repair it,
-# never link from another clone. An AGENTS.md it cannot read, the checkout gone
+# never link from another clone. One with the name of a skill octo-lite links,
+# its own or a pin, is a problem and never linked. An AGENTS.md it cannot read, the checkout gone
 # or without one, is one problem, and the run goes on.
 if [[ -n "$project" ]]; then
   repo_skills="$(sed -n '/^[-*[:space:]]*Repo skills:/{s///p;q;}' "$project/AGENTS.md" 2>/dev/null)" ||
@@ -1280,8 +1252,14 @@ if [[ -n "$project" ]]; then
     [[ -e "$source" ]] || {
       problem "missing source: $source" "correct its path on the Repo skills line of $project/AGENTS.md, then run $fix"
       continue; }
+    name="$(basename "$rel")"
+    if [[ -d "$root/skills/$name" || -d "$root/agents/skills/$name" || "$name" == "${stageshow##*/}" ]]; then
+      problem "project skill named as one of octo-lite's own, not linked: $source" \
+        "rename it in the project or take it off the Repo skills line of $project/AGENTS.md, then run $fix"
+      continue
+    fi
     for dir in .codex/skills .agents/skills .claude/skills .gemini/config/skills; do
-      target="$prefix/$dir/$(basename "$rel")"
+      target="$prefix/$dir/$name"
       move_aside "$target"
       if [[ -L "$target" && ! "$target" -ef "$source" ]]; then
         stale="stale link: $target -> $(readlink "$target") (not from $project)"

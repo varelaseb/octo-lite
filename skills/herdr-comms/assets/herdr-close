@@ -104,7 +104,7 @@ usage() {
        "[--agy-model MODEL] -- claude|codex|pi|agy" >&2
   exit 64
 }
-. "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE; name_ok, name_for; used, stale
+. "$here/herdr-claude-session" # ours ENVIRON [LINE], the caller's session membership; freed PANE; name_ok, name_for; agent_file; used, stale
 
 # Scratch folders are in the folder octo-lite-state gives them, or in the cache
 # one an earlier octo-lite used, each named as octo-lite-state names one.
@@ -116,8 +116,8 @@ scratched() { local root; for root in "${roots[@]}"; do [[ "$1" != "$root"/+([[:
 # once it closes or parks that agent, so no box restart brings it back.
 running="$("$here/../../../scripts/octo-lite-state")/running"
 unrecord() { rm -f -- "$running/$1"; }
-# Drops the agent file herdr-spawn generated for AGY agent $1.
-unagy() { rm -f -- "$HOME/.gemini/config/agents/octo-lite-$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)-$1.md"; }
+# Drops the file herdr-spawn generated for agent $1, whichever runtime it ran on.
+unfile() { rm -f -- "$(agent_file "$1" agy)" "$(agent_file "$1" codex)"; }
 
 # Folder or file $1 whole, folders made read-only included: each made writable
 # and enterable as find reaches it, never a file, whose mode every hard link to
@@ -333,6 +333,7 @@ if [[ "${1:-}" == --replace ]]; then
   agents="$old"$'\n'"$pane"
   halt replacement || exit 71
   freed "$pane"
+  [[ -z "$old" ]] || unfile "$old"
   # Never the caller's own model.
   env -u OCTO_LITE_OPERATING_MODEL -u OCTO_LITE_OPERATING_MODEL_HANDED \
     "$here/herdr-spawn" --pane "$pane" --name "$name" --role "$role" --cwd "$cwd" "${opts[@]}" -- "$runtime" || {
@@ -344,7 +345,6 @@ if [[ "${1:-}" == --replace ]]; then
     exit "$rc"; }
   # herdr-spawn wrote a Claude's or an AGY's record over the old one.
   [[ "$runtime" == @(claude|agy) ]] || unrecord "$pane"
-  [[ -z "$old" || ( "$runtime" == agy && "$name" == "$old" ) ]] || unagy "$old"
   for record in "${lanes[@]}"; do
     if grep -q '^runtime *=' "$record"; then sed -i "s/^runtime *=.*/runtime = \"$runtime\"/" "$record"
     else sed -i "\$aruntime = \"$runtime\"" "$record"; fi
@@ -424,7 +424,7 @@ herdr "${cmd[@]}" "$id" >/dev/null 2>&1 || rc=$?
 sweep "$tag=$id" tagged
 jq -r '.[]?.pane_id' <<<"$panes" 2>/dev/null | while IFS= read -r p; do unrecord "$p"; done
 while IFS= read -r a; do
-  [[ -z "$a" || "$a" == *:* ]] || unagy "$a"
+  [[ -z "$a" || "$a" == *:* ]] || unfile "$a"
 done <<<"$agents"
 exited
 # Each, unless a live process outside what it closed still uses it: one inside

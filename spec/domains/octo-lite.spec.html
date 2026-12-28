@@ -1381,7 +1381,8 @@ When Herdr does not list its panes, nothing is archived.
 A lane archived with work left reopens by moving its files back and starting its owner again under the lane's name.</p>
 <p data-anchor="octo-lane-record-handoffs">At each hand-off moment the owner appends one line to <code>&lt;lane record name&gt;.handoffs.jsonl</code> beside the lane record, per the <a href="#handoff-fields">hand-off field list</a>; only the owner writes the file, except the parked line for the owner itself, which the operator appends when it parks the owner, and a gate's answered line for an answer the fleet operator takes in (<a href="#handoff-kind-gate">gate line</a>).</p>
 <p data-anchor="handoff-lines-json" id="handoff-lines-json">Every line of a hand-off log is one JSON object, appended whole.
-A reader of hand-off logs skips a line that is not one, naming that log and the line's number once, so one bad line hides nothing else in its log and breaks no other lane.</p>
+A reader of hand-off logs skips a line that is not one, naming that log and the line's number once, so one bad line hides nothing else in its log and breaks no other lane.
+A line cut off before its end loses only itself: the line appended after it is read whole.</p>
 <figure data-anchor="handoff-fields" id="handoff-fields">
 <h3 data-anchor="handoff-fields-heading">Hand-off field list: one line per hand-off</h3>
 <p data-anchor="handoff-fields-common">Every line has <code>at</code>, an RFC 3339 UTC instant, and <code>kind</code>; <code>ticket</code> is the ticket key where one applies.</p>

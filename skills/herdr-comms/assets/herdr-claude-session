@@ -41,6 +41,29 @@ freed() { for _ in {1..60}; do herdr agent get "$1" >/dev/null 2>&1 || return 0;
 # reader: herdr-spawn --reload reads an ended session's role and goal by it,
 # last_goal a resumed session's goal.
 latest() { grep -F "\"type\":\"$2\"" "$1" 2>/dev/null | tail -1 || :; }
+# jq: taken_in is the text of the message a transcript record shows Claude took
+# in, a user record or the queued_command a running turn took one in by, a
+# peer's message and a background task's notice included; a tool's result and
+# what Claude writes itself, a skill's text, a hook's, or a compaction's
+# summary, are none. carries($m) is true of a text holding message $m, a slash
+# command as Claude records it, its name and args in tags. The one such reading:
+# herdr-say finds its message by it, herdr-spawn --reload what came after its
+# hand-over (herdr-transport.spec.html#transport-reload).
+taken_in='def taken_in:
+    if .type == "user" then select((.isMeta != true or (.origin.kind? // null) != null)
+        and .isCompactSummary != true and .isSidechain != true) | .message.content
+      elif .attachment.type? == "queued_command" then .attachment.prompt else empty end
+    | if type == "array" then select(all(.type != "tool_result")) | map(.text // "") | join("\n") else strings end;
+  def carries($m): type == "string" and (. as $s | contains($m) or
+    ([$m | capture("^(?<n>/\\S+)\\s*(?<a>[\\s\\S]*)") | "<command-name>\(.n)</command-name>", "<command-args>\(.a)</command-args>"]
+      | . != [] and all(. as $x | $s | contains($x))));
+'
+# jq: true of a row of AGY's queue, as herdr-screen gives it, that shows message
+# $m: a row may hold only the message's start, cut or wrapped. The one such
+# reading: herdr-say finds its message by it, herdr-spawn --reload any other.
+shows='def fold: gsub("\\s+"; " ") | ltrimstr(" ");
+  def shows($m): fold as $row | $row != "" and ($m | fold | startswith($row));
+'
 # The latest goal pane $1's Claude session ran under, met or not, or nothing
 # when Claude judged it failed or it had none: what an agent resumed from a
 # park or a restart is sent back (herdr-transport.spec.html
@@ -90,6 +113,17 @@ name_for() {
     ! name_ok "$1" "$n" || { echo "$n"; return; }
   done
   return 1
+}
+# The name of the file herdr-spawn generates to hand agent $1, on $2, agy or
+# codex, what it starts with, and that file's path: AGY's main-agent file, or
+# Codex's profile. herdr-spawn writes it, herdr-close removes it
+# (herdr-transport.spec.html#transport-spawn-bare).
+agent_key() { printf 'octo-lite-%s-%s' "$(printf '%s' "${HERDR_SESSION:-default}" | tr -c 'A-Za-z0-9_-' -)" "$1"; }
+agent_file() {
+  case "$2" in
+    agy) printf '%s\n' "$HOME/.gemini/config/agents/$(agent_key "$1").md" ;;
+    codex) printf '%s\n' "$HOME/.codex/$(agent_key "$1").config.toml" ;;
+  esac
 }
 # The folders live processes have as their working folder or TMPDIR, one per
 # line, each with its process's pid after a tab.

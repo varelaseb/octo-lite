@@ -23,7 +23,7 @@ UTC = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
 # (spec/domains/herdr-transport.spec.html#transport-native).
 REPORT_CONFIRM = (
     "Only a native send Claude reports delivered or timed out, or a `herdr-say` exit 0, confirms the send; "
-    "one Claude reports undelivered, or a later delivery notice says held, denied, or expired, goes by `herdr-say`; "
+    "one Claude reports undelivered, or a later delivery notice says denied or expired, goes by `herdr-say`; "
     "on exit 69, which `herdr-say` already re-sent for hours, send it no more; "
     "on any other exit, send it again, 3 sends in all."
 )

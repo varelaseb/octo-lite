@@ -110,6 +110,10 @@ exit 0
 
 PATCH = ".skillfile/patches/skills/stageshow/scripts/browser.mjs.patch"
 
+# The one file in scripts/ that is no command: the scripts beside it import it.
+# Any other must be linked, so one that loses its executable bit fails here.
+NO_COMMAND = {"octo_handoffs.py"}
+
 
 def browser_patch(line):
     """A real diff adding LINE to the stub's upstream browser.mjs."""
@@ -225,14 +229,25 @@ class PinnedInstallTest(CloneCase):
         self.assertEqual(status.stdout, "", "a skill folder must hold only its tracked files")
 
     def test_second_install_passes_as_the_first(self):
-        # spec/domains/install.spec.html#acceptance-install-again: each helper linked
+        # spec/domains/install.spec.html#acceptance-install-again: each command
+        # linked (#install-symlink), and nothing else in scripts/, such as the
+        # cache Python leaves there once a command imports the module.
         self.install()
-        self.install()
-        self.assert_skills_hold_only_tracked_files()
-        for helper in (self.clone / "scripts").iterdir():
-            with self.subTest(helper=helper.name):
-                self.assertEqual(os.path.realpath(self.prefix / ".local/bin" / helper.name),
-                                 os.path.realpath(helper))
+        self.maxDiff = None  # a failure names the file
+        scripts = self.clone / "scripts"
+        env = {k: v for k, v in self.env.items() if not k.startswith("PYTHON")}
+        subprocess.run(["python3", "-c", "import octo_handoffs"], cwd=scripts, env=env, check=True)
+        self.assertTrue((scripts / "__pycache__").is_dir(), "the import left no cache")
+        commands = {path.name for path in scripts.iterdir() if path.is_file()} - NO_COMMAND
+        for again in ((), ("--check",), ("--after-pull",)):
+            with self.subTest(run=again):
+                self.install(*again)
+                self.assert_skills_hold_only_tracked_files()
+                links = {link.name: os.path.realpath(link) for link in (self.prefix / ".local/bin").iterdir()}
+                self.assertEqual({name: to for name, to in links.items() if Path(to).parent == scripts},
+                                 {name: os.path.realpath(scripts / name) for name in commands})
+                status = run(["git", "-C", str(self.clone), "status", "--porcelain"], self.env)
+                self.assertEqual(status.stdout, "", "the clone must hold no changed or untracked file")
 
     def test_after_pull_removes_recorder_deps_left_in_its_folder(self):
         # spec/domains/install.spec.html#acceptance-after-pull-recorder-deps
@@ -517,13 +532,13 @@ class NoSkillfileTest(CloneCase):
 
     def test_check_names_every_problem_with_its_fix(self):
         self.run_installer()
-        leftover = self.prefix / ".claude/agents/qa-capture.md"
-        leftover.symlink_to(self.clone / "agents/role.md")
+        missing = self.prefix / ".claude/agents/role.md"
+        missing.unlink()
         r = self.run_installer("--check")
         self.assertEqual(r.returncode, 1, r.stderr)
         problems = [line for line in r.stderr.splitlines() if "; fix: " in line]
         self.assertEqual(problems, [
-            f"leftover legacy link: {leftover}; fix: {self.fix}",
+            f"missing link: {missing}; fix: {self.fix}",
             f"Stageshow not installed: skillfile not found; fix: {self.skillfile_fix}",
         ])
 

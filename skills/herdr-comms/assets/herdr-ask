@@ -52,5 +52,8 @@ if [[ -z "$sent" ]]; then
     { rc=$?; echo "herdr-ask: $lane: ask not sent (herdr-say exit $rc); no line appended" >&2; exit "$rc"; }
   sent=herdr-say
 fi
+# A last line cut off before its end keeps to itself (#handoff-lines-json).
+log="$state/lanes/$lane.handoffs.jsonl"
+[[ -z "$(tail -c1 "$log" 2>/dev/null)" ]] || echo >>"$log"
 jq -c --arg at "$(date -u +%FT%TZ)" --arg sent "$sent $pane" \
-  '. + {at: $at, kind: "gate", event: "asked", sent: $sent}' <<<"$fields" >>"$state/lanes/$lane.handoffs.jsonl"
+  '. + {at: $at, kind: "gate", event: "asked", sent: $sent}' <<<"$fields" >>"$log"

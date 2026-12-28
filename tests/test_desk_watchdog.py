@@ -182,6 +182,16 @@ class DeskWatchdogTest(WatchdogCase):
         self.assertEqual(out.count("sentry-triage-desk.handoffs.jsonl: line 2 is not a JSON object; skipped"), 1)
         self.assertEqual((box.replaced, box.started, box.said), ([], [], []))
 
+    def test_a_park_appended_after_a_cut_off_line_is_read_whole(self):
+        # octo-lite.spec.html#handoff-lines-json: the parked line lands on the
+        # cut-off one, which is named once.
+        self.desk(running=False, runtime="claude")
+        line = {"at": "2026-12-20T00:00:00Z", "kind": "parked", "pane": "w126:p2"}
+        self.log("sentry-triage-desk", '{"at": "2026-12-19T00' + json.dumps(line))
+        out = self.run_pass(FakeBox(up={"claude": True, "codex": True}))
+        self.assertIn("PARKED", out)
+        self.assertEqual(out.count("sentry-triage-desk.handoffs.jsonl: line 1 is not a JSON object; skipped"), 1)
+
     def test_a_stopped_desk_is_down_on_any_runtime_with_or_without_a_running_record(self):
         # acceptance-desk-stopped, acceptance-desk-stopped-agy: Herdr lists no
         # agent for a stopped one. Only a parked Claude desk has no running

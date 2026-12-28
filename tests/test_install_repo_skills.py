@@ -95,6 +95,28 @@ class InstallRepoSkillsTests(unittest.TestCase):
         self.assertEqual(named, problems(check))
         self.assertIn("version floors", check.stdout)
 
+    def test_a_declared_skill_named_as_octo_lites_own_is_one_problem_never_linked(self) -> None:
+        # spec/domains/install.spec.html#acceptance-repo-skills-named-alike:
+        # one of its own and one it pins, each fixed in words, never by moving
+        # octo-lite's aside.
+        line = "- Repo skills: skills/{}, tools/lint/house-style"
+        for name, own in (("commit", ROOT / "skills/commit"), ("tdd", ROOT / "agents/skills/tdd")):
+            with self.subTest(name=name):
+                source = self.checkout / "skills" / name
+                source.mkdir()
+                agents = self.checkout / "AGENTS.md"
+                agents.write_text(line.format(name) + "\n")
+                named = [f"project skill named as one of octo-lite's own, not linked: {source}; fix: rename it in the"
+                         f" project or take it off the Repo skills line of {agents}, then run"
+                         f" {install_command(INSTALLER, self.prefix, '--project', self.checkout)}"]
+                for mode in ((), ("--check",), ("--after-pull",)):
+                    self.assertEqual(named, problems(self._install(*mode, "--project", str(self.checkout))), mode)
+                for skill_dir in SKILL_DIRS:
+                    self.assertEqual(str(own), os.path.realpath(self.prefix / skill_dir / name))
+                agents.write_text("- Repo skills: tools/lint/house-style\n")
+                check = self._install("--check", "--project", str(self.checkout))
+                self.assertEqual([], problems(check), check.stderr)
+
     def _plant_stale(self) -> Path:
         stale = self.prefix / ".claude" / "skills" / "ui-rules"
         stale.parent.mkdir(parents=True, exist_ok=True)

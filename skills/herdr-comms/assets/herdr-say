@@ -78,26 +78,31 @@ set -euo pipefail
 
 usage() { echo "usage: herdr-say [--kind KIND] [--artifact REF] TARGET MESSAGE | --parked TARGET" >&2; }
 here="$(dirname "$(readlink -f "$0")")"
-. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale
+. "$here/herdr-claude-session" # HOME when unset, last_goal PANE, holder PANE, in_use, stale, taken_in, shows
 export PATH="$PATH:$HOME/.local/bin" # a job's may lack it, where Herdr installs
 
 # The latest parked line naming TARGET by pane or name. A line without name is
 # the lane owner: the lane's name, its log's stem. Each log is read on its own
 # and numbered by its own lines, so a line cut off before its newline is named
-# by its number and joins no line of the next log. Each line that is not one
-# JSON object is named once on stderr and skipped, so it hides nothing else.
+# by its number and joins no line of the next log. A line appended after one so
+# cut lands on it, so a line that is not one JSON object is read in pieces, each
+# from where a hand-off object begins, `{"at"`, which a string in one only holds
+# escaped. A line with a piece still no JSON object is named once on stderr and
+# that piece skipped, so it hides nothing else.
 parked() {
   local log out logs=("$("$here/../../../scripts/octo-lite-state")"/lanes/*.handoffs.jsonl)
   [[ -f "${logs[0]}" ]] || return 1
   out="$(for log in "${logs[@]}"; do
-    jq -nRr --arg log "$log" '[inputs] | to_entries[] | (.value | try fromjson catch null) as $o
-      | if $o | type == "object"
-        then $o | .lane = ($log | split("/") | last | rtrimstr(".handoffs.jsonl")) | tojson
-        else "herdr-say: \($log): line \(.key + 1) is not a JSON object; skipped" end' "$log"
+    jq -nRr --arg log "$log" --arg t "$1" 'def object: (try fromjson catch null) | objects;
+      [inputs] | to_entries[] | .key as $n
+      | [.value | object // (split("{\"at\"") | (.[0] | select(. != "")), (.[1:][] | "{\"at\"" + .) | object // false)]
+      | (.[] | objects | .lane = ($log | split("/") | last | rtrimstr(".handoffs.jsonl"))
+          | select(.kind == "parked") | .name //= .lane | select(.pane == $t or .name == $t) | tojson),
+        (if . != [] and all(type == "object") then empty
+         else "herdr-say: \($log): line \($n + 1) is not a JSON object; skipped" end)' "$log"
   done)"
   sed -n '/^herdr-say: /p' <<<"$out" >&2
-  grep '^{' <<<"$out" | jq -sc --arg t "$1" '[.[] | select(.kind == "parked") | .name //= .lane
-    | select(.pane == $t or .name == $t)] | sort_by(.at) | last // empty' | grep .
+  grep '^{' <<<"$out" | jq -sc 'sort_by(.at) | last // empty' | grep .
 }
 
 while (($#)); do
@@ -164,12 +169,9 @@ others_text() {
     def bare: gsub("\\s"; ""); .unsent // "" | bare as $t
     | ($m | bare | contains($t)) or ($t | test("^\\[Pastedtext#[^\\]]*\\]$")) | not' >/dev/null
 }
-# True when an AGY agent's screen shows the message queued: a row of its queue
-# may show only the message's start, cut or wrapped.
+# True when an AGY agent's screen shows the message queued.
 queued() {
-  "$here/herdr-screen" "$name" 2>/dev/null | jq -e --arg m "$message" '
-    def fold: gsub("\\s+"; " ") | ltrimstr(" ");
-    ($m | fold) as $m | any(.queued[] | fold; . != "" and (. as $row | $m | startswith($row)))' >/dev/null
+  "$here/herdr-screen" "$name" 2>/dev/null | jq -e --arg m "$message" "$shows"'any(.queued[]; shows($m))' >/dev/null
 }
 taken() { local r; r="$(reply "$pane")" && [[ "$r" != '"queued"' ]]; }
 # The last send's reply in the transcript of pane $1's Claude session: the
@@ -190,14 +192,11 @@ reply() {
   local transcript="" r n=0
   while ((n < 10)); do
     [[ -n "$transcript" ]] || transcript="$("$here/herdr-claude-session" "$1" | jq -r '.transcript // empty')" || return 1
-    r="$(tail -n 100 "$transcript" 2>/dev/null | jq -cn --arg at "$at" --arg m "$message" '
-      ($m | [capture("^(?<n>/\\S+)\\s*(?<a>[\\s\\S]*)") | "<command-name>\(.n)</command-name>", "<command-args>\(.a)</command-args>"]) as $cmd
-      | def carries: type == "string" and (contains($m) or $cmd != [] and (. as $s | all($cmd[]; . as $x | $s | contains($x))));
+    r="$(tail -n 100 "$transcript" 2>/dev/null | jq -cn --arg at "$at" --arg m "$message" "$taken_in"'
       [inputs | select(.timestamp >= $at)] as $t
-      | ($t | map(.type == "user" and (.message.content | carries)
-          or .attachment.type == "queued_command" and (.attachment.prompt | carries)) | index(true)) as $i
+      | ($t | map(any(taken_in; carries($m))) | index(true)) as $i
       | if $i then first($t[$i:][] | select(.type == "assistant" and .isSidechain == false)) // "taken"
-        elif any($t[]; .operation == "enqueue" and (.content | carries)) then "queued" else empty end' 2>/dev/null)"
+        elif any($t[]; .operation == "enqueue" and (.content | carries($m))) then "queued" else empty end' 2>/dev/null)"
     case "$r" in
       '"queued"') herdr agent get "$1" 2>/dev/null |
           jq -e '.result.agent.agent_status | IN("working", "blocked")' >/dev/null || n=$((n + 1)) ;;
