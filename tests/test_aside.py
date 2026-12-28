@@ -425,31 +425,24 @@ echo '{agent}'
         self.assertIn("the route could not stop it", out)
 
     def test_closing_the_tab_of_a_route_told_to_end_breaks_no_stop(self) -> None:
-        # #aside-route-ended: Herdr's close of the tab hangs up the route's
-        # terminal, and herdr-close then ends every process the tab tags, while
-        # the stop the hangup started still runs
+        # #aside-route-ended: herdr-close ends every process its tab tags, and
+        # a hangup of the route's terminal may come first
         self.cloned()
         self.stub_file("runs", "-1")
         self.stub_file("stop-waits", "")
         self.in_herdr("wL:p2", "ann9-label", f"test-{uuid.uuid4().hex}")
+        (self.tmp / "herdr-bin/herdr").write_text("#!/bin/sh\necho '{}'\n")  # its close succeeds
         tab = f"wL:t-{uuid.uuid4().hex}"
         closer = {**self.env, "TMPDIR": str(self.tmp), "HERDR_PANE_ID": "wL:p9", "HERDR_TAB_ID": "wL:t9",
                   "PATH": f"{self.tmp / 'herdr-bin'}:{os.environ['PATH']}"}  # the box's own jq
         self.env.update(HERDR_TAB_ID=tab, HERDR_WORKSPACE_ID="wL")
         p = self.started_route()
         p.stderr.readline()
-        (self.tmp / "herdr-bin/herdr").write_text(f"""#!/bin/sh
-echo '{{}}'
-[ "$1 $2" = "tab close" ] || exit 0
-kill -HUP {p.pid}
-until [ -e {self.stub}/stopping ]; do sleep 0.05; done
-""")
-        closing = subprocess.Popen([str(ROOT / "skills/herdr-comms/assets/herdr-close"), tab], env=closer,
-                                   stdout=subprocess.PIPE, text=True)
-        self.addCleanup(lambda: (closing.kill(), closing.communicate()))
+        p.send_signal(signal.SIGHUP)
         progress.progressing(p, (self.stub / "stopping").exists, "the route never stopped its task")
-        progress.ended(closing, "the close never ended")
-        self.assertEqual(json.loads(closing.stdout.read())["close_rc"], 0)
+        r = subprocess.run([str(ROOT / "skills/herdr-comms/assets/herdr-close"), tab], env=closer,
+                           capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout)["close_rc"], 0, r.stderr)
         self.stub_file("stop", "")
         out, err = self.ended(p)
         self.assertEqual(p.returncode, 128 + signal.SIGHUP, out + err)
