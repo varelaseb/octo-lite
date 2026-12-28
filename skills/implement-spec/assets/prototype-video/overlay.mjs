@@ -69,7 +69,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
 
   let state = null
   let mark = null // the mark of the press down now
-  let item = null // the item a drag lifts, drawn from its first dragover, and where under the pointer it was taken up
+  let item = null // the item a drag lifts, drawn from its first dragenter, and where under the pointer it was taken up
   const ringAt = (x, y) => {
     const el = document.createElement('div')
     el.className = 'mark'
@@ -129,8 +129,10 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
   const follow = e => state && move(e.clientX, e.clientY)
   if (touch) addEventListener('touchmove', e => follow(e.touches[0]), options)
   else addEventListener('mousemove', follow, options)
-  // A drag the page refuses, by preventing its dragstart, sends no dragover, so its item is never drawn.
-  addEventListener('dragover', e => {
+  addEventListener('dragover', follow, options)
+  // A drag opens with a dragenter, the one event sent when a single move carries it all the way; one the page refuses, by
+  // preventing its dragstart, sends none, so its item is never drawn.
+  addEventListener('dragenter', e => {
     // Under the mark and the cursor.
     if (item && !item.el.parentNode) root.insertBefore(item.el, root.querySelector('.beat').nextSibling)
     follow(e)
