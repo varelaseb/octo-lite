@@ -85,6 +85,10 @@ UNNICED = unittest.skipIf(os.getpriority(os.PRIO_PROCESS, 0) > 10, "this run's o
 # before the lock knows its job, PREFIX.job getting the job's pid: INT, a
 # Ctrl-C, reaches the lock's process group, as at a terminal, once the job says
 # it runs in PREFIX.ran; TERM, a stop, the lock alone, as kill sends it, at once.
+# Where TEST_GONE is set, "FILE PREFIX", the job's scope goes between the lock's
+# open of the scope's FILE and its read or write of it, which so meets the
+# kernel's own ENODEV: FILE is opened while the scope surely stands, as the lock
+# first reads the scope, and handed over once the scope is gone, PREFIX.gone made.
 BOX = """
 import os, sys, time
 from importlib.machinery import SourceFileLoader
@@ -111,6 +115,23 @@ if "TEST_START" in os.environ:
         os.kill(0 if sig == "INT" else os.getpid(), signal.Signals["SIG" + sig])
         return job
     lock.subprocess = types.SimpleNamespace(**{**vars(subprocess), "Popen": started})  # the job's alone
+if "TEST_GONE" in os.environ:
+    import contextlib, io
+    name, prefix = os.environ["TEST_GONE"].split(" ", 1)
+    early = []
+    def opened(path, *args, **kwargs):
+        folder, _, file = str(path).rpartition("/")
+        if file == "memory.events":
+            early.append(open(f"{folder}/{name}", "w" if name == "cgroup.kill" else "r"))
+        if file != name:
+            return open(path, *args, **kwargs)
+        with contextlib.suppress(OSError), open(f"{folder}/cgroup.kill", "w") as kill:  # the lock may have ended it
+            kill.write("1")
+        while os.path.exists(folder):
+            time.sleep(0.02)
+        Path(prefix + ".gone").touch()
+        return early.pop()
+    io.open = opened  # as pathlib opens each file
 real, pin = os.cpu_count(), os.sched_setaffinity
 os.sched_setaffinity = lambda pid, ids: pin(pid, {i % real for i in ids})
 sys.exit(lock.main(sys.argv[4:]))
@@ -298,6 +319,11 @@ class BoxLockCase(unittest.TestCase):
     def end(self, name: str) -> None:
         (self.tmp / f"{name}.end").touch()
 
+    def assert_ended(self, name: str, code: int, why: str = "as its job ended") -> None:
+        """name's lock ends with code, else its output, a crash's traceback too, is told."""
+        ended = progress.ended(self.jobs[name])
+        self.assertEqual(ended, code, f"{why}\n{(self.tmp / f'{name}.out').read_text()}")
+
     def ran(self, *names: str) -> list[str]:
         return [name for name in names if (self.tmp / f"{name}.ran").exists()]
 
@@ -454,7 +480,7 @@ class CoresTest(BoxLockCase):
         # #acceptance-lock-result, on this machine's own CPUs and memory
         run = subprocess.run([str(LOCK), "sh", "-c", "echo out; echo err >&2; exit 3"],
                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
-        self.assertEqual(run.returncode, 3)
+        self.assertEqual(run.returncode, 3, run.stderr)
         self.assertEqual(run.stdout, "out\n")
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{MAYBE_UNHELD}err\n\Z")
 
@@ -512,7 +538,8 @@ class CoresTest(BoxLockCase):
             inner = shlex.join(self.boxed(f"{held}-inner", job=NICE))
             run = progress.run(self.boxed(f"{held}-outer", job=f"{NICE} && {inner}"), env=env, cwd=self.tmp)
             self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(progress.ended(self.old("old", shlex.join(self.boxed("old-inner", job=NICE)))), 0)
+        self.old("old", shlex.join(self.boxed("old-inner", job=NICE)))
+        self.assert_ended("old", 0)
         jobs = ("held-outer", "held-inner", "unheld-outer", "unheld-inner", "old-inner")
         self.assertEqual({job: self.read(job, "nice").split() for job in jobs},
                          {job: ["19", "19"] for job in jobs})
@@ -643,6 +670,18 @@ class LimitTest(BoxLockCase):
         out = self.held("mine")
         self.assertEqual(lock.returncode, 3, out)  # as its command ended
         self.assertRegex(out, rf"\ngrew 137\n{REACHED.pattern}\Z")
+
+    def test_a_scope_gone_as_the_lock_reads_or_ends_it_leaves_the_jobs_own_end(self):
+        # #lock-recipe, #lock-close: at each file of the scope the lock opens
+        # once the job ended, the scope goes before it reads or writes it
+        for file, end, code in (("memory.events", "exit 0", 0), ("cgroup.kill", "exit 3", 3),
+                                ("cgroup.events", "kill -KILL $$", -signal.SIGKILL)):
+            with self.subTest(file=file):
+                self.env["TEST_GONE"] = f"{file} {self.tmp / file}"
+                self.start(file, job=end)
+                self.held(file)
+                self.assert_ended(file, code)
+                self.assertTrue((self.tmp / f"{file}.gone").exists(), "the scope went as the lock opened the file")
 
     def test_a_box_that_cannot_hold_a_limit_runs_the_job_and_says_why(self):
         # #acceptance-lock-limit-none: no user service manager to reach
@@ -783,7 +822,7 @@ class LimitTest(BoxLockCase):
         self.holds("mine")
         service = self.service("mine")
         self.jobs["mine"].send_signal(signal.SIGTERM)
-        self.assertEqual(progress.ended(self.jobs["mine"]), -signal.SIGTERM, "as its job, ended by the stop")
+        self.assert_ended("mine", -signal.SIGTERM, "as its job, ended by the stop")
         self.assertFalse(alive(service), "the service ends with the job")
 
     def test_a_job_cut_at_its_time_limit_ends_whole_a_service_its_test_started_included(self):
@@ -796,7 +835,7 @@ class LimitTest(BoxLockCase):
         self.holds("mine")
         service = self.service("mine")
         os.kill(int(self.read("mine", "timeout")), signal.SIGALRM)
-        self.assertEqual(progress.ended(self.jobs["mine"]), 124, "as its job, cut")
+        self.assert_ended("mine", 124, "as its job, cut")
         self.assertFalse(alive(service), "the service ends with the job")
 
     def test_a_browser_the_job_starts_runs_held_to_its_limit_and_ends_with_it(self):
@@ -832,7 +871,7 @@ class LimitTest(BoxLockCase):
         self.spawn("mine", [*scope, *self.boxed("mine", "--cores", "4", cpus=4)], cwd=self.tmp)
         self.wait_on("mine", "heavy-line.lock")
         self.end("other")  # the CPUs come free
-        self.assertEqual(progress.ended(self.jobs["mine"]), -signal.SIGTERM, "as its job, ended by the stop")
+        self.assert_ended("mine", -signal.SIGTERM, "as its job, ended by the stop")
         self.assertFalse(alive(int(self.read("mine", "job"))), "no process of the job runs")
 
     def test_a_stop_as_the_job_starts_leaves_no_process_of_it_held_to_a_limit(self):
@@ -896,7 +935,7 @@ class MergeTest(BoxLockCase):
         self.assert_waits("merge")
         self.assertIsNone(running.poll(), "the running job still runs")
         self.end("running")
-        self.assertEqual(progress.ended(running), 0)
+        self.assert_ended("running", 0)
         self.wait_ran("merge")
 
 
@@ -998,7 +1037,7 @@ class UpdateTest(BoxLockCase):
         for name, proc in running.items():
             self.assertIsNone(proc.poll(), f"{name} still runs")
             self.end(name)
-            self.assertEqual(progress.ended(proc), 0)
+            self.assert_ended(name, 0)
         self.wait_ran("first")
         self.assert_wait("behind", "after", ran=0)
         self.end("first")
@@ -1215,7 +1254,7 @@ class HeadTest(BoxLockCase):
         self.assert_waits("mine")
         head = self.commit(folder)
         self.end("other")
-        self.assertEqual(progress.ended(self.jobs["mine"]), 0)
+        self.assert_ended("mine", 0)
         self.assertRegex(self.read("mine", "out") + "\n",
                          rf"\nocto-lite-lock: runs on commit {head}, lined up on commit {lined}\n{MAYBE_UNHELD}ran\n")
 
@@ -1243,7 +1282,8 @@ class AliasTest(BoxLockCase):
                                                  stdout=out, stderr=err, env=self.env, cwd=self.tmp)
         self.assert_waits("mine")
         self.end("other")
-        self.assertEqual((progress.ended(self.jobs["mine"]), self.read("mine", "stdout")), (0, "added 3 packages"))
+        self.assert_ended("mine", 0)
+        self.assertEqual(self.read("mine", "stdout"), "added 3 packages")
         self.assertRegex(self.read("mine", "out") + "\n", rf"\A(?:{STANDING.pattern})*{WAIT.pattern}{MAYBE_UNHELD}\Z")
 
 
@@ -1273,7 +1313,8 @@ class OldWayTest(BoxLockCase):
         commands = (LOCK, ALIAS)
         inner = " && ".join(shlex.join(self.boxed(command.name, job=RECORD, command=command))
                             for command in commands)
-        self.assertEqual(progress.ended(self.old("old", inner)), 0)
+        self.old("old", inner)
+        self.assert_ended("old", 0)
         cpus = min(4, len(os.sched_getaffinity(0)))
         for command in commands:
             with self.subTest(command=command.name):
@@ -1451,7 +1492,7 @@ class SignalTest(BoxLockCase):
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_ran("job")
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C, to the command's process group
-        self.assertEqual(progress.ended(proc), 5)
+        self.assert_ended("job", 5)
         self.assertTrue((self.tmp / "job.cleaned").exists(), "the job finished its cleanup")
         self.assertNotIn("Traceback", (self.tmp / "job.out").read_text())
 
@@ -1465,7 +1506,7 @@ class SignalTest(BoxLockCase):
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_ran("job")
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C, to the script's process group
-        self.assertEqual(progress.ended(proc), -signal.SIGINT)
+        self.assert_ended("job", -signal.SIGINT)
         self.assertNotIn("second-ran", (self.tmp / "job.out").read_text())
 
     def test_a_ctrl_c_as_the_job_starts_is_the_jobs_to_end_on(self):
@@ -1488,7 +1529,7 @@ class SignalTest(BoxLockCase):
         command by it too (#lock-recipe: ends as the job ended)."""
         run = subprocess.run([str(LOCK), "sh", "-c", f"kill -{int(sig)} $$"],
                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
-        self.assertEqual(run.returncode, -sig)
+        self.assertEqual(run.returncode, -sig, run.stderr)
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{MAYBE_UNHELD}\Z")
 
     def test_a_job_killed_by_sigkill_kills_the_command_by_it_too(self):

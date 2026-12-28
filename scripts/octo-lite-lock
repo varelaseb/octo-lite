@@ -87,6 +87,8 @@ each in line in its turn. It reads those records as a waiting job does, taking
 no lock and creating no file (#lock-queue-read-only), and exits 0.
 """
 
+import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -440,22 +442,30 @@ def cgroup(pid: int | str) -> str:
     return re.search(r"^0::(.*)$", Path(f"/proc/{pid}/cgroup").read_text(), re.M)[1]
 
 
+@contextlib.contextmanager
+def unless_gone():
+    """Run its block, ended early where a scope it reads or writes is gone with
+    its last process: a file of it missing, or, opened before, no device."""
+    try:
+        yield
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ENODEV):
+            raise
+
+
 def events(scope: str, kind: str) -> dict[str, str]:
     """scope's events of kind, cgroup or memory, as it counts them now, none
     once it is gone with its last process."""
-    try:
+    with unless_gone():
         return dict(line.split() for line in Path(f"/sys/fs/cgroup{scope}/{kind}.events").read_text().splitlines())
-    except FileNotFoundError:
-        return {}
+    return {}
 
 
 def whole(scope: str) -> None:
     """End every process of the job's scope, one that left the job's process
     group or session too, and return once none runs (#lock-close)."""
-    try:
+    with unless_gone():
         Path(f"/sys/fs/cgroup{scope}/cgroup.kill").write_text("1")
-    except FileNotFoundError:  # gone with its last process
-        return
     while events(scope, "cgroup").get("populated") == "1":
         time.sleep(0.01)
 
