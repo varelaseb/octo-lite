@@ -86,6 +86,10 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     animation.currentTime = since
     animation.finished.then(() => el.remove())
   }
+  const drop = () => {
+    item?.el.remove()
+    item = null
+  }
   const move = (x, y) => {
     mount()
     state.x = x
@@ -113,6 +117,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
       own(at.firstChild, [{ transform: 'scale(0.7)' }, { transform: 'scale(1)' }],
         { duration: MARK.grow, easing: 'ease-out', fill: 'forwards' }).currentTime = state.down
     } else if (state.down === null && mark) {
+      drop() // a page that drew its item anew on the drop tells the window of no dragend
       mark.remove()
       mark = null
       fade(state.lifted.x, state.lifted.y, state.lifted.since)
@@ -143,10 +148,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     item = { el, dx: clientX - box.left, dy: clientY - box.top }
     move(state.x, state.y)
   }, options)
-  addEventListener('dragend', () => {
-    item?.el.remove()
-    item = null
-  }, options)
+  addEventListener('dragend', drop, options)
   addEventListener('octo-lite-recorder', e => draw(e.detail), options)
   addEventListener('toggle', e => {
     if (e.target !== host && e.newState === 'open' && host.isConnected) {
