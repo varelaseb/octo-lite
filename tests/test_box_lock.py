@@ -3,7 +3,7 @@ for, in line, merge-path jobs first, short jobs beside them, while each
 one's share of memory is free, tells a waiting job its place, the jobs
 ahead of it, and what it waits on, tells a job the commit it starts on,
 pins each job to its CPUs and tells it their count, runs it at the lowest
-CPU priority, holds each job to its memory limit, a browser it starts
+CPU priority, a merge-path job above it, holds each job to its memory limit, a browser it starts
 too, passes a stop on to its job and leaves a Ctrl-C to it however soon
 either lands, ends a job held to a limit that does not succeed whole,
 runs a nested job at once on its outer job's CPUs under its limit,
@@ -74,6 +74,9 @@ MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside 
 SCOPED = ["systemd-run", "--user", "--scope", "--quiet", "--"]
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
 REAL = os.cpu_count()
+# Marks a test of a merge-path job's own priority, which no job started from a
+# lower one reaches, as when this suite itself runs by the test-run recipe.
+UNNICED = unittest.skipIf(os.getpriority(os.PRIO_PROCESS, 0) > 10, "this run's own CPU priority is below a merge-path job's")
 # The lock run on a box of argv[2] CPUs with the free memory in meminfo file
 # argv[3], each fake CPU pinned as a real one, CPU i as i modulo the machine's,
 # its kernel's log at TEST_KMSG where that is set, and its clock read ahead by
@@ -513,6 +516,28 @@ class CoresTest(BoxLockCase):
         jobs = ("held-outer", "held-inner", "unheld-outer", "unheld-inner", "old-inner")
         self.assertEqual({job: self.read(job, "nice").split() for job in jobs},
                          {job: ["19", "19"] for job in jobs})
+
+    @UNNICED
+    def test_a_merge_path_job_what_it_starts_and_a_job_inside_it_run_above_every_other_heavy_job(self):
+        # #acceptance-lock-merge-share, #lock-nested, #lock-old: a merge-path
+        # job and a heavy job inside it, then a merge-path job inside an old
+        # job, each with a process it starts, at nice 10; one inside a job not
+        # merge-path keeps that job's 19
+        for outer, *ask in (("merge", "--merge"), ("other",)):
+            inner = shlex.join(self.boxed(f"{outer}-inner", *(() if ask else ("--merge",)), job=NICE))
+            run = progress.run(self.boxed(f"{outer}-outer", *ask, job=f"{NICE} && {inner}"), env=self.env, cwd=self.tmp)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        old = self.old("old", shlex.join(self.boxed("old-inner", "--merge", job=NICE)))
+        self.assertEqual(progress.ended(old), 0)
+        nices = {"merge-outer": "10", "merge-inner": "10", "old-inner": "10", "other-outer": "19", "other-inner": "19"}
+        self.assertEqual({job: self.read(job, "nice").split() for job in nices},
+                         {job: [nice, nice] for job, nice in nices.items()})
+
+    def test_a_merge_path_job_started_at_a_lower_priority_keeps_it(self):
+        # #lock-merge-share: started at nice 19, which it cannot raise
+        run = progress.run(["nice", "-n", "19", *self.boxed("merge", "--merge", job=NICE)], env=self.env, cwd=self.tmp)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.read("merge", "nice").split(), ["19", "19"])
 
 
 class LimitTest(BoxLockCase):

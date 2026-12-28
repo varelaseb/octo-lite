@@ -3,7 +3,8 @@ own record, by the one recipe the every-role part states
 (spec/domains/octo-lite.spec.html#roles-test-run): run here exactly as
 agents/parts/every-role.md writes it, its placeholders filled, on a command
 that never finishes, alone and under the box lock (#acceptance-test-run-ends,
-#acceptance-test-run-stop, #acceptance-test-run-stop-lock). The lock is this
+#acceptance-test-run-stop, #acceptance-test-run-stop-lock,
+#acceptance-test-run-yield). The lock is this
 checkout's, on a faked box as tests/test_box_lock.py fakes one."""
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import unittest
 from pathlib import Path
 
 from tests import progress
-from tests.test_box_lock import BOX, LOCK, alive
+from tests.test_box_lock import BOX, LOCK, UNNICED, alive
 
 ROOT = Path(__file__).resolve().parents[1]
 PART = ROOT / "agents/parts/every-role.md"
@@ -61,10 +62,10 @@ class Recipe(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         # The part's rule, as its code: the folder it makes, a test run, a
-        # heavy job's lock put before its limit, and the stop.
+        # heavy job's lock put before its limit, in place of nice, and the stop.
         self.mkdir, run, heavy, self.stop = spans("#roles-test-run", "mkdir ", "setsid ", "exec octo-lite-lock ", "kill ")
-        limited = heavy.replace("octo-lite-lock [asks] ", "")
-        self.assertIn(limited, run, "the heavy job puts the lock before the run's own limit")
+        limited = heavy.replace("octo-lite-lock [asks] ", "nice -n 19 ")
+        self.assertIn(limited, run, "the heavy job puts the lock, which sets its own priority, in place of the run's")
         self.runs = {False: run, True: run.replace(limited, heavy)}
         # this checkout's lock, on a box of CPUS CPUs and 64 GB, 62 GB free
         meminfo = self.tmp / "meminfo"
@@ -157,6 +158,15 @@ class RecipeTest(Recipe):
 
     def test_a_heavy_run_stopped_through_its_file_ends_while_the_same_command_runs_on(self):
         self.stops_alone(heavy=True)
+
+    @UNNICED
+    def test_every_process_of_a_run_outside_the_lock_runs_below_a_merge_path_suite(self):
+        # #acceptance-test-run-yield
+        _, mine = self.start("mine", "1h", False)
+        _, suite = self.start("suite", "1h", True, asks="--merge")
+        run, merge = ({os.getpriority(os.PRIO_PROCESS, pid) for pid in session(self.ran(folder)[0])}
+                      for folder in (mine, suite))
+        self.assertEqual((run, merge), ({19}, {10}))
 
 
 if __name__ == "__main__":
