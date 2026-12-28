@@ -2,8 +2,8 @@
 
 ## Repository Role
 
-This repository is the source for the local octo-lite Codex personalization.
-octo-lite installs into the user's Codex profile and operates on separate
+This repository is the source of octo-lite: agent roles, skills, and commands
+installed into the user's Claude and Codex profiles, which operate on separate
 target repositories.
 
 ## Design Frame (operator ruling 2026-07-27)
@@ -60,7 +60,7 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
 ## Target Spec Format Capability
 
 - Spec format: spec-chat
-- Canonical spec paths: spec/domains/octo-lite.spec.html, spec/domains/herdr-transport.spec.html, spec/domains/install.spec.html, spec/domains/command-time.spec.html, spec/domains/box-lock.spec.html, spec/domains/disk.spec.html, spec/domains/aside.spec.html
+- Canonical spec paths: spec/domains/octo-lite.spec.html, spec/domains/herdr-transport.spec.html, spec/domains/install.spec.html, spec/domains/command-time.spec.html, spec/domains/box-lock.spec.html, spec/domains/disk.spec.html, spec/domains/memory.spec.html, spec/domains/aside.spec.html
 - Canonical ADR paths: spec/adr/0006-tdd-skill-vendoring.spec.html, spec/adr/0007-herdr-ticket-graph-delivery.spec.html
 - octo-lite's own canonical specifications and ADRs use native spec-chat
   `*.spec.html` documents under `spec/`.
@@ -89,6 +89,11 @@ model (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`).
 
 - Check Markdown and TOML syntax after edits.
 - Run `python3 -m unittest tests.test_herdr` after changing the Herdr wrappers.
+- The full suite is CI's, once, on the PR. Where CI does not run, it runs on the
+  box in a clone at the head, as a heavy job
+  (`spec/domains/octo-lite.spec.html#roles-load`), by the steps of
+  `.github/workflows/ci.yml`:
+  `sh -c 'scripts/install-octo-lite --prefix "$(mktemp -d)" && python3 -m unittest discover -s tests'`.
 - Tests wait on state, never the clock:
   `spec/domains/octo-lite.spec.html#acceptance-test-wait-rule`.
 - The suite drives the round video recorder in a browser: once per clone, run

@@ -18,9 +18,10 @@ naming it, with the door key alone (IdentitiesOnly), so Aside remembers nothing
 of a box or an agent and never reaches a box with another key. After the header
 come Aside's standing rules (aside.spec.html#aside-rules): octo-lite's Aside
 part, agents/parts/aside.md in the clone the route runs from, then the box's
-entries, the browser agent section, as README's Aside section bounds it, of the
-operating model $OCTO_LITE_OPERATING_MODEL names, the one herdr-spawn handed the
-sender, read as main last fetched holds it (octo-lite-state --model); with no such model or section, a line saying the box names none. Then
+entries (aside.spec.html#aside-rules-entries), the section under the Markdown
+heading `Browser agent`, at any level, through the next heading of its level or
+above, of the operating model $OCTO_LITE_OPERATING_MODEL names, the one
+herdr-spawn handed the sender, read as main last fetched holds it (octo-lite-state --model); with no such model or section, a line saying the box names none. Then
 the message. It asks Aside to end its answer with a verdict line: `Done`,
 `Question: <question>` for a fact only the sender has, or `Not done: <why>`.
 

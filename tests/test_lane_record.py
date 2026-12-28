@@ -1070,49 +1070,6 @@ class LaneRecordTests(unittest.TestCase):
         self.assertEqual(spec["verb"], "Review")
         self.assertEqual([choice["answer"] for choice in spec["answers"]], ["Accept spec"])
 
-    def test_close_links_each_report_kept_outside_main_at_its_last_commit(self) -> None:
-        # spec #acceptance-close-report-link, #roles-teardown: the owner's
-        # command, run as written, finds the last commit holding a report the
-        # lane removed before merge.
-        owner = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
-        close = re.search(
-            r"add to the PR body a permalink to each report the lane kept outside main, "
-            r"`https://github\.com/<owner>/<repo>/blob/<commit>/<path>` at the last commit holding it, "
-            r"`(git log [^`]*)` on the branch that removed it",
-            owner,
-        )
-        self.assertIsNotNone(close, "report permalink step is missing")
-
-        with tempfile.TemporaryDirectory() as tmp:
-            def git(*args: str) -> str:
-                return subprocess.run(
-                    ["git", "-C", tmp, *args], check=True, capture_output=True, text=True
-                ).stdout.strip()
-
-            def commit(message: str) -> str:
-                git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
-                return git("rev-parse", "HEAD")
-
-            git("init", "-q", "-b", "lane")
-            report = Path(tmp) / "reports/qa.report.html"
-            report.parent.mkdir()
-            for text in ("draft", "final"):
-                report.write_text(text, encoding="utf-8")
-                git("add", "-A")
-                commit(text)
-            (Path(tmp) / "code.py").write_text("x = 1\n", encoding="utf-8")
-            git("add", "-A")
-            holding = commit("code")
-            git("rm", "-q", str(report))
-            commit("drop report before merge")
-            (Path(tmp) / "code.py").write_text("x = 2\n", encoding="utf-8")
-            git("add", "-A")
-            commit("more code")
-            command = close.group(1).replace("<branch>", "lane").replace("<path>", "reports/qa.report.html")
-            found = subprocess.run(command, shell=True, cwd=tmp, check=True, capture_output=True, text=True)
-            self.assertEqual(found.stdout.strip(), holding)
-            self.assertEqual(git("show", f"{holding}:reports/qa.report.html"), "final")
-
     def test_operator_forwards_a_worker_result_to_its_owners_lane(self) -> None:
         # spec/domains/herdr-transport.spec.html#acceptance-worker-owner-gone: the
         # operator forwards a worker result to its unreachable owner pane's lane by

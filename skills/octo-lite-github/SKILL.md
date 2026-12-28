@@ -62,33 +62,6 @@ final, and only as the target's instructions allow, with no ask of the human
 
 Do not create extra workflow labels unless the operator explicitly asks.
 
-## Implementer Mutations
-
-- Work on one branch for the tracked unit of work. For Linear-first work, prefer
-  the target repo's existing branch convention or
-  `octo-lite/<linear-key-lower>-<slug>`. For GitHub-first work, use
-  `octo-lite/<issue-number>-<slug>`.
-- Continue the shaped unit's existing draft PR. Open it only when shaping did
-  not already create it. Never create a second implementation PR for the unit.
-- For Linear-first work, the PR body starts with `Closes <LINEAR-KEY>` lines,
-  one for the spec issue and each implementation ticket, as implement-spec
-  puts them, and includes `## Summary` and `## Validation`.
-- For GitHub-first work, the PR body starts with `Closes #<issue-number>` and
-  includes `## Summary` and `## Validation`.
-- Post or update a compact `## octo-lite handoff` PR comment.
-- Do not merge.
-- Do not approve as the human reviewer.
-
-## Verdict Mutations
-
-- The reviewer returns a clear or blocking finding set for the diff.
-- A deterministic helper creates or updates one machine-readable PR verdict
-  comment for code review.
-- The comment records inputs, findings, and reviewer receipt.
-- Do not depend on the formal Review API, reviewer identity, checks, or labels.
-- Never approve as the human reviewer; a code reviewer merges only as Merge And
-  Linear Sync says it starts a fix PR's merge.
-
 ## Merge And Linear Sync
 
 - A merge to the main branch is the step of the agent that records its go, in
