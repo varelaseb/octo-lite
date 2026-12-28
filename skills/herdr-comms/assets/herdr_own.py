@@ -3,9 +3,11 @@
 one line each, its pid, what proves it, and its command. No command: not
 executable, so the installer links it nowhere.
 
-herdr_own.py TAG=ID FOLDER...     those of the agents in tab or space ID, in the
+herdr_own.py [--tagged] TAG=ID FOLDER...
+                                  those of the agents in tab or space ID, in the
                                   caller's Herdr session, their scratch folders
-                                  FOLDER
+                                  FOLDER; --tagged, only those whose own
+                                  environment names ID
 herdr_own.py --leftovers ROOT...  those of agents no open pane holds, their
                                   scratch folders in ROOT; fails, printing
                                   none, when Herdr does not say which are open
@@ -137,6 +139,8 @@ def held_open(sessions):
 
 
 def main(what, *folders):
+    if only_tagged := what == "--tagged":
+        what, *folders = folders
     leftovers = what == "--leftovers"
     procs = table()
     try:
@@ -195,7 +199,7 @@ def main(what, *folders):
         callers.add(pid)
         pid = procs[pid].parent
     for pid in sorted(procs.keys() - callers):
-        if proof(pid):
+        if proof(pid) and (procs[pid].tagged or not only_tagged):
             print(pid, proof(pid), procs[pid].command)
 
 
