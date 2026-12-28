@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 from tests import progress
 
@@ -62,6 +64,23 @@ class ProgressTest(unittest.TestCase):
         p.wait()
         self.fails(p, "its processes exited", stall=1)
         self.fails(self.line, "its processes exited", stall=1)
+
+    def test_a_process_that_ends_mid_scan_has_none_under_it(self) -> None:
+        p = self.start("sleep", "600")
+        stat = os.stat
+
+        def ends(path, **how):
+            # p ends as the scan looks at its threads, answered as the kernel
+            # answers a stat its end overtakes
+            if str(path) == f"/proc/{p.pid}/task":
+                p.kill()
+                p.wait()
+                raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH), str(path))
+            return stat(path, **how)
+
+        with mock.patch("os.stat", ends):
+            self.assertEqual(progress.under(p.pid), [p.pid])
+        self.assertEqual(p.returncode, -9, "it never ended mid-scan")
 
     def test_the_ceiling_fails_a_process_that_never_stalls_naming_the_state(self) -> None:
         self.fails(self.start("bash", "-c", "while :; do :; done"), "still not reached after 2s", ceiling=2)
