@@ -210,7 +210,10 @@ async function record(browser, url, steps, viewport, file, signIn) {
       let setOff = false
       let over = null
       for (const by = Date.now() + WAIT.part; Date.now() < by;) {
-        let view = await look(by)
+        // A look waits for a part not in the page yet, which a touch held never does: its long press may be what puts the
+        // part there.
+        const absent = touched && !await target.count().catch(() => 0)
+        let view = absent ? null : await look(by)
         shown ||= Boolean(view)
         if (view && (!view.whole || view.over)) {
           if (view.away && !setOff && pointer.down !== null) { // the pointer, on the screen, is never at that middle

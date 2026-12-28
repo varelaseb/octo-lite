@@ -510,8 +510,8 @@ console.log(JSON.stringify({
 
     def test_phone_carry_the_page_makes_its_own_stays_a_touch(self):
         """#delivery-round-video-actions on a phone: a page that prevents the card's touchstart, or its dragstart, gets
-        no drag but the touch itself, which slides to Tuesday, rests on it, and lifts there, and carries the card by
-        its own code."""
+        no drag but the touch itself, which slides to Tuesday, rests on it with no card lifted, and lifts there, and
+        carries the card by its own code."""
         for prevents in ("touchstart", "dragstart"):
             with self.subTest(prevents=prevents):
                 seen = self.probe(mockup(f"/far/?prevent={prevents}", ("week", "The week with its pitch deck", ""),
@@ -524,10 +524,26 @@ console.log(JSON.stringify({
   stillDown: starts.length === 1 && slides.length > 0 && slides.every(slide => slide.at < end.at),
   rested: end.at - slides.at(-1).at >= 400,
   drags: of('page:dragover').length + of('page:drop').length,
+  lifted: [-120, 120].some(dx => like(color(before(end.at), { x: end.x + dx, y: end.y + 24 }), '#2563eb')),
   dropped: like(color(frames.at(-1), { x: end.x - 30, y: end.y + 20 }), '#2563eb'),
 }))
 """)
-                self.assertEqual(seen, {"stillDown": True, "rested": True, "drags": 0, "dropped": True})
+                self.assertEqual(seen, {"stillDown": True, "rested": True, "drags": 0, "lifted": False, "dropped": True})
+
+    def test_drag_the_page_refuses_lifts_no_card(self):
+        """#delivery-round-video-actions on a desktop: a page that prevents the card's dragstart gets no drag, so the
+        cursor rests on Tuesday with no card lifted under it, and the card stays where it was."""
+        seen = self.probe(mockup("/far/?prevent=dragstart", ("week", "The week with its pitch deck", ""),
+                                 ("refused", "The deck stays in its tray",
+                                  '<li data-hold=".tray .card" data-to=".day[data-day=tue]">')), "desktop", """
+const [up] = of('up')
+console.log(JSON.stringify({
+  refused: of('page:dragstart').length === 1 && of('page:dragover').length === 0,
+  rested: shape(before(up.at), up, SHAPES.desktop.cursor),
+  lifted: [-120, 120].some(dx => like(color(before(up.at), { x: up.x + dx, y: up.y + 24 }), '#2563eb')),
+}))
+""")
+        self.assertEqual(seen, {"refused": True, "rested": True, "lifted": False})
 
     def test_phone_touch_held_opens_the_menu_and_clicks_nothing(self):
         """#delivery-round-video-actions on a phone: the touch held on the card as long as a long press opens its menu,
@@ -549,6 +565,25 @@ console.log(JSON.stringify({
 }))
 """)
                 self.assertEqual(seen, {"menus": 1, "long": True, "clicks": [True]})
+
+    def test_phone_touch_held_carries_to_an_item_of_a_menu_the_page_mounts(self):
+        """#delivery-round-video-actions on a phone: the page holds no menu until the long press opens it, so the touch
+        opens it while it waits for the item to carry to, then rests on that item and lets go there."""
+        seen = self.probe(mockup("/cards/?mount", ("cards", "A saved card", ""),
+                                 ("menu", "Held &rarr; an item of its menu",
+                                  '<li data-hold=".card" data-to=".menu .move">')), "phone", """
+const [start] = of('touchStart')
+const [end] = of('touchEnd')
+const menus = of('page:contextmenu')
+const slides = of('touchMove')
+console.log(JSON.stringify({
+  menus: menus.length,
+  long: menus[0]?.at - start.at >= 500,
+  carried: slides.length > 0 && slides.every(slide => slide.at > menus[0].at && slide.at < end.at),
+  rested: shape(before(end.at), end, SHAPES.phone.cursor),
+}))
+""")
+        self.assertEqual(seen, {"menus": 1, "long": True, "carried": True, "rested": True})
 
     def test_hold_shows_the_touch_down_while_the_full_text_shows_then_lifts(self):
         """#acceptance-video-hold: the touch holds the title, its mark full, through the step whose full text shows

@@ -69,7 +69,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
 
   let state = null
   let mark = null // the mark of the press down now
-  let item = null // the item a drag lifts, and where under the pointer it was taken up
+  let item = null // the item a drag lifts, drawn from its first dragover, and where under the pointer it was taken up
   const ringAt = (x, y) => {
     const el = document.createElement('div')
     el.className = 'mark'
@@ -129,7 +129,12 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
   const follow = e => state && move(e.clientX, e.clientY)
   if (touch) addEventListener('touchmove', e => follow(e.touches[0]), options)
   else addEventListener('mousemove', follow, options)
-  addEventListener('dragover', follow, options)
+  // A drag the page refuses, by preventing its dragstart, sends no dragover, so its item is never drawn.
+  addEventListener('dragover', e => {
+    // Under the mark and the cursor.
+    if (item && !item.el.parentNode) root.insertBefore(item.el, root.querySelector('.beat').nextSibling)
+    follow(e)
+  }, options)
   // The item as the page draws it as the drag starts, each part with the styles the page gives it, lifted. Each takes
   // the overlay's pointer-events, none, so no drag or drop finds it. It is taken up where the press went down, which
   // the browser's dragstart carries, however far the move past its threshold that starts the drag has gone.
@@ -144,9 +149,7 @@ export function overlay({ ARROW, EDGE, TOUCH, MARK, touch }) {
     })
     Object.assign(el.style, { position: 'absolute', inset: 'auto', left: '0', top: '0', margin: '0', transition: 'none',
       animation: 'none', opacity: '0.92', boxShadow: '0 14px 30px rgba(0, 0, 0, 0.28)' })
-    root.insertBefore(el, root.querySelector('.beat').nextSibling) // under the mark and the cursor
     item = { el, dx: clientX - box.left, dy: clientY - box.top }
-    move(state.x, state.y)
   }, options)
   addEventListener('dragend', drop, options)
   addEventListener('octo-lite-recorder', e => draw(e.detail), options)
