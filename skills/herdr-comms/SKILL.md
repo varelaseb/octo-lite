@@ -157,12 +157,14 @@ with (`spec/domains/herdr-transport.spec.html#transport-restart`).
 ```
 herdr-close TAB
 herdr-close SPACE
+herdr-close --leftovers
 ```
 
 The teardown step. An id with a colon (`w5:t2`) is a tab, one without (`w5`) is
-a space. Closes it, then sends TERM to every process of the caller's session
-whose environ carries `HERDR_TAB_ID=TAB` or `HERDR_WORKSPACE_ID=SPACE`, which
-catches detached children that close alone leaves running, and ends whole each
+a space. Closes it, then sends TERM to every process its agents started,
+detached ones and those whose environ names no tab included, proven as
+`spec/domains/herdr-transport.spec.html#transport-close-own` says, never one
+another agent or the box started, and ends whole each
 `herdr-await` of the caller's own pane on an agent in it, by name or pane id,
 read from `herdr agent list` before the close, sending no message (a Claude
 caller's wait prints `closed by its caller`): you closed it, so no stop reads
@@ -203,6 +205,13 @@ your `TMPDIR` when that is one: each folder or file at its top unchanged for 2
 days that no live process has, or a folder under it, as its working folder or
 `TMPDIR`, goes whole. It never delays the close or adds to its output
 (`spec/domains/disk.spec.html#scratch-age`).
+
+`herdr-close --leftovers` ends what agents closed earlier left running, by the
+same proof, in every session, a parked agent's processes kept
+(`spec/domains/herdr-transport.spec.html#transport-close-leftovers`). Prints
+`<pid> <scratch folder> <command>` for each process it ended; closes no tab,
+removes no file. Exit 69: Herdr did not say which agents are open, nothing
+ended. Exit 71: one it names on stderr outlived its kill.
 
 ## Park an idle agent
 

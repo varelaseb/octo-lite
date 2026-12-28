@@ -53,6 +53,7 @@ live Herdr 0.9.0:
     from under a Claude it has stopped (Claude 2.1.341, 2026-12-10)
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -61,6 +62,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -269,7 +271,13 @@ case "$sub" in
   "agent list")
     echo "${FAKE_AGENT_LIST:-{\}}" ;;
   "pane list")
+    # FAKE_DEAF is a session that answers FAKE_DEAF_SAYS, its exit code first.
+    [[ -z "${FAKE_DEAF:-}" || "${HERDR_SESSION:-}" != "$FAKE_DEAF" ]] ||
+      { echo "${FAKE_DEAF_SAYS#* }"; exit "${FAKE_DEAF_SAYS%% *}"; }
     echo "${FAKE_PANE_LIST:-{\}}" ;;
+  "session list")
+    # FAKE_SESSION_LIST lists the box's Herdr sessions, each with its socket.
+    echo "${FAKE_SESSION_LIST:-{\}}" ;;
   "tab close"|"workspace close")
     # Herdr then finds no agent it closed, by name or pane id, and takes
     # longer than a wait's bound to return, so a wait not ended before the
@@ -280,6 +288,8 @@ case "$sub" in
     # Nor has it any pane it closed.
     jq -r --arg f "$f" --arg id "$3" '.result.panes[]? | select(.[$f] == $id) | .pane_id' \
       <<<"${FAKE_PANE_LIST:-{\}}" | while read -r p; do sed -i "/^$p\$/d" "$FAKE_PANES" 2>/dev/null || :; done
+    # FAKE_PANE_PID is a process of its pane, which Herdr ends with it.
+    [[ -z "${FAKE_PANE_PID:-}" ]] || kill -KILL "$FAKE_PANE_PID"
     "$FAKE_SLEEP" 0.5
     echo "CLOSED" >>"$FAKE_CLOSED"; echo '{"result":{}}' ;;
   "agent start")
@@ -742,8 +752,24 @@ class HerdrWrapperTest(unittest.TestCase):
         for var in ("HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"):
             self.env.pop(var, None)
         self.env["HERDR_SESSION"] = f"test-{uuid.uuid4().hex}"
+        # The test stands in for that session's Herdr server, whose socket it
+        # holds and whose panes' shells it starts.
+        self.env["FAKE_SESSION_LIST"] = json.dumps({"sessions": [
+            self.session(self.env["HERDR_SESSION"], self.socket())]})
         # The clone spawn and say run from; archive_box copies it.
         self.root = ROOT
+
+    def socket(self):
+        # A socket as a Herdr server holds one, in no folder, whose path a
+        # bind may find too long.
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        s.bind(f"\0herdr-{uuid.uuid4().hex}")
+        return s
+
+    def session(self, name, sock):
+        # The row Herdr lists of session name, its server holding sock.
+        return {"name": name, "running": True, "socket_path": "@" + sock.getsockname()[1:].decode()}
 
     def default_session(self):
         # The test runs in the default Herdr session, its ids its own.
@@ -6060,15 +6086,20 @@ class HerdrWrapperTest(unittest.TestCase):
         sharers = {"agent spawned again": ({"HERDR_TAB_ID": "w9:t3", "HERDR_WORKSPACE_ID": "w9"}, ""),
                    "Herdr server": ({}, ""),
                    "suite under it": ({"HERDR_TAB_ID": "w9:t3", "HERDR_WORKSPACE_ID": "w9"}, "/unit-1")}
+        server = self.socket()
+        sessions = json.loads(self.env["FAKE_SESSION_LIST"])["sessions"] + [self.session("second", server)]
         for sharer, (tags, under) in sharers.items():
             tab = f"w1:t-{uuid.uuid4()}"
             folder = self.made(self.folder("implementer-ann-1"))
             old = self.tagged(tab, "w1", TMPDIR=str(folder))
             live = subprocess.Popen(["sleep", "600"], start_new_session=True,
+                                    pass_fds=() if tags else (server.fileno(),),
                                     env={**self.env, **tags, "TMPDIR": f"{folder}{under}"})
             self.addCleanup(lambda p=live: (p.kill(), p.wait()))
             r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True,
-                               env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"))})
+                               env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1")),
+                                    "FAKE_PANE_LIST": self.open_panes(tab, "w9:t3"),
+                                    "FAKE_SESSION_LIST": json.dumps({"sessions": sessions})})
             self.assertEqual(r.returncode, 0, r.stderr)
             self.gone(old)
             self.assertIsNone(live.poll(), f"the close ended the {sharer}")
@@ -6096,19 +6127,324 @@ class HerdrWrapperTest(unittest.TestCase):
         return p.stdout.read()
 
     def test_close_keeps_a_scratch_folder_a_service_its_agent_started_works_in(self):
-        # acceptance-disk-scratch-close-cwd, scratch-end: started apart from
-        # the worker's tab, so it outlives it, its working folder in the
-        # worker's scratch folder, its TMPDIR elsewhere.
+        # acceptance-disk-scratch-close-cwd, scratch-end: run by the box's
+        # service manager, so it outlives the worker's tab, its working folder
+        # in the worker's scratch folder, its TMPDIR elsewhere.
         tab = f"w1:t-{uuid.uuid4()}"
         folder = self.made(self.folder("implementer-ann-1"), "site/index.html")
         worker = self.tagged(tab, "w1", TMPDIR=str(folder))
         server, port = self.serving(folder / "site")
+        self.cgroups({server.pid: "/user.slice/user@1000.service/app.slice/run-u7.service"})
         r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True,
                            env={**self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"))})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.gone(worker)
         self.assertEqual(self.tree(folder), {"site": None, "site/index.html": "made"})
         self.assertEqual(self.answer(server, port, "index.html"), "made")
+
+    # --- what names no tab -------------------------------------------------
+
+    def cgroups(self, own):
+        # The cgroup ps reports of each process: own's, by pid, else that of
+        # the service Herdr runs in, whichever this test runs in.
+        lines = Path(self.tmp.name) / "cgroups"
+        lines.write_text("".join(f"{pid} 0::{path}\n" for pid, path in own.items()))
+        ps = Path(self.tmp.name) / "bin/ps"
+        real = shutil.which("ps")
+        ps.write_text(f'''#!/usr/bin/env bash
+[[ "$*" == *cgroup* ]] || exec {real} "$@"
+{real} "$@" | awk -v own={shlex.quote(str(lines))} \\
+  'BEGIN {{ while ((getline <own) > 0) at[$1] = $2 }}
+   {{ print $1, $2, ($1 in at) ? at[$1] : "0::/user.slice/user@1000.service/app.slice/herdr.service" }}'
+''')
+        ps.chmod(0o755)
+
+    def ends_whole(self, p):
+        # p's process group ends with the test, and p's output is closed.
+        def end():
+            with contextlib.suppress(ProcessLookupError):  # the close ended it
+                os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            p.stdout.close()
+        self.addCleanup(end)
+
+    def untagged(self, *argv, cwd="/", env=None):
+        # argv run apart with no environment but env, as a program that
+        # overwrote its own shows, and each pid it prints first, one a line.
+        p = subprocess.Popen(argv, cwd=cwd, env=env or {}, start_new_session=True, stdout=subprocess.PIPE, text=True)
+        self.ends_whole(p)
+        return p
+
+    def detached(self, **env):
+        # The pid of a process that names what env does and whose starter has
+        # exited, so it runs under no pane's shell.
+        return int(subprocess.run(["bash", "-c", "sleep 600 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True,
+                                  start_new_session=True, env={**self.env, **env}).stdout)
+
+    def browser(self, folder, env=None, cwd="/"):
+        # A browser as Chromium shows itself: working in cwd, only a file it
+        # holds open in folder, with a child that holds none; both pids.
+        self.made(folder, "profile/log")
+        p = self.untagged("/bin/bash", "-c", '/bin/sleep 600 & child=$!; exec 3<"$0"; echo $child; wait',
+                          str(folder / "profile/log"), cwd=cwd, env=env)
+        return p.pid, int(p.stdout.readline())
+
+    def open_panes(self, *tabs):
+        # Herdr's pane list: a pane in each of tabs.
+        return json.dumps({"result": {"panes": [
+            {"pane_id": f"{t}-p", "tab_id": t, "workspace_id": t.split(":")[0]} for t in tabs]}})
+
+    def closing(self, tab, **env):
+        # Herdr lists the worker in tab, and w9:t3 open beside it.
+        lists = {"FAKE_PANE_LIST": self.open_panes(tab, "w9:t3"),
+                 "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1"), ("other", "w9:t3", "w9"))}
+        r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True, env={**self.env, **lists, **env})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return self.closed_line(r.stdout)
+
+    def all_gone(self, pids, state):
+        for pid in pids:
+            self.progressing(pid, lambda: not alive(pid), state)
+
+    def all_alive(self, pids, state):
+        self.assertEqual([pid for pid in pids if not alive(pid)], [], state)
+
+    def worker_in(self, name="implementer-ann-1"):
+        # A worker's new tab, its pane's shell in it, and its scratch folder.
+        tab = f"w1:t-{uuid.uuid4()}"
+        return tab, self.agent_in(name, tab, "w1")
+
+    def test_close_ends_a_browser_that_overwrote_its_environment_and_its_children(self):
+        # spec/domains/herdr-transport.spec.html#acceptance-close-untagged,
+        # transport-close-own: only a file it holds open names its agent, and
+        # only descent its child's.
+        tab, folder = self.worker_in()
+        browser = self.browser(folder)
+        self.assertEqual(self.closing(tab)["killed"], 3)
+        self.all_gone(browser, "the browser survived the close")
+        self.assertFalse(folder.exists(), "the browser kept the scratch folder")
+
+    def test_close_ends_a_service_started_with_a_cleared_environment(self):
+        # acceptance-close-untagged: its working folder in the scratch folder,
+        # removed since or not, or its TMPDIR alone there.
+        for shows in ("folder", "removed folder", "TMPDIR"):
+            with self.subTest(shows=shows):
+                tab, folder = self.worker_in()
+                at = folder / "service"
+                at.mkdir(exist_ok=True)
+                service = (self.untagged("/bin/sleep", "600", env={"TMPDIR": str(at)}) if shows == "TMPDIR"
+                           else self.untagged("/bin/sleep", "600", cwd=at))
+                if shows == "removed folder":
+                    at.rmdir()
+                self.closing(tab)
+                self.gone(service, "the service survived the close")
+                self.assertFalse(folder.exists())
+
+    def test_close_ends_an_untagged_child_of_what_the_close_itself_ends(self):
+        # transport-close-own: under a tagged process as the close starts, and
+        # under none once Herdr has ended that one.
+        tab = f"w1:t-{uuid.uuid4()}"
+        shell = subprocess.Popen(["bash", "-c", "env -i sleep 600 & echo $!; wait"], stdout=subprocess.PIPE, text=True,
+                                 start_new_session=True, env={**self.env, "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w1"})
+        self.ends_whole(shell)
+        child = int(shell.stdout.readline())
+        self.until(lambda: not self.environ(child), "the child's environment never cleared")
+        self.closing(tab, FAKE_PANE_PID=str(shell.pid))
+        self.all_gone([child], "the untagged child survived the close")
+
+    def test_close_ends_what_names_a_made_up_tab_and_the_browser_beside_it(self):
+        # acceptance-close-made-up-tab: a tab Herdr does not list open spares
+        # no process, and its TMPDIR keeps no folder from proving another.
+        tab, folder = self.worker_in()
+        fixture = self.detached(HERDR_TAB_ID="w8:t1", HERDR_WORKSPACE_ID="w8", TMPDIR=str(folder))
+        browser = self.browser(folder)
+        self.closing(tab)
+        self.all_gone([fixture, *browser], "what a made-up tab names, or the browser beside it, survived the close")
+        self.assertFalse(folder.exists())
+
+    def test_close_ends_a_child_naming_a_made_up_tab(self):
+        # transport-close-own: descent proves it, as it does an untagged one.
+        tab = f"w1:t-{uuid.uuid4()}"
+        shell = subprocess.Popen(["bash", "-c", "HERDR_TAB_ID=w8:t1 sleep 600 & echo $!; wait"], stdout=subprocess.PIPE,
+                                 text=True, start_new_session=True,
+                                 env={**self.env, "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w1"})
+        self.ends_whole(shell)
+        child = int(shell.stdout.readline())
+        self.until(lambda: b"HERDR_TAB_ID=w8:t1" in self.environ(child), "the child never named the made-up tab")
+        self.closing(tab)
+        self.all_gone([child], "the child naming a made-up tab survived the close")
+
+    def test_close_spares_what_names_another_tab_when_herdr_does_not_say_which_are_open(self):
+        tab, folder = self.worker_in()
+        kept = [self.detached(HERDR_TAB_ID="w8:t1", HERDR_WORKSPACE_ID="w8", TMPDIR=str(folder)), *self.browser(folder)]
+        self.closing(tab, FAKE_PANE_LIST="{}")
+        self.all_alive(kept, "the close ended a process unproven")
+
+    def test_close_and_leftovers_spare_what_a_session_that_does_not_answer_runs(self):
+        # transport-close-own: an error, no answer, or one without its panes,
+        # from one session while the other answers, or from the session list,
+        # never reads as none open; the closed tab's own still end, and what
+        # runs under them.
+        sessions = json.dumps({"sessions": [*json.loads(self.env["FAKE_SESSION_LIST"])["sessions"],
+                                            self.session("second", self.socket())]})
+        deaf = {"FAKE_SESSION_LIST": sessions, "FAKE_DEAF": "second"}
+        for says in ({**deaf, "FAKE_DEAF_SAYS": '1 {"result":{"panes":[]}}'}, {**deaf, "FAKE_DEAF_SAYS": "0 "},
+                     {**deaf, "FAKE_DEAF_SAYS": '0 {"result":{}}'}, {"FAKE_SESSION_LIST": ""}):
+            with self.subTest(says=says):
+                tab, folder = self.worker_in()
+                theirs = self.made(self.folder("other", "second"))
+                kept = [self.detached(HERDR_SESSION="second", HERDR_TAB_ID="w1:t5", HERDR_WORKSPACE_ID="w1",
+                                      TMPDIR=str(theirs)), *self.browser(folder, cwd=theirs)]
+                shell = subprocess.Popen(["bash", "-c", "env -i sleep 600 & echo $!; wait"], stdout=subprocess.PIPE,
+                                         text=True, start_new_session=True,
+                                         env={**self.env, "HERDR_TAB_ID": tab, "HERDR_WORKSPACE_ID": "w1"})
+                self.ends_whole(shell)
+                child = int(shell.stdout.readline())
+                self.until(lambda: not self.environ(child), "the child's environment never cleared")
+                self.assertEqual(self.leftovers(FAKE_PANE_LIST=self.open_panes(tab), **says).returncode, 69)
+                self.closing(tab, **says)
+                self.all_gone([shell.pid, child], "the closed tab's own process survived")
+                self.all_alive(kept, "ended what a session that did not answer runs")
+
+    def test_close_and_leftovers_keep_an_open_agents_browser_holding_a_closed_ones_file(self):
+        # acceptance-close-shared-file: its working folder or TMPDIR in its own
+        # agent's scratch folder, that agent known by Herdr's list alone.
+        for mode in ("close", "leftovers"):
+            for shows in ("folder", "TMPDIR"):
+                with self.subTest(mode=mode, shows=shows):
+                    theirs = self.made(self.folder("other"))
+                    tab, folder = self.worker_in() if mode == "close" else (None, self.folder("closed"))
+                    mine = self.browser(folder)
+                    kept = self.browser(folder, **({"cwd": theirs} if shows == "folder" else {"env": {"TMPDIR": str(theirs)}}))
+                    if mode == "close":
+                        self.closing(tab)
+                    else:
+                        r = self.leftovers(FAKE_PANE_LIST=self.open_panes("w9:t3"),
+                                           FAKE_AGENT_LIST=self.listing(("other", "w9:t3", "w9")))
+                        self.assertEqual((r.returncode, r.stderr), (0, ""))
+                    self.all_gone(mine, "the closed agent's browser survived")
+                    self.all_alive(kept, "ended the open agent's browser")
+
+    def test_close_ends_its_own_process_working_in_an_open_agents_folder(self):
+        # transport-close-own: its tag proves it, whatever else it shows.
+        tab = f"w1:t-{uuid.uuid4()}"
+        mine = self.tagged(tab, "w1", cwd=self.made(self.folder("other")))
+        self.closing(tab)
+        self.gone(mine)
+
+    def test_close_keeps_what_an_agent_in_a_pane_herdr_moved_runs(self):
+        # transport-close-own: its shell still names the tab it left, which
+        # Herdr lists no more; it reads a file of the closed worker's.
+        tab, folder = self.worker_in()
+        self.made(folder, "log")
+        moved = subprocess.Popen(["bash", "-c", 'sleep 600 <"$0" & echo $!; wait', str(folder / "log")],
+                                 stdout=subprocess.PIPE, text=True, start_new_session=True,
+                                 env={**self.env, "HERDR_TAB_ID": "w9:t8", "HERDR_WORKSPACE_ID": "w9"})
+        self.ends_whole(moved)
+        reader = int(moved.stdout.readline())
+        self.closing(tab)
+        self.all_alive([moved.pid, reader], "the close ended what an agent in a moved pane runs")
+
+    def environ(self, pid):
+        return Path(f"/proc/{pid}/environ").read_bytes()
+
+    def test_close_keeps_another_agents_browser_and_a_box_service(self):
+        # acceptance-close-untagged-others: the other agent's browser runs
+        # under it with a file of the closed one's scratch folder open; the
+        # service manager's service works there.
+        tab, folder = self.worker_in()
+        mine = self.browser(folder)
+        self.made(folder, "log")
+        other = subprocess.Popen(
+            ["bash", "-c", 'env -i bash -c \'exec 3<"$0"; echo $$; exec sleep 600\' "$0" & wait', str(folder / "log")],
+            stdout=subprocess.PIPE, text=True, start_new_session=True,
+            env={**self.env, "HERDR_TAB_ID": "w9:t3", "HERDR_WORKSPACE_ID": "w9"})
+        self.ends_whole(other)
+        theirs = int(other.stdout.readline())
+        service = self.untagged("/bin/sleep", "600", cwd=folder)
+        self.cgroups({service.pid: "/system.slice/web.service"})
+        self.closing(tab)
+        self.all_gone(mine, "the closed agent's browser survived")
+        self.all_alive([other.pid, theirs, service.pid], "the close ended what another agent or the box runs")
+        self.assertTrue(folder.exists(), "the close removed the folder the box's service works in")
+
+    def test_close_keeps_a_browser_in_a_folder_another_tabs_agent_shares(self):
+        # transport-close-own: an agent spawned again under the same name has
+        # the same scratch folder, which then proves nothing.
+        tab, folder = self.worker_in()
+        again = self.tagged("w9:t3", "w9", TMPDIR=str(folder))
+        browser = self.browser(folder)
+        self.closing(tab)
+        self.all_alive([again.pid, *browser], "the close ended the browser of the agent spawned again")
+
+    def test_close_keeps_a_persons_login_session_unless_herdr_runs_in_it(self):
+        # acceptance-close-login: a shell opened over SSH in the worker's
+        # scratch folder, and what it runs there; where Herdr itself was
+        # started in a login session, that one exempts nothing.
+        login = "/user.slice/user-1000.slice/session-7.scope"
+        for herdr_in, kept in (("/system.slice/herdr.service", True), (login, False)):
+            with self.subTest(herdr_in=herdr_in):
+                tab, folder = self.worker_in()
+                shell = self.untagged("/bin/bash", "-c", "/bin/sleep 600 & echo $!; wait", cwd=folder)
+                pids = [shell.pid, int(shell.stdout.readline())]
+                self.cgroups({**dict.fromkeys(pids, login), os.getpid(): herdr_in})
+                self.closing(tab)
+                if kept:
+                    self.all_alive(pids, "the close ended a person's login session")
+                else:
+                    self.all_gone(pids, "a process of the agent survived in Herdr's login session")
+
+    def test_close_never_ends_its_caller(self):
+        # transport-close-own: a caller that names no tab, working in the
+        # scratch folder it closes.
+        tab, folder = self.worker_in()
+        r = subprocess.run(["bash", "-c", '"$0" "$1" >/dev/null; echo "close $?"', str(CLOSE), tab], cwd=folder,
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "close 0\n"), r.stderr)
+
+    def leftovers(self, **env):
+        return subprocess.run([str(CLOSE), "--leftovers"], capture_output=True, text=True, env={**self.env, **env})
+
+    def test_leftovers_ends_what_closed_agents_left_and_names_each(self):
+        # acceptance-close-leftovers, transport-close-leftovers: the parked
+        # agent is of another session, in a pane started by hand, whose shell
+        # names no scratch folder, so only its parked line does. A pane Herdr
+        # moved has another tab id than its shell's environment names.
+        sessions = [*json.loads(self.env["FAKE_SESSION_LIST"])["sessions"], self.session("second", self.socket())]
+        panes = json.dumps({"result": {"panes": [{"pane_id": f"w1:p{n}", "tab_id": f"w1:t{n}"} for n in (1, 2, 3)]}})
+        agents = json.dumps({"result": {"agents": [{"name": "listed", "pane_id": "w1:p3", "tab_id": "w1:t3"}]}})
+        log = Path(self.env["XDG_STATE_HOME"]) / "octo-lite/sessions/second/lanes/ann45.handoffs.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text('{"at":"2026-12-20T00:00:00Z","kind":"parked","pane":"w1:p2","session":"s"}\n'
+                       '{"at":"2026-12-20T00:00:00Z","kind":"parked","pane":"w1:p9","name":"closed","session":"s"}\n')
+        running, moved = (self.tagged(tab, "w1", TMPDIR=str(self.made(self.folder(name))))
+                          for tab, name in (("w1:t1", "running"), ("w1:t8", "moved")))
+        kept = [running.pid, moved.pid, *self.browser(self.folder("moved")), *self.browser(self.folder("running")), *self.browser(self.folder("ann45", "second")),
+                *self.browser(self.folder("listed"))]
+        folder = self.folder("closed", "second")
+        browser = self.browser(folder)
+        detached = self.detached(HERDR_TAB_ID="w1:t9", HERDR_WORKSPACE_ID="w1", TMPDIR=str(folder))
+        r = self.leftovers(FAKE_SESSION_LIST=json.dumps({"sessions": sessions}), FAKE_PANE_LIST=panes,
+                           FAKE_AGENT_LIST=agents)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.all_gone([*browser, detached], "a closed agent's process survived")
+        self.all_alive(kept, "ended a process of an agent an open pane holds")
+        self.assertEqual(sorted(line.split(" ", 2)[:2] for line in r.stdout.splitlines()),
+                         sorted([str(pid), str(folder)] for pid in (*browser, detached)))
+        self.assertIn(f"{detached} {folder} sleep 600\n", r.stdout)
+        self.assertEqual(self.tree(folder)["profile/log"], "made", "the command removed a file")
+        self.assertNotIn("close", self.log.read_text())
+
+    def test_leftovers_ends_nothing_when_herdr_does_not_say_which_panes_are_open(self):
+        # transport-close-leftovers: no session, no pane, or no server known.
+        browser = self.browser(self.folder("closed"))
+        gone = {"sessions": [{"name": "second", "running": True, "socket_path": "/none"}]}
+        panes = json.dumps({"result": {"panes": []}})
+        for env in ({"FAKE_SESSION_LIST": ""}, {}, {"FAKE_SESSION_LIST": json.dumps(gone), "FAKE_PANE_LIST": panes}):
+            r = self.leftovers(**env)
+            self.assertEqual((r.returncode, r.stdout), (69, ""))
+            self.assertRegex(r.stderr, r"\Aherdr-close: [^\n]*nothing ended[^\n]*\n\Z")
+        self.all_alive(browser, "ended a process unproven")
 
     def stale(self, *paths):
         # Each of paths, and everything under it, last changed 3 days ago.

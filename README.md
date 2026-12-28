@@ -348,7 +348,9 @@ Codex as developer instructions, pi as an appended system prompt. Spawn bare; th
 `herdr-spawn` hands every agent beside any operating model; it is no agent of
 its own.
 `herdr-close TAB` tears a worker down, detached processes
-included; `herdr-close SPACE` tears down a lane space the lane owns alone, else
+included; `herdr-close --leftovers`
+[ends what earlier closes left running](spec/domains/herdr-transport.spec.html#transport-close-leftovers);
+`herdr-close SPACE` tears down a lane space the lane owns alone, else
 the operator closes only the owner's tab; `herdr-close --replace PANE -- RUNTIME`
 [moves an agent to another runtime](spec/domains/herdr-transport.spec.html#transport-replace)
 in its pane. The meta-operator is a persistent Herdr pane, first started in a
