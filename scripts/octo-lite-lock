@@ -8,10 +8,13 @@ every CPU on a box of fewer, the box's CPUs counted each run (#lock-cores). CMD
 runs on those CPUs only and is told their count in BOX_HEAVY_CORES
 (#lock-share), at the lowest CPU priority, nice 19, as does each process it
 starts, so the box's agents, services, and checks get the CPU first
-(#lock-yield). Jobs asking for more than one CPU, short ones aside, that wait
-line up, merge-path jobs (--merge) ahead of every other, each kind in the order
-it asked: the first in line takes CPUs as they come free and keeps them until
-it holds all it asks for (#lock-in-turn), save that a first in line not
+(#lock-yield), save a merge-path job (--merge), at nice 10, above every other
+heavy job and every test outside the lock, or at this command's own nice where
+that is higher, as no process lowers its own (#lock-merge-share). Jobs asking
+for more than one CPU, short ones aside, that wait line up, merge-path jobs
+ahead of every other, each kind in the order it asked: the first in line takes
+CPUs as they come free and keeps them until it holds all it asks for
+(#lock-in-turn), save that a first in line not
 merge-path gives back what it holds while a merge-path job waits, keeping its
 place (#lock-merge). A short job (--short), as is every job asking for one CPU,
 never lines up: it takes one of the box's places for short jobs, one for each
@@ -38,8 +41,9 @@ ended does, this command ends whole: it ends every process of the scope, one
 that left CMD's process group or session too, and ends only once none runs;
 what a CMD that succeeds leaves running runs on in the scope (#lock-close). A
 job run under the lock by a job already under it, told by BOX_HEAVY_CORES, runs
-at once on the outer job's CPUs, in its scope (#lock-nested), as does one run
-by a job of the old way, holding heavy.lock whole (#lock-old).
+at once on the outer job's CPUs, in its scope, at its priority (#lock-nested);
+one run by a job of the old way, holding heavy.lock whole, runs at once too, at
+its own (#lock-old).
 
 While it waits it names, each time they change, and again every 5 minutes
 while they do not, on a line of its own, its place in line and each job ahead
@@ -537,7 +541,11 @@ def main(argv: list[str]) -> int:
         done.set()
         teller.join()
     os.sched_setaffinity(0, held)
-    os.setpriority(os.PRIO_PROCESS, 0, 19)  # the lowest, which CMD and all it starts inherit (#lock-yield)
+    if TOLD not in os.environ:  # else at the outer job's (#lock-nested)
+        # CMD and all it starts inherit it: the lowest (#lock-yield), or a merge-path job's, never below this command's
+        # own nice, which it cannot lower (#lock-merge-share)
+        nice = max(10, os.getpriority(os.PRIO_PROCESS, 0)) if "--merge" in asks else 19
+        os.setpriority(os.PRIO_PROCESS, 0, nice)
     print(f"flock: getting lock took {time.monotonic() - start:.6f} seconds",
           file=sys.stderr, flush=True)
     if started := head():

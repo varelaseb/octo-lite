@@ -661,7 +661,7 @@ def by_recipe(name, command, heavy=False):
     nothing, its limit 600s."""
     mkdir, run, lock = spans("#roles-test-run", "mkdir ", "setsid ", "exec octo-lite-lock ")
     if heavy:
-        run = run.replace(lock.replace("octo-lite-lock [asks] ", ""), lock)
+        run = run.replace(lock.replace("octo-lite-lock [asks] ", "nice -n 19 "), lock)
     return f"{mkdir} && " + (run.replace("<name>", name).replace("<limit>", "600").replace("[asks] ", "")
                              .replace("<command>", command))
 
