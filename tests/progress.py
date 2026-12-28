@@ -51,11 +51,11 @@ def under(pid: int) -> list[int]:
     """Process pid and every one under it."""
     found = [pid]
     for pid in found:
-        for children in Path(f"/proc/{pid}/task").glob("*/children"):
-            try:
+        try:
+            for children in Path(f"/proc/{pid}/task").glob("*/children"):
                 found += map(int, children.read_text().split())
-            except OSError:
-                pass
+        except OSError:  # gone mid-scan
+            pass
     return found
 
 
