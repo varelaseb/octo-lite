@@ -9,10 +9,11 @@ CI's image too, may ship Chrome at the fixed path Playwright looks in."""
 from __future__ import annotations
 
 import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests import progress
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGESHOW = ROOT / "agents" / "skills" / "stageshow"
@@ -47,9 +48,9 @@ class NoChromeTest(unittest.TestCase):
             (tmp / "still.html").write_text(STILL)
             env = {k: v for k, v in os.environ.items() if k != "CHROME_PATH"}
             env["NODE_OPTIONS"] = f"--import={(tmp / 'refuse.mjs').as_uri()}"
-            r = subprocess.run(["node", "scripts/film.mjs", (tmp / "still.html").as_uri(), "--still",
-                                "--out", str(tmp / "still.png")],
-                               cwd=STAGESHOW, env=env, capture_output=True, text=True, timeout=120)
+            r = progress.run(["node", "scripts/film.mjs", (tmp / "still.html").as_uri(), "--still",
+                              "--out", str(tmp / "still.png")],
+                             cwd=STAGESHOW, env=env)
             still = tmp / "still.png"
             return r, still.read_bytes()[:8] if still.exists() else None
 
