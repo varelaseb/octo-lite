@@ -446,6 +446,39 @@ class LaneRecordTests(unittest.TestCase):
         # no link.
         self.assert_answered(self.gate_answered_by(self.SPEC_GO, "spec review")[1], "spec review", "Accept spec")
 
+    def test_operator_answer_in_chat_answers_only_its_question(self) -> None:
+        # spec #acceptance-gate-answer-own-ask, #handoff-kind-gate: the answer's
+        # chain appends one gate line answered naming the question it answers by
+        # that asked line's ask, none when it has none, and wakes the owner.
+        command = self.operator_chain("jq -nc ")
+        for ask in ("5e1f09ab", ""):
+            with self.subTest(ask=ask), tempfile.TemporaryDirectory() as state:
+                log = Path(state) / "lanes/ann74-notes.handoffs.jsonl"
+                log.parent.mkdir()
+                before = "".join(json.dumps({**self.gate_examples()["answer"], "ask": q}) + "\n" for q in ("0", "5e1f09ab"))
+                log.write_text(before, encoding="utf-8")
+                fill = {"<lane name>": "ann74-notes", "<answer>": 'Drop "100%" of it', "<ask>": ask}
+                calls = self.run_chain(command, fill, 0, state)
+                self.assertEqual(calls, ['herdr-say ann74-notes Answer recorded in your hand-off log: Drop "100%" of it'])
+                text = log.read_text(encoding="utf-8")
+                self.assertTrue(text.startswith(before))
+                line = json.loads(text[len(before):])
+                self.assertRegex(line.pop("at"), UTC)
+                self.assertEqual(line, {"kind": "gate", "gate": "answer", "event": "answered",
+                                        "answer": 'Drop "100%" of it', **({"ask": ask} if ask else {})})
+        self.assertIn("`<ask>` the `ask` of the asked line it answers, empty when that line has none",
+                      OPERATOR.read_text(encoding="utf-8"))
+
+    def test_owner_names_the_question_a_page_answer_closes(self) -> None:
+        # spec #acceptance-gate-answer-own-ask, #handoff-kind-gate: only a
+        # question's gate line shows an ask; the owner's answered line copies it.
+        self.assertEqual([gate for gate, line in self.gate_examples().items() if "ask" in line], ["answer"])
+        self.assertIn("Append `answered` lines for page hand-offs you consume directly, a question's with the `ask` of "
+                      "the asked line it answers, none when that line has none",
+                      (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8"))
+        skill = " ".join((ROOT / "skills/herdr-comms/SKILL.md").read_text(encoding="utf-8").split())
+        self.assertIn("On a question, `gate` `answer`, the line also gets `ask`, a new id", skill)
+
     def test_operator_spec_acceptance_wakes_the_owner_naming_the_receipt(self) -> None:
         # spec #acceptance-receipt-wakes, #gates-chat-acceptance: once the receipt
         # posts, the owner's pane gets a message naming it on the lane's PR.

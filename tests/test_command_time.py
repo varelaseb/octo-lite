@@ -1366,8 +1366,8 @@ class MissingAskTests(OperatorCase):
         with (lanes / f"{name}.handoffs.jsonl").open("a") as log:
             log.writelines(f"{line if isinstance(line, str) else json.dumps(line)}\n" for line in lines)
 
-    def gate(self, gate: str, event: str) -> dict:
-        return {"at": "2026-12-27T00:00:00Z", "kind": "gate", "gate": gate, "event": event}
+    def gate(self, gate: str, event: str, **fields: str) -> dict:
+        return {"at": "2026-12-27T00:00:00Z", "kind": "gate", "gate": gate, "event": event, **fields}
 
     def queue(self, *lanes: str) -> None:
         (self.dir / "operator.asks.toml").write_text(
@@ -1390,6 +1390,29 @@ class MissingAskTests(OperatorCase):
         self.assertEqual("", self.beside("true"))
         self.lane("ann1-a", self.gate("spec review", "asked"))
         self.assertEqual(self.notice("ann1-a (spec review)"), self.beside("true"), "asked again")
+
+    def test_an_answer_closes_only_the_ask_it_answers(self) -> None:
+        # handoff-kind-gate, acceptance-gate-answer-own-ask
+        def asked(**fields: str) -> dict:
+            return self.gate("answer", "asked", **fields)
+
+        def answered(**fields: str) -> dict:
+            return self.gate("answer", "answered", **fields)
+
+        for lines, still in (
+                ([asked(ask="a"), asked(ask="b")], "answer, answer"),
+                ([asked(ask="a"), asked(ask="b"), answered(ask="b")], "answer"),
+                ([asked(ask="a"), asked(ask="b"), answered(ask="b"), answered(ask="a")], ""),
+                ([asked(ask="a"), asked(ask="b"), asked(), answered()], ""),
+                ([asked(ask="a"), asked(ask="a")], "answer"),
+                ([asked(), asked()], "answer"),
+                ([asked(), asked(ask="a"), answered(ask="a")], "answer"),
+                ([asked(), answered(ask="a")], "answer"),
+                ([self.gate("merge", "asked"), asked(ask="a"), answered()], "merge")):
+            with self.subTest(lines=lines):
+                (self.dir / "lanes/ann1-a.handoffs.jsonl").unlink(missing_ok=True)
+                self.lane("ann1-a", *lines)
+                self.assertEqual(self.notice(f"ann1-a ({still})") if still else "", self.beside("true"))
 
     def test_a_gate_line_appended_after_a_cut_off_one_is_read_whole(self) -> None:
         # spec/domains/octo-lite.spec.html#handoff-lines-json: the answer lands

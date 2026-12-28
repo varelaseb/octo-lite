@@ -4123,6 +4123,21 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(lines[1]["sent"], "native w5:p2")
         self.assertEqual((lines[1]["kind"], lines[1]["event"], lines[1]["gate"]), ("gate", "asked", "spec review"))
 
+    def test_ask_gives_each_question_an_id_of_its_own_and_no_other_gate_one(self):
+        # transport-ask, acceptance-gate-answer-own-ask: both forms, however
+        # close together, unless the fields carry a question's id already.
+        log = self.asked()
+        question = {**self.FIELDS, "gate": "answer", "verb": "Answer"}
+        for fields in (question, {**question, "ask": "q1"}, self.FIELDS, {**self.FIELDS, "gate": "merge"}):
+            for args in (("ann1", json.dumps(fields), self.MESSAGE), ("--sent", "ann1", json.dumps(fields))):
+                r = self.ask(*args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        asks = [json.loads(line).get("ask") for line in log.read_text().splitlines()]
+        for ask in asks[:2]:
+            self.assertRegex(ask or "", r"^[0-9a-f]{8}$")
+        self.assertNotEqual(asks[0], asks[1])
+        self.assertEqual(asks[2:], ["q1", "q1", None, None, None, None])
+
     def test_ask_after_a_line_cut_off_before_its_end_starts_a_line_of_its_own(self):
         # handoff-lines-json: so every reader sees the ask.
         log = self.asked()

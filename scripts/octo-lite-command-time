@@ -622,8 +622,8 @@ def hands_on(command: str, cwd: str) -> str | None:
 
 
 def missing_asks() -> str | None:
-    """Each open lane whose hand-off log holds a gate asked with no later
-    answer, while no ask in the asks queue names the lane
+    """Each open lane whose hand-off log holds an ask with no later line
+    answering it, while no ask in the asks queue names the lane
     (octo-lite.spec.html#roles-operator-asks)."""
     import tomllib
     sys.path.insert(0, str(Path(__file__).resolve().parent))  # run through the installer's link
@@ -635,11 +635,15 @@ def missing_asks() -> str | None:
         log = record.with_suffix(".handoffs.jsonl")
         if record.stem in queued or not log.exists():
             continue
-        gates = {}
+        asks = {}  # (gate, ask) of each open asked line (octo-lite.spec.html#handoff-kind-gate)
         for line in (piece for pieces in octo_handoffs.read(log) for piece in pieces):
             if isinstance(line, dict) and line.get("kind") == "gate":
-                gates[line.get("gate")] = line.get("event")
-        asked = [str(gate) for gate, event in gates.items() if event == "asked"]
+                gate, ask = line.get("gate"), line.get("ask") or None
+                if line.get("event") == "asked":
+                    asks[gate, ask] = True
+                elif line.get("event") == "answered":
+                    asks = {key: True for key in asks if key != (gate, ask) and (ask or key[0] != gate)}
+        asked = [str(gate) for gate, _ in asks]
         if asked:
             missing.append(f"{record.stem} ({', '.join(asked)})")
     if missing:
