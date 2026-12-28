@@ -3,13 +3,14 @@
 one line each, its pid, what proves it, and its command. No command: not
 executable, so the installer links it nowhere.
 
-herdr_own.py TAG=ID FOLDER...     those of the agents in tab or space ID, in the
-                                  caller's Herdr session, their scratch folders
-                                  FOLDER
-herdr_own.py --leftovers ROOT...  those of agents no open pane holds, their
-                                  scratch folders in ROOT; fails, printing
-                                  none, when Herdr does not say which are open
+herdr_own.py TAG=ID ROOT... -- FOLDER...  those of the agents in tab or space ID,
+                                          in the caller's Herdr session, their
+                                          scratch folders FOLDER
+herdr_own.py --leftovers ROOT...          those of agents no open pane holds;
+                                          fails, printing none, when Herdr does
+                                          not say which are open
 
+Each scratch folder on the box is in a ROOT.
 It reads the process table once, before it asks Herdr what is open, so an agent
 started meanwhile never reads as closed."""
 
@@ -83,8 +84,9 @@ def within(session):
 
 
 def herdr(session, *args):
-    """Herdr's answer in session."""
-    return json.loads(subprocess.run(["herdr", *args], env=within(session), capture_output=True, text=True).stdout)
+    """Herdr's answer in session; fails on an error, or on none."""
+    return json.loads(subprocess.run(["herdr", *args], env=within(session), capture_output=True, text=True,
+                                     check=True).stdout)
 
 
 def servers(procs, sessions):
@@ -110,18 +112,21 @@ def state(session, *args):
                           check=True).stdout.splitlines()
 
 
-def held_open(sessions):
+def held_open(sessions, closing):
     """The open tabs, each (session, tab), a stopped session's as (session,
     None), and the scratch folder of each agent an open pane holds: one Herdr
-    lists, one its running record names, or one a parked line does. A stopped
-    session starts again with its panes, so each it recorded counts."""
+    lists, one its running record names, or one a parked line does. A pane or
+    agent row of a session that closing says is being closed counts as closed.
+    A stopped session starts again with its panes, so each it recorded counts."""
     tabs, folders = set(), set()
     for listed in sessions:
         session = "" if listed["name"] == "default" else listed["name"]
         panes, names = None, set()
         if listed["running"]:
-            panes = {p["pane_id"]: p["tab_id"] for p in herdr(session, "pane", "list")["result"]["panes"]}
-            names = {a.get("name") for a in herdr(session, "agent", "list")["result"]["agents"]}
+            panes = {p["pane_id"]: p["tab_id"] for p in herdr(session, "pane", "list")["result"]["panes"]
+                     if not closing(session, p)}
+            names = {a.get("name") for a in herdr(session, "agent", "list")["result"]["agents"]
+                     if not closing(session, a)}
         tabs |= {(session, tab) for tab in ([None] if panes is None else panes.values())}
         folder = Path(state(session)[0])
         for record in folder.glob("running/*"):
@@ -136,43 +141,52 @@ def held_open(sessions):
     return tabs, folders
 
 
-def main(what, *folders):
+def main(what, *paths):
     leftovers = what == "--leftovers"
+    split = len(paths) if leftovers else paths.index("--")
+    roots, folders = paths[:split], paths[split + 1:]
+    # A close's tab or space; --leftovers matches none.
+    tag, _, tag_id = what.partition("=")
+    own_session = os.environ.get("HERDR_SESSION", "")
+
+    def closing(session, row):
+        """True when Herdr's row of session is in what the close closes."""
+        return session == own_session and row.get(tag.removeprefix("HERDR_").lower()) == tag_id
+
     procs = table()
+    herdrs, tabs, held = set(), None, set()
     try:
         sessions = herdr("", "session", "list", "--json")["sessions"]
         herdrs = servers(procs, sessions)
-        tabs, held = held_open(sessions) if leftovers else (set(), set())
+        tabs, held = held_open(sessions, closing)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as e:
         if leftovers:
             sys.exit(f"herdr-close: Herdr did not say which agents are open; nothing ended: {e!r}")
-        # Its server unknown, only a tag and descent prove a process.
-        herdrs, held, folders = set(), set(), ()
-    roots = folders if leftovers else {os.path.dirname(f) for f in folders}
-    scratch = re.compile(rf"((?:{'|'.join(map(re.escape, roots))})/[0-9a-f]+)(?:/.*| \(deleted\))?", re.S) if roots else None
+        # What is open unknown in one session or all, only a tag and descent prove a process.
+        folders = ()
+    scratch = re.compile(rf"((?:{'|'.join(map(re.escape, roots))})/[0-9a-f]+)(?:/.*| \(deleted\))?", re.S)
 
     def folder_of(path):
         """The scratch folder path is in, or is."""
-        found = scratch and scratch.fullmatch(path)
+        found = scratch.fullmatch(path)
         return found and found[1]
 
-    tag, _, tag_id = what.partition("=")
-
     def closed(p):
-        """True when what p's environment names is closed."""
-        if leftovers:
-            return tabs.isdisjoint({(p.session, p.env["HERDR_TAB_ID"]), (p.session, None)})
-        return p.env.get(tag) == tag_id and p.session == os.environ.get("HERDR_SESSION", "")
+        return p.tagged and p.env.get(tag) == tag_id and p.session == own_session
 
-    # A folder an open tab's process has too proves nothing; to a leftover, an
-    # open pane's shell is one, whatever its tags say, as Herdr may move it.
-    held |= {folder_of(p.env.get("TMPDIR", "")) for p in procs.values()
-             if p.tagged and not closed(p) or leftovers and p.parent in herdrs}
+    # A pane Herdr moved is open, though its shell still names the tab it left.
+    if tabs is not None:
+        tabs |= {(p.session, p.env["HERDR_TAB_ID"]) for p in procs.values()
+                 if p.tagged and p.parent in herdrs and not closed(p)}
 
-    def proving(path):
-        folder = folder_of(path)
-        return folder if folder not in held and (leftovers or folder in folders) else None
+    def open_elsewhere(p):
+        """True when p names an open tab, or, Herdr not saying, any tab."""
+        return p.tagged and not closed(p) and (
+            tabs is None or not tabs.isdisjoint({(p.session, p.env["HERDR_TAB_ID"]), (p.session, None)}))
 
+    # The folders of open agents, one named again after a closed one included.
+    held |= {folder_of(p.env.get("TMPDIR", "")) for p in procs.values() if open_elsewhere(p)}
+    held.discard(None)
     units = {procs[pid].unit for pid in herdrs}
 
     @lru_cache(None)
@@ -185,10 +199,17 @@ def main(what, *folders):
             return None
         if herdrs and p.unit not in units and re.fullmatch(r".*\.service|session-.*\.scope", p.unit):
             return False
-        if p.tagged:
-            return closed(p) and (proving(p.env.get("TMPDIR", "")) or (False if leftovers else what))
+        if closed(p):
+            return what
+        if open_elsewhere(p):
+            return False
         above = proof(p.parent)
-        return above if above is not None else next(filter(None, map(proving, p.places)), None)
+        if above is not None:
+            return above
+        shown = [folder for folder in map(folder_of, p.places) if folder]
+        if not held.isdisjoint(shown):
+            return False
+        return next((folder for folder in shown if leftovers or folder in folders), None)
 
     callers, pid = set(), os.getpid()
     while pid in procs:

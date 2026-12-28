@@ -428,7 +428,7 @@ else kind=space; tag=HERDR_WORKSPACE_ID; field=workspace_id; cmd=(workspace clos
 agents="$(herdr agent list 2>/dev/null | jq -r --arg f "$field" --arg id "$id" \
   '.result.agents[]? | select(.[$f] == $id) | (.name // empty), .pane_id' 2>/dev/null)"
 # The processes the agents in it started, one pid per line.
-own() { python3 "$here/herdr_own.py" "$tag=$id" "${scratch[@]}" | cut -d' ' -f1; }
+own() { python3 "$here/herdr_own.py" "$tag=$id" "${roots[@]}" -- "${scratch[@]}" | cut -d' ' -f1; }
 # True when process $1 is one of those, as it was read or as it shows now.
 inside() { [[ " ${pids[*]} " == *" $1 "* ]] || own | grep -xF "$1" >/dev/null; }
 
