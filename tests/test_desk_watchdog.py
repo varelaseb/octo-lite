@@ -183,6 +183,12 @@ class DeskWatchdogTest(WatchdogCase):
         self.assertEqual(out.count("sentry-triage-desk.handoffs.jsonl: line 2 is not a JSON object; skipped"), 1)
         self.assertEqual((box.replaced, box.started, box.said), ([], [], []))
 
+    def test_a_parked_desk_named_apart_from_its_record_is_not_dead(self):
+        # handoff-parked-now: its latest parked line names its pane.
+        self.desk(runtime="claude", running=False)
+        self.log("sentry-triage-desk", {"at": "2026-12-20T00:00:00Z", "kind": "parked", "pane": "w126:p2", "name": "sentry"})
+        self.assertIn("claude PARKED", self.run_pass(FakeBox(up={"codex": True}), None, "--stall-minutes", "0"))
+
     def test_a_park_appended_after_a_cut_off_line_is_read_whole(self):
         # octo-lite.spec.html#handoff-lines-json: the parked line lands on the
         # cut-off one, which is named once.
@@ -459,6 +465,40 @@ class GoneOwnerTest(WatchdogCase):
         self.lane("ann1-a", "w1:p2", {"at": "2026-12-19T00:00:00Z", "kind": "parked", "pane": "w0:p2"})
         self.hours(FakeBox(), 0, 25)
         self.assertTrue((self.state / "lanes/archive/ann1-a.toml").exists())
+
+    PARK = {"at": "2026-12-19T09:00:00Z", "kind": "parked", "pane": "w1:p2", "name": "ann1-a"}
+    RESUMED = {"at": "2026-12-19T08:00:00Z", "kind": "resumed", "pane": "w1:p2", "name": "ann1-a"}
+
+    def test_an_owner_that_ran_again_since_its_park_is_archived_and_told(self):
+        # acceptance-gone-resumed, handoff-parked-now: by its resumed line, or
+        # in a log older than those by a line it wrote; the log's order
+        # decides, each of these stamped before the park.
+        for later in (self.RESUMED, {**self.RESUMED, "pane": "w3:p1"},
+                      {"at": "2026-12-19T08:00:00Z", "kind": "spawn", "pane": "w8:p4", "name": "implementer-ann-1"},
+                      {"at": "2026-12-19T08:00:00Z", "kind": "gate", "gate": "merge", "event": "asked"}):
+            with self.subTest(later=later):
+                self.setUp()
+                self.lane("ann1-a", "w1:p2", self.PARK, later)
+                box = FakeBox()
+                self.hours(box, 0, 25)
+                self.assertTrue((self.state / "lanes/archive/ann1-a.toml").exists())
+                self.assertEqual([to for to, _ in box.said], ["wD:p1M4"])
+                self.assertIn("archived ann1-a (ANN1, no PR)", box.said[0][1])
+
+    def test_an_owner_that_has_not_run_since_its_latest_park_stays(self):
+        # handoff-parked-now: parked again after a resume, or its park followed
+        # only by lines others write.
+        worker = {"pane": "w8:p3", "name": "implementer-ann-1"}
+        for lines in ((self.PARK, self.RESUMED, self.PARK),
+                      (self.PARK, {"at": "2026-12-19T10:00:00Z", "kind": "gate", "gate": "merge", "event": "answered"}),
+                      (self.PARK, {**self.PARK, **worker}), (self.PARK, {**self.RESUMED, **worker})):
+            with self.subTest(lines=lines):
+                self.setUp()
+                files = self.lane("ann1-a", "w1:p2", *lines)
+                box = FakeBox()
+                self.hours(box, 0, 25)
+                self.assert_open("ann1-a", files)
+                self.assertEqual(box.said, [])
 
     def test_nothing_is_archived_while_herdr_lists_no_panes_or_for_a_standing_desk(self):
         files = self.lane("ann1-a", "w1:p2")

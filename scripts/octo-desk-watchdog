@@ -236,21 +236,28 @@ def records(state: Path) -> list[tuple[Path, dict]]:
 
 
 def parked(path: Path, pane: str) -> bool:
-    """True when the latest parked line of lane record path's hand-off log names pane. A line that is no JSON
-    object is named and skipped (octo-lite.spec.html#handoff-lines-json)."""
+    """True when the hand-off log of lane record path shows its owner parked in pane, and nothing after that
+    park, in the log's own order, shows it ran again (octo-lite.spec.html#handoff-parked-now). A line that is no
+    JSON object is named and skipped (octo-lite.spec.html#handoff-lines-json)."""
     log = path.with_suffix(".handoffs.jsonl")
     try:
         lines = octo_handoffs.read(log)
     except FileNotFoundError:
         return False
-    latest: dict = {}
+    held = False
     for number, pieces in enumerate(lines, 1):
         if any(isinstance(piece, str) for piece in pieces):
             print(f"{log}: line {number} is not a JSON object; skipped")
         for line in pieces:
-            if isinstance(line, dict) and line.get("kind") == "parked" and str(line.get("at")) >= str(latest.get("at", "")):
-                latest = line
-    return latest.get("pane") == pane
+            if isinstance(line, str) or (line.get("kind") == "gate" and line.get("event") == "answered"):
+                continue
+            if line.get("kind") in ("parked", "resumed"):
+                # The owner's: no name, the lane's, or, for a desk named apart from its record, its pane.
+                if line.get("name") in (None, path.stem) or line.get("pane") == pane:
+                    held = line["kind"] == "parked" and line.get("pane") == pane
+                continue
+            held = False
+    return held
 
 
 def desks(state: Path, agents: dict[str, dict]) -> list[dict]:

@@ -3597,6 +3597,18 @@ class HerdrWrapperTest(unittest.TestCase):
         with open(lanes / f"{lane}.handoffs.jsonl", "a") as f:
             f.write(json.dumps(line) + "\n")
 
+    def lane_lines(self, lane):
+        log = self.session_dir(None) / "lanes" / f"{lane}.handoffs.jsonl"
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def assert_resumed_line(self, lane, name, pane):
+        # acceptance-park-wake-line: one resumed line, the last of the log its
+        # parked line is in (octo-lite.spec.html#handoff-kind-resumed).
+        lines = self.lane_lines(lane)
+        self.assertEqual([line["kind"] for line in lines].count("resumed"), 1)
+        self.assertRegex(lines[-1].pop("at"), r"\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+        self.assertEqual(lines[-1], {"kind": "resumed", "pane": pane, "name": name})
+
     def test_say_resumes_a_parked_worker_in_the_callers_space(self):
         self.dialog.write_text("none\n")
         self.parked_line("ann45", at="2026-10-14T09:00:00Z", pane="w1:p7",
@@ -3611,6 +3623,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[-8:], ["--agent", "implementer", "--resume", "s-1", "--model", "default", "--system-prompt-snapshot", "off"])
         self.assertIn("tab create --workspace w3 ", self.calls())
         self.assertIn("agent prompt w1:p1 hi", self.calls())
+        self.assert_resumed_line("ann45", "implementer-ann-1", "w1:p1")
 
     def test_a_resume_runs_on_the_box_model_setting_and_its_lines_name_it(self):
         # spec/domains/herdr-transport.spec.html#acceptance-park-resume-model,
@@ -3720,15 +3733,40 @@ class HerdrWrapperTest(unittest.TestCase):
         self.parked_line("ann46", pane="w9:p2", role="orchestrator")
         self.panes.write_text("w3:p7\nw9:p2\n")
         self.gone_file.write_text("w3:p7\nimplementer-ann-1\nw9:p2\nann46\n")
-        for target, name, pane, role in (("implementer-ann-1", "implementer-ann-1", "w3:p7", "implementer"),
-                                         ("w9:p2", "ann46", "w9:p2", "orchestrator")):
+        for lane, target, name, pane, role in (("ann45", "implementer-ann-1", "implementer-ann-1", "w3:p7", "implementer"),
+                                               ("ann46", "w9:p2", "ann46", "w9:p2", "orchestrator")):
             r = self.say(target, "what are you waiting on?", HERDR_WORKSPACE_ID="w1")
             self.assertEqual((r.returncode, r.stdout), (0, f"pane={pane} model=default\n"), r.stderr)
             argv = self.start_argv()
             self.assertEqual(argv[2:7], [name, "--kind", "claude", "--pane", pane])
             self.assertEqual(self.claude_args(), ["--name", name, "--agent", role, "--resume", "s-1", "--model", "default", "--system-prompt-snapshot", "off"])
             self.assertIn(f"agent prompt {pane} what are you waiting on?", self.calls())
+            self.assert_resumed_line(lane, name, pane)
         self.assertNotRegex(self.calls(), r"(tab|workspace) create")
+
+    def test_say_writes_the_resumed_line_before_the_message_goes(self):
+        # transport-wake-parked: the resumed agent refuses the message, which
+        # ends the send there, its line written already.
+        self.dialog.write_text("none\n")
+        self.parked_line("ann45", pane="w9:p2")
+        self.gone_file.write_text("w9:p2\nann45\n")
+        self.blocked_file.write_text("w1:p1 hi\n")
+        r = self.say("w9:p2", "hi")
+        self.assertEqual((r.returncode, r.stdout), (75, "pane=w1:p1 model=default\n"), r.stderr)
+        self.assert_resumed_line("ann45", "ann45", "w1:p1")
+
+    def test_a_resumed_line_it_cannot_write_is_named_and_holds_no_message_back(self):
+        # transport-wake-parked.
+        self.dialog.write_text("none\n")
+        self.parked_line("ann45", pane="w9:p2")
+        self.gone_file.write_text("w9:p2\nann45\n")
+        log = self.session_dir(None) / "lanes/ann45.handoffs.jsonl"
+        log.chmod(0o444)
+        r = self.say("w9:p2", "hi")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"herdr-say: w9:p2: its resumed line was not written to {log}\n", r.stderr)
+        self.assertIn("agent prompt w1:p1 hi", self.calls())
+        self.assertEqual([line["kind"] for line in self.lane_lines("ann45")], ["parked"])
 
     def test_a_failed_resume_fails_the_send_naming_it_never_as_a_rate_limit(self):
         # acceptance-park-resume-fails (ANN-1975): the resumed Claude never
@@ -3742,6 +3780,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(r.stderr.splitlines()[-1], "herdr-say: implementer-ann-1: its resume failed; not sent")
         self.assertEqual(self.calls().count("agent prompt "), 1, "it sent past the failed resume")
+        self.assertEqual([line["kind"] for line in self.lane_lines("ann45")], ["parked"])
 
     def test_say_resumes_a_parked_owner_in_a_new_lane_space(self):
         # A line without name is the owner under the lane's name.
@@ -3756,6 +3795,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(argv[2], "ann45")
         self.assertEqual(argv[-8:], ["--agent", "orchestrator", "--resume", "s-1", "--model", "default", "--system-prompt-snapshot", "off"])
         self.assertIn("agent prompt w1:p1 what are you waiting on?", self.calls())
+        self.assert_resumed_line("ann45", "ann45", "w1:p1")
 
     def test_say_sends_to_a_resumed_owner_once_its_claude_takes_input(self):
         # spec/domains/herdr-transport.spec.html#acceptance-park-wake (ANN-1946):

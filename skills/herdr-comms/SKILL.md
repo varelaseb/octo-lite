@@ -397,7 +397,9 @@ the line's name, role, and operating model
 names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
-caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
+caller's `$HERDR_WORKSPACE_ID`), `herdr-say` appends its resumed line
+(`spec/domains/octo-lite.spec.html#handoff-kind-resumed`) to that log, naming
+on stderr one it cannot write, it gets the message, and `herdr-say` prints its
 `pane=` and the `model=` it came back on; then the agent gets its goal back
 (`spec/domains/herdr-transport.spec.html#transport-wake-parked`). The message
 it resumed on ends with what it no longer has, when anything: each folder whose
