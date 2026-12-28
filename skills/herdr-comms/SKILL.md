@@ -487,12 +487,14 @@ carrying the link.
 The first form sends `MESSAGE` to the operator's pane (`pane` in
 `$(octo-lite-state)/operator.toml`) with `herdr-say` and, on its exit 0,
 appends one line to `$(octo-lite-state)/lanes/LANE.handoffs.jsonl`: `FIELDS`
-plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. The
-second appends the same line with `sent` `native <pane>` and sends nothing: a
-Claude sender runs it once its native send ([Send a report](#send-a-report))
-counts as sent. So an ask goes natively first, then `herdr-ask --sent`; with
-no live Claude session at the operator's pane, or a native send that failed,
-`herdr-ask` with the message.
+plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. On a
+question, `gate` `answer`, the line also gets `ask`, a new id its answered line
+copies; to send the same question again, give its `ask` in `FIELDS`. The
+second form appends the same line with `sent` `native <pane>` and sends
+nothing: a Claude sender runs it once its native send
+([Send a report](#send-a-report)) counts as sent. So an ask goes natively
+first, then `herdr-ask --sent`; with no live Claude session at the operator's
+pane, or a native send that failed, `herdr-ask` with the message.
 
 Exit codes are `herdr-say`'s ([Send a message](#send-a-message)) plus one:
 

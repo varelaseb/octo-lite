@@ -18,9 +18,10 @@
 # only on its exit 0, appends one line, one JSON object appended whole
 # (octo-lite.spec.html#handoff-lines-json), to
 # $(octo-lite-state)/lanes/LANE.handoffs.jsonl: FIELDS plus at (UTC, the
-# append), kind gate, event asked, and sent "herdr-say <pane>". Otherwise it
-# appends nothing and exits with herdr-say's code, stderr naming the ask as
-# not sent, so the caller treats it as a failed send
+# append), kind gate, event asked, and sent "herdr-say <pane>", and, on gate
+# answer, ask, a new id, unless FIELDS carries one. Otherwise it appends
+# nothing and exits with herdr-say's code, stderr naming the ask as not sent,
+# so the caller treats it as a failed send
 # (herdr-transport.spec.html#transport-native).
 # --sent appends the same line with sent "native <pane>" and sends nothing: a
 # Claude sender runs it once Claude reports its native send delivered or
@@ -55,5 +56,5 @@ fi
 # A last line cut off before its end keeps to itself (#handoff-lines-json).
 log="$state/lanes/$lane.handoffs.jsonl"
 [[ -z "$(tail -c1 "$log" 2>/dev/null)" ]] || echo >>"$log"
-jq -c --arg at "$(date -u +%FT%TZ)" --arg sent "$sent $pane" \
-  '. + {at: $at, kind: "gate", event: "asked", sent: $sent}' <<<"$fields" >>"$log"
+jq -c --arg at "$(date -u +%FT%TZ)" --arg sent "$sent $pane" --arg ask "$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')" \
+  '(if .gate == "answer" then {$ask} else {} end) + . + {at: $at, kind: "gate", event: "asked", sent: $sent}' <<<"$fields" >>"$log"
