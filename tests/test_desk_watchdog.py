@@ -17,6 +17,7 @@ import tomllib
 import unittest
 import uuid
 
+from tests import progress
 from tests.test_herdr import CLOSE, FAKE_HERDR, STATE, fake_herdr_env
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/octo-desk-watchdog"
@@ -533,8 +534,7 @@ class WiringTest(unittest.TestCase):
                 path.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n{body}\n')
                 path.chmod(0o755)
             env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=str(home))
-            done = subprocess.run([str(SCRIPT), "--once", "--state", str(state), "--stall-minutes", "0"],
-                                  env=env, capture_output=True, text=True, timeout=60)
+            done = progress.run([str(SCRIPT), "--once", "--state", str(state), "--stall-minutes", "0"], env=env)
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertIn("desk w5:p2 agy DEAD (no agent in its pane) -> failover to claude", done.stdout)
             said = calls.read_text().splitlines()
@@ -563,8 +563,8 @@ class WiringTest(unittest.TestCase):
             env = dict(os.environ, PATH=f"{bin_}:{os.environ['PATH']}", HOME=tmp)
             for exits, sends in (("75", 1), ("0", 2), ("0", 2)):
                 code.write_text(exits)
-                subprocess.run([str(SCRIPT), "--state", str(state), "--stall-minutes", "0"],
-                               env=env, capture_output=True, check=True, timeout=60)
+                done = progress.run([str(SCRIPT), "--state", str(state), "--stall-minutes", "0"], env=env)
+                self.assertEqual(done.returncode, 0, done.stderr)
                 said = calls.read_text().splitlines()
                 self.assertEqual(len(said), sends)
             for line in said:
@@ -618,8 +618,7 @@ fi
             record.write_text('owner = "w5:p2"\ngoal = "g"\nruntime = "agy"\nstanding = true\n')
 
             def run_pass(**more):
-                return subprocess.run([str(SCRIPT), "--stall-minutes", "0"], env={**env, **more}, capture_output=True,
-                                      text=True, timeout=120)
+                return progress.run([str(SCRIPT), "--stall-minutes", "0"], env={**env, **more})
             first = run_pass(FAKE_CLAUDE_BOOT="99")
             self.assertIn("desk: start on claude failed; next pass tries again", first.stdout, first.stderr)
             self.assertEqual(tomllib.loads(record.read_text())["runtime"], "agy")
@@ -656,8 +655,8 @@ class InstallTimerTest(unittest.TestCase):
         (bin_ / "systemctl").chmod(0o755)
         repo = SCRIPT.parents[1]
         path = f"{bin_}:{repo / 'tests/offline-bin'}:{repo / 'tests/floor-bin'}:{os.environ['PATH']}"
-        run = subprocess.run([str(repo / "scripts/install-octo-lite"), "--prefix", str(prefix), *extra],
-                             capture_output=True, text=True, env={**os.environ, "PATH": path}, timeout=300)
+        run = progress.run([str(repo / "scripts/install-octo-lite"), "--prefix", str(prefix), *extra],
+                           env={**os.environ, "PATH": path})
         return prefix, run
 
     def said(self):

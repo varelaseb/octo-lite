@@ -23,6 +23,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests import progress
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/report/SKILL.md"
 COMMAND = "node ~/.claude/skills/report/self-check.mjs <report folder>"
@@ -83,8 +85,8 @@ class ReportSelfCheckTest(unittest.TestCase):
         self.env = {**os.environ, "HOME": str(home), "TMPDIR": str(self.tmp / "scratch"), "CHROME_PATH": chrome}
 
     def self_check(self, folder: Path) -> list[str]:
-        r = subprocess.run(["bash", "-c", COMMAND.replace("<report folder>", '"$1"'), "bash", str(folder)],
-                           env=self.env, capture_output=True, text=True, timeout=120)
+        r = progress.run(["bash", "-c", COMMAND.replace("<report folder>", '"$1"'), "bash", str(folder)],
+                         env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.splitlines()
 
@@ -130,8 +132,8 @@ class ReportSelfCheckTest(unittest.TestCase):
         folder = self.tmp / "report"
         (folder / "screens").mkdir(parents=True, exist_ok=True)
         command = CAPTURE.replace("<url>", '"$1"').replace("<report folder>", '"$2"').replace("<name>", name)
-        return subprocess.run(["bash", "-c", command.replace(" [--width 1280] [--dark]", options), "bash", url, str(folder)],
-                              env=self.env, capture_output=True, text=True, timeout=120)
+        return progress.run(["bash", "-c", command.replace(" [--width 1280] [--dark]", options), "bash", url, str(folder)],
+                            env=self.env)
 
     def test_capture_writes_a_screen_whole_into_the_folder(self) -> None:
         # spec #roles-report-visual: a screen is captured whole, top to bottom.

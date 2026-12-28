@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ import unittest
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+
+from tests import progress
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "octo-lite-archive"
@@ -85,7 +88,7 @@ class ArchiveCase(unittest.TestCase):
 
     def run_archive(self, *args: str, induce: str = "") -> subprocess.CompletedProcess:
         command = [sys.executable, "-c", INDUCED, SCRIPT, induce] if induce else [SCRIPT]
-        return subprocess.run([*command, *args], capture_output=True, text=True, env=self.env, timeout=60)
+        return progress.run([*command, *args], env=self.env)
 
     def write(self, path: Path, data: str, days: float) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -301,10 +304,12 @@ class RunTest(ArchiveCase):
             fcntl.flock(log.fileno(), fcntl.LOCK_EX)
             waiting = subprocess.Popen([SCRIPT], env=self.env)
             self.addCleanup(waiting.kill)
-            time.sleep(1)
-            self.assertIsNone(waiting.poll())
+            # /proc/locks lists a process waiting on a lock as "1: -> FLOCK ADVISORY WRITE pid ..."
+            blocked = rf"^\d+: -> FLOCK .* {waiting.pid} "
+            progress.progressing(waiting, lambda: re.search(blocked, Path("/proc/locks").read_text(), re.M),
+                                 "the run never waited on the log")
             self.assert_on_box(made)
-        self.assertEqual(0, waiting.wait(timeout=60))
+        self.assertEqual(0, progress.ended(waiting))
         self.assert_archived(made)
 
 

@@ -21,7 +21,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from tests.test_box_lock import FAULT
+from tests import progress
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORDER = ROOT / "skills" / "implement-spec" / "assets" / "prototype-video"
@@ -343,16 +343,15 @@ class RecordingTest(unittest.TestCase):
         return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
                               check=True).stdout.strip()
 
-    def record(self, mockup, *viewports, program=None, args=(), timeout=None, cwd=None):
-        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS, STILL), killed after
-        `timeout` s, from `cwd`, the mockup's repo unless given."""
+    def record(self, mockup, *viewports, program=None, args=(), cwd=None):
+        """The recorder's run on the mockup, with `args`, or `program`'s, which runs it (TAPS, STILL), from
+        `cwd`, the mockup's repo unless given."""
         (self.repo / "screen.mockup.html").write_text(mockup)
         self.commit(self.repo, "screen")
         recorder = ["node", "--input-type=module", "-e", program, str(RECORDER)] if program else [
             str(RECORDER / "prototype-video")]
-        return subprocess.run([*recorder, str(self.repo / "screen.mockup.html"),
-                               self.site.address, *(f"--viewport={v}" for v in viewports), *args],
-                              capture_output=True, text=True, cwd=cwd or self.repo, timeout=timeout)
+        return progress.run([*recorder, str(self.repo / "screen.mockup.html"),
+                             self.site.address, *(f"--viewport={v}" for v in viewports), *args], cwd=cwd or self.repo)
 
     def test_presses_that_open_pages_record_and_pass_their_check(self):
         """The card's press lands on the card, not the button over its right, on a desktop judged once the cursor
@@ -908,7 +907,7 @@ console.log(JSON.stringify(like(color(frames.at(-1), { x: press.x - 150, y: pres
         no answer from it, as annotateanything's QA settle never counts one busy (jev-capture #jc-ac-settle): with the
         recorder's clock standing still (STILL), the recording ends, however slow the box, where a step waiting on the
         stream never would, as no bound ends that wait."""
-        result = self.record(mockup("/stream/", ("chat", "The chat", "")), "desktop", program=STILL, timeout=FAULT)
+        result = self.record(mockup("/stream/", ("chat", "The chat", "")), "desktop", program=STILL)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_part_no_press_reaches_fails_naming_its_step(self):

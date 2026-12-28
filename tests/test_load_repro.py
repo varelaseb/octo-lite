@@ -18,7 +18,8 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.test_box_lock import DOCTOR, FAULT, WAIT
+from tests import progress
+from tests.test_box_lock import DOCTOR, WAIT
 from tests.test_run_recipe import NAME, Recipe, session, spans
 
 # A test counting its runs beside it that fails the run its argument names, as
@@ -64,11 +65,7 @@ class LoadReproTest(Recipe):
 
     def holding(self, proc: subprocess.Popen, folder: Path) -> int:
         """The repro's session once its test runs, its loops started before it."""
-        deadline = time.monotonic() + FAULT
-        while not Path(f"{self.lane_test(folder.name)}.runs").exists():
-            self.assertIsNone(proc.poll(), "the repro ended before its test ran")
-            self.assertLess(time.monotonic(), deadline, "the repro's test never ran")
-            time.sleep(0.02)
+        progress.progressing(proc, Path(f"{self.lane_test(folder.name)}.runs").exists, "the repro's test never ran")
         return self.session_of(folder)
 
     def output(self, lane: str = "lane") -> str:
@@ -106,38 +103,37 @@ class LoadReproTest(Recipe):
         jobs = [line for line in queue if line.startswith("ok box lock job running: ")]
         self.assertEqual(len(jobs), 1, queue)
         self.assertRegex(jobs[0], rf", short, on 1 CPU for .*, process {sid}$")
-        other = subprocess.run(["octo-lite-lock", "--short", "true"], cwd=self.tmp, env=self.env,
-                               capture_output=True, text=True, timeout=FAULT)
+        other = progress.run(["octo-lite-lock", "--short", "true"], cwd=self.tmp, env=self.env)
         self.assertEqual(other.returncode, 0, other.stderr)
         self.assertIsNone(proc.poll(), "the other lane's short job ran beside the repro, never after it")
         Path(f"{self.lane_test()}.end").touch()
-        self.assertEqual(proc.wait(FAULT), 0, self.output())
-        self.assertEqual(self.left(sid), [], "none of its load still runs")
+        self.assertEqual(progress.ended(proc), 0, self.output())
+        self.assert_none_left("some of its load", sid)
 
     def test_before_the_fix_the_first_failing_run_ends_it_with_its_assertion(self):
         # #acceptance-load-repro-fails
         proc, folder = self.repro(TEST, "5", fails="3")
-        self.assertEqual(proc.wait(FAULT), 1, self.output())  # the test's own code, within its limit
+        self.assertEqual(progress.ended(proc), 1, self.output())  # the test's own code, within its limit
         self.assertEqual(Path(f"{self.lane_test()}.runs").read_text(), "3\n", "no run after the first failing one")
         self.assertIn("AssertionError: run 3 took 7.2s, past its 5s bound", self.output())
         self.assertNotIn("runs passed", self.output())
-        self.assertEqual(self.left(self.session_of(folder)), [], "none of its load still runs")
+        self.assert_none_left("some of its load", self.session_of(folder))
 
     def test_after_the_fix_every_run_passes_and_it_says_how_many_ran(self):
         # #acceptance-load-repro-holds
         proc, folder = self.repro(TEST, "3")
-        self.assertEqual(proc.wait(FAULT), 0, self.output())
+        self.assertEqual(progress.ended(proc), 0, self.output())
         self.assertEqual(Path(f"{self.lane_test()}.runs").read_text(), "3\n")
         self.assertIn("runs passed: 3\n", self.output())
-        self.assertEqual(self.left(self.session_of(folder)), [], "none of its load still runs")
+        self.assert_none_left("some of its load", self.session_of(folder))
 
     def test_a_test_that_hangs_ends_at_the_limit_with_its_load(self):
         # #acceptance-load-repro-hangs
         proc, folder = self.repro(HOLD, "3", limit=f"{self.budget()}s")
         sid = self.holding(proc, folder)
         running = session(sid)
-        self.assertEqual(proc.wait(FAULT), 124, self.output())  # timeout's, at its limit
-        self.assertEqual(self.left(sid, *running), [], "no process it started still runs, its loops included")
+        self.assertEqual(progress.ended(proc), 124, self.output())  # timeout's, at its limit
+        self.assert_none_left("a process it started, its loops included,", sid, *running)
 
     def test_a_short_job_with_a_repro_in_every_short_place_starts_within_the_wait_budget(self):
         # #acceptance-load-repro-place
@@ -152,12 +148,11 @@ class LoadReproTest(Recipe):
         # It asks halfway through their limit, so its wait, their limit's rest,
         # leaves the lock's tries, about one a second, half the budget to land in.
         time.sleep(budget / 2)
-        short = subprocess.run(["octo-lite-lock", "--short", "true"], cwd=self.tmp, env=self.env,
-                               capture_output=True, text=True, timeout=FAULT)
+        short = progress.run(["octo-lite-lock", "--short", "true"], cwd=self.tmp, env=self.env)
         self.assertEqual(short.returncode, 0, short.stderr)
         self.assertLessEqual(float(WAIT.search(short.stderr)[1]), budget, short.stderr)
         for (proc, _), lane in zip(repros, lanes):
-            self.assertEqual(proc.wait(FAULT), 124, self.output(lane))  # timeout's, at its limit
+            self.assertEqual(progress.ended(proc), 124, self.output(lane))  # timeout's, at its limit
             self.assertNotIn("runs passed", self.output(lane), "it ended with runs left")
 
 

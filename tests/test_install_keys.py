@@ -18,6 +18,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests import progress
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-octo-lite"
 # skillfile and npm stubbed unreachable: installer runs never fetch.
@@ -114,13 +116,9 @@ class KeysTest(unittest.TestCase):
         """Onboarding at a terminal, which the operator types each line at."""
         terminal, stdin = pty.openpty()
         self.addCleanup(os.close, terminal)
-        run = subprocess.Popen([str(INSTALLER), "--prefix", str(self.prefix), "--onboard"],
-                               stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, env=self.env)
-        os.close(stdin)
+        self.addCleanup(os.close, stdin)
         os.write(terminal, "".join(f"{line}\n" for line in typed).encode())
-        out, err = run.communicate(timeout=300)
-        return subprocess.CompletedProcess(run.args, run.returncode, out, err)
+        return progress.run([str(INSTALLER), "--prefix", str(self.prefix), "--onboard"], stdin=stdin, env=self.env)
 
     def assert_holds_only(self, path: Path, line: str) -> None:
         self.assertEqual(path.read_text(), f"{line}\n")
