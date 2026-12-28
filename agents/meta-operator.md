@@ -42,6 +42,11 @@ printf '{"at": "%s", "kind": "gate", "gate": "spec review", "event": "answered",
 herdr-say <lane name> 'Spec acceptance receipt recorded on PR #<pr> at <commit>: build on it.'
 ```
     A standing acceptance given before the spec head exists is recorded the same way, at once, when the owner sends you that spec's review link or head, quoting the human's standing words (`#gates-chat-acceptance`).
+  - **Answer to a question** (`#handoff-kind-gate`): Append its answered line, `<ask>` the `ask` of the asked line it answers, empty when that line has none, then wake its owner:
+```sh
+jq -nc --arg at "$(date -u +%FT%TZ)" --arg answer '<answer>' --arg ask '<ask>' '{$at, kind: "gate", gate: "answer", event: "answered", $answer} + if $ask == "" then {} else {$ask} end' >> "$(octo-lite-state)/lanes/<lane name>.handoffs.jsonl" &&
+herdr-say <lane name> 'Answer recorded in your hand-off log: <answer>'
+```
   - **No-judgement spec** (`#gates-judgement`): Record `Spec acceptance receipt: decision by meta-operator under octo-lite spec #gates-judgement, no human judgement needed: <why>. Accepts <full repository path> at <commit>. Recorded by meta-operator.`
   - **Aside decision** (`#aside-signed-receipt`): Prepend `octo-lite-decision-check --pr <pr> < <receipt file> &&` (or `--spec <full repository path>`) and include the signed block.
   - **Addendum**: For post-accept restatements, post the receipt below with no answered gate line and wake via `herdr-say <lane name> 'Addendum receipt recorded on PR #<pr> at <addendum commit>: go on.'` (spec `#gates-addendum`). Its body:

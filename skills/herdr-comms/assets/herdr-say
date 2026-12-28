@@ -65,7 +65,10 @@
 # moves, unless a Claude still holds that pane, which fails the resume; else, as
 # when its tab was closed, an owner (the lane's name) in a new lane space, a
 # worker in the caller's space (spec/domains/herdr-transport.spec.html
-# #transport-resume). Once the message is delivered, the agent resumed gets its
+# #transport-resume). As soon as it is resumed, before the message goes, one
+# resumed line naming that pane is appended to the log the parked line is in; a
+# line it cannot write is named on stderr and holds no message back. Once the
+# message is delivered, the agent resumed gets its
 # goal back (#transport-wake-parked); a goal send that fails is named on
 # stderr, the exit still the message's 0. An agent resumed is told with the
 # message, at its end, what it no longer has (lost); a slash command stays as
@@ -276,6 +279,10 @@ send() {
           "${role[@]}" "${resume[@]}" -- claude)"
       fi || { echo "herdr-say: $target: its resume failed; not sent" >&2; exit 1; }
       name="$(sed -n 's/.* pane=\([^ ]*\).*/\1/p' <<<"$started")" resumed=1
+      log="$("$here/../../../scripts/octo-lite-state")/lanes/$(jq -r .lane <<<"$line").handoffs.jsonl"
+      { jq -c --arg at "$(date -u +%FT%TZ)" --arg pane "$name" \
+          '{at: $at, kind: "resumed", pane: $pane, name}' <<<"$line" >>"$log"; } 2>/dev/null ||
+        echo "herdr-say: $target: its resumed line was not written to $log" >&2
       echo "pane=$name model=$(sed -n 's/.* model=\([^ ]*\).*/\1/p' <<<"$started")"
       note="$(lost "$line")" || note=""
       message="$given"

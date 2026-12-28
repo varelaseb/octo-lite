@@ -12,17 +12,27 @@
          border: 1px solid #ccc; border-radius: 8px }
   .day .card { position: absolute; inset: 8px; width: auto; height: auto }
 </style>
-<!-- A card at the top that the browser drags natively onto a day of the week, 1600 px below. -->
+<!-- A card at the top that the browser drags natively onto a day of the week, 1600 px below. With ?remount the day
+     draws a new card for the one dropped, as a framework does. With ?prevent=touchstart or ?prevent=dragstart the page
+     prevents that event and carries the card by the touch itself. -->
 <div class="tray"><div class="card" draggable="true">Pitch deck</div></div>
 <div class="week"><div class="day" data-day="mon">Mon</div><div class="day" data-day="tue">Tue</div><div class="day" data-day="wed">Wed</div></div>
 <script>
   const card = document.querySelector('.card')
+  const search = new URLSearchParams(location.search)
+  const prevent = search.get('prevent')
   card.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'card'))
   for (const day of document.querySelectorAll('.day')) {
     day.addEventListener('dragover', e => e.preventDefault())
     day.addEventListener('drop', e => {
       e.preventDefault()
-      day.append(card)
+      day.append(search.has('remount') ? card.cloneNode(true) : card)
+      if (search.has('remount')) card.remove()
     })
+  }
+  if (prevent) {
+    card.addEventListener(prevent, e => e.preventDefault(), { passive: false })
+    card.addEventListener('touchend', ({ changedTouches: [{ clientX, clientY }] }) =>
+      document.elementFromPoint(clientX, clientY)?.closest('.day')?.append(card))
   }
 </script>

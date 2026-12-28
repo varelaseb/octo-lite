@@ -14,6 +14,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from tests import progress
 from tests.test_box_lock import DOCTOR
 from tests.test_herdr import FAKE_HERDR, fake_herdr_env, origin_of, part_handed
 from tests.test_install_keys import give_keys, install_command, main_installer
@@ -476,8 +477,8 @@ class OnboardingTest(unittest.TestCase):
         self.env["PATH"] = f"{hang}:{OFFLINE}"
         started = time.monotonic()
         # as the box read runs it: in its own session, with nothing on its input
-        r = subprocess.run([str(self.installer), "--prefix", str(self.prefix), "--check"], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, env=self.env, start_new_session=True, timeout=60)
+        r = progress.run([str(self.installer), "--prefix", str(self.prefix), "--check"], env=self.env,
+                         start_new_session=True)
         # annotateanything's box read stops a setup check READ_SPARE before its
         # READ_LIMIT: 15 - 3 seconds (box_repos.py)
         self.assertLess(time.monotonic() - started, 12, r.stdout)
@@ -498,10 +499,9 @@ class OnboardingTest(unittest.TestCase):
                 except FileNotFoundError:
                     return False
             return any(runs(pid) for pid in record.read_text().split())
-        stopped = time.monotonic() + 5  # a stopped process may take a moment to end on a busy box
-        while (left := [record.name for record in hung.iterdir() if running(record)]) and time.monotonic() < stopped:
-            time.sleep(0.1)
-        self.assertEqual(left, [], "left running")
+        # a stopped process may take a moment to end on a busy box
+        progress.progressing(f"SHELL={hang / 'shell'}", lambda: not any(map(running, hung.iterdir())),
+                             "a call left running")
 
     def test_every_line_of_the_check_error_output_is_one_problem_with_its_fix(self):
         """Project rule spec/domains/install.spec.html#acceptance-check-lines:
@@ -733,12 +733,9 @@ class AfterPullTest(unittest.TestCase):
         job = subprocess.Popen([str(self.clone / "scripts/octo-lite-lock"), *command], cwd=home,
                                env={**env, "XDG_STATE_HOME": str(home / ".local/state")},
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(job.wait, 30)
+        self.addCleanup(progress.ended, job)
         self.addCleanup(Path(f"{mark}.end").touch)
-        deadline = time.monotonic() + 30
-        while not Path(f"{mark}.ran").exists():
-            self.assertLess(time.monotonic(), deadline, "the heavy job never ran")
-            time.sleep(0.02)
+        progress.progressing(job, Path(f"{mark}.ran").exists, "the heavy job never ran")
         r = subprocess.run(argv, cwd=self.clone, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         lines = r.stdout.splitlines()
@@ -1255,22 +1252,17 @@ class AfterPullTest(unittest.TestCase):
         project = self.other_repository("lane")
         run = lambda *argv: subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL, env=self.env)
-        def until(check, what):
-            for _ in range(2400):
-                if check():
-                    return
-                time.sleep(0.05)
-            self.fail(f"never {what}")
         state = tomllib.loads(self.onboarding.read_text())
         install = run(str(self.clone / "scripts/install-octo-lite"), "--prefix", str(self.prefix))
-        until(at.exists, "read the onboarding file")
+        progress.progressing(install, at.exists, "the install never read the onboarding file")
         setter = run(*state["set_operating_model"], str(model), "--project", str(project))
         def waits():
             children = Path(f"/proc/{setter.pid}/task/{setter.pid}/children").read_text().split()
             return any(Path(f"/proc/{c}/cmdline").read_bytes().startswith(b"flock\0") for c in children)
-        until(lambda: setter.poll() is not None or waits(), "set the model or waited for the install")
+        progress.progressing(setter, lambda: setter.poll() is not None or waits(),
+                             "it never set the model or waited for the install")
         gate.touch()
-        self.assertEqual((install.wait(), setter.wait()), (0, 0))
+        self.assertEqual((progress.ended(install), progress.ended(setter)), (0, 0))
         self.assertEqual(list(tomllib.loads(self.onboarding.read_text())["operating_models"].values()), [str(model)])
 
     def test_a_spawns_step_writes_under_the_lock_the_spawn_holds(self):

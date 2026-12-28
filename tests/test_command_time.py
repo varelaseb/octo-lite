@@ -20,7 +20,7 @@ import unittest
 import uuid
 from pathlib import Path
 
-from tests.test_box_lock import FAULT
+from tests import progress
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts" / "octo-lite-command-time"
@@ -34,14 +34,14 @@ FAKE_BOX = ROOT / "tests" / "fixtures" / "box"
 # Herdr, as herdr-say reaches it: each prompt's target and text, one JSON
 # line; its agent list is FAKE_AGENTS/<session>.json, by the session it reaches.
 # While the file FAKE_FAIL is there, a prompt finds its pane blocked, once: that
-# prompt ends once no one holds a lock on the file FAKE_HOLD, or FAULT seconds on.
-FAKE_HERDR = f"""#!/usr/bin/env bash
+# prompt ends once no one holds a lock on the file FAKE_HOLD.
+FAKE_HERDR = """#!/usr/bin/env bash
 if [[ "$1 $2" == "agent prompt" ]] && rm "$FAKE_FAIL" 2>/dev/null; then
-  [[ -z "$FAKE_HOLD" ]] || flock -w {FAULT} "$FAKE_HOLD" true
-  echo '{{"error":{{"code":"agent_blocked"}}}}'; exit 1
+  [[ -z "$FAKE_HOLD" ]] || flock "$FAKE_HOLD" true
+  echo '{"error":{"code":"agent_blocked"}}'; exit 1
 fi
 [[ "$1 $2" != "agent prompt" ]] || jq -nc --arg pane "$3" --arg text "$4" '[$pane, $text]' >>"$FAKE_SENT"
-[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${{HERDR_SESSION:-default}}.json" 2>/dev/null || echo '{{"result":{{}}}}'
+[[ "$1 $2" == "agent list" ]] && cat "$FAKE_AGENTS/${HERDR_SESSION:-default}.json" 2>/dev/null || echo '{"result":{}}'
 """
 # du of a folder, its last argument: its size in KiB as its line of
 # FAKE_DU_SIZES gives it, as du -s prints it; with FAKE_DU_HANG set, it never
@@ -52,10 +52,9 @@ echo "$(nice) $*" >>"$FAKE_DU_LOG"
 while IFS=$'\\t' read -r kib path; do [[ "$path" != "${!#}" ]] || printf '%s\\t%s\\n' "$kib" "$path"; done <"$FAKE_DU_SIZES"
 """
 # ps over a box's processes: the lines of FAKE_PS, each its memory in KiB,
-# pid, and command, once no one holds a lock on the file FAKE_PS_HOLD, or
-# FAULT seconds on.
-FAKE_PS = f"""#!/usr/bin/env bash
-[[ -z "$FAKE_PS_HOLD" ]] || flock -w {FAULT} "$FAKE_PS_HOLD" true
+# pid, and command, once no one holds a lock on the file FAKE_PS_HOLD.
+FAKE_PS = """#!/usr/bin/env bash
+[[ -z "$FAKE_PS_HOLD" ]] || flock "$FAKE_PS_HOLD" true
 cat "$FAKE_PS"
 """
 SECONDS = re.compile(r"(?:(\d+)m )?([0-9.]+)s")
@@ -118,30 +117,17 @@ class HookCase(unittest.TestCase):
         """Each live process started with this test's mark, the test's own
         and each one its hook runs started, such as a detached sender and its
         du, whatever their process group."""
-        mark, found = f"TEST_RUN={self.env['TEST_RUN']}".encode(), set()
-        for proc in Path("/proc").glob("[0-9]*"):
-            try:
-                if mark in (proc / "environ").read_bytes().split(b"\0"):
-                    found.add(int(proc.name))
-            except OSError:
-                pass  # another user's, ended, or a zombie
-        return found
+        return set(progress.tagged(f"TEST_RUN={self.env['TEST_RUN']}"))
 
     def end(self) -> None:
         """Ends every process the test started before its temp dir, which
         holds the fakes they run, goes: else a sender reaching du then runs the
-        real one. Until a scan finds none, as a process may fork meanwhile."""
-        while pids := self.started():
-            for pid in pids:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
+        real one."""
+        progress.end(f"TEST_RUN={self.env['TEST_RUN']}")
 
-    def until(self, check) -> bool:
-        """check(), once true, else FAULT seconds on."""
-        end = time.monotonic() + FAULT
-        while not check() and time.monotonic() < end:
-            time.sleep(0.05)
-        return check()
+    def until(self, check, state: str) -> None:
+        """check() true, while any process the test started makes progress."""
+        progress.progressing(f"TEST_RUN={self.env['TEST_RUN']}", check, state)
 
     def hook(self, payload: dict | str) -> subprocess.CompletedProcess:
         text = payload if isinstance(payload, str) else json.dumps(payload)
@@ -174,7 +160,7 @@ class HookCase(unittest.TestCase):
     def settled(self) -> list:
         """The messages Herdr was given once each process the hook's runs
         started has ended, a sizing or a sender."""
-        self.assertTrue(self.until(lambda: not self.started() - self.own), "a sizing or a sender still runs")
+        self.until(lambda: not self.started() - self.own, "a sizing or a sender still runs")
         return self.said()
 
     def told(self, result: subprocess.CompletedProcess, event: str = "PostToolUse") -> str:
@@ -288,7 +274,7 @@ class BoxLockTests(HookCase):
             start = time.monotonic()
             run = subprocess.Popen(["sh", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env=self.env)
-            self.assertTrue(self.until(self.waiting), "the command never waited on the lock")
+            self.until(self.waiting, "the command never waited on the lock")
             seen = time.monotonic()
             time.sleep(1)
             held = time.monotonic() - seen
@@ -491,11 +477,11 @@ class DiskWarningTests(LaneCase):
         folder = self.agent("implementer-ann-1", "wL1:p3", 12)
         self.run_at(84)
         self.run_at(86)
-        self.assertTrue(self.until(self.said), "no warning")
+        self.until(self.said, "no warning")
         self.assertTrue(self.started() - self.own, "the warning waited on a sizing")
         self.assertEqual([["w9:p1", self.warning(86, "13.3 GiB")]], self.said())
-        self.assertTrue(self.until(lambda: self.du.exists() and len(self.du.read_text().splitlines()) == 2),
-                        "a sizing at each new 10 GiB, at 79.8 and 81.7 GiB used")
+        self.until(lambda: self.du.exists() and len(self.du.read_text().splitlines()) == 2,
+                   "a sizing at each new 10 GiB, at 79.8 and 81.7 GiB used, never ran")
         for du in self.du.read_text().splitlines():
             self.assertRegex(du, rf"^[1-9]\d* -xsk {re.escape(str(folder))}$")
 
@@ -558,10 +544,10 @@ class DiskWarningTests(LaneCase):
         with (self.tmp / "hold").open("w") as hold:
             fcntl.flock(hold, fcntl.LOCK_EX)
             self.run_at(92, FAKE_HOLD=hold.name)
-            self.assertTrue(self.until(lambda: not (self.tmp / "fail").exists()), "no send was held")
+            self.until(lambda: not (self.tmp / "fail").exists(), "no send was held")
             self.run_at(79)
             self.run_at(86)
-            self.assertTrue(self.until(self.said), "not told again after the disk was under 80%")
+            self.until(self.said, "not told again after the disk was under 80%")
         told = [["w9:p1", self.warning(86, "13.3 GiB")]]
         self.assertEqual(told, self.settled())
         self.later(3)
@@ -650,7 +636,7 @@ class DiskWarningTests(LaneCase):
         keep = self.agent("implementer-ann-1", "wL1:p3", 1)
         self.assertEqual("octo-lite: this command took 1.2s.", self.run_at(95, FAKE_DU_HANG="1"))
         self.assertTrue(self.started() - self.own, "the hook waited on the warning")
-        self.assertTrue(self.until(self.said), "no warning")
+        self.until(self.said, "no warning")
         self.assertEqual(1, len(self.said()))
         self.assertEqual("kept", (keep / "run.log").read_text())
         self.disk.write_text("not a number")
@@ -984,7 +970,7 @@ class StallReportTests(LaneCase):
         with (self.tmp / "hold").open("w") as hold:
             fcntl.flock(hold, fcntl.LOCK_EX)
             self.stop(FAKE_HOLD=hold.name)
-            self.assertTrue(self.until(lambda: not (self.tmp / "fail").exists()), "no send was held")
+            self.until(lambda: not (self.tmp / "fail").exists(), "no send was held")
             yield
 
     def other(self, minutes: float = 0, **env: str) -> None:
@@ -1083,7 +1069,7 @@ class StallReportTests(LaneCase):
         with self.held_send():
             self.reply()
             self.stop(error=self.LIMIT)
-            self.assertTrue(self.until(self.said), "the new stop was not told")
+            self.until(self.said, "the new stop was not told")
         self.settled()
         for minutes in (3, 60 * 24 * 30):
             self.other(minutes)
@@ -1366,8 +1352,8 @@ class MissingAskTests(OperatorCase):
         with (lanes / f"{name}.handoffs.jsonl").open("a") as log:
             log.writelines(f"{line if isinstance(line, str) else json.dumps(line)}\n" for line in lines)
 
-    def gate(self, gate: str, event: str) -> dict:
-        return {"at": "2026-12-27T00:00:00Z", "kind": "gate", "gate": gate, "event": event}
+    def gate(self, gate: str, event: str, **fields: str) -> dict:
+        return {"at": "2026-12-27T00:00:00Z", "kind": "gate", "gate": gate, "event": event, **fields}
 
     def queue(self, *lanes: str) -> None:
         (self.dir / "operator.asks.toml").write_text(
@@ -1390,6 +1376,29 @@ class MissingAskTests(OperatorCase):
         self.assertEqual("", self.beside("true"))
         self.lane("ann1-a", self.gate("spec review", "asked"))
         self.assertEqual(self.notice("ann1-a (spec review)"), self.beside("true"), "asked again")
+
+    def test_an_answer_closes_only_the_ask_it_answers(self) -> None:
+        # handoff-kind-gate, acceptance-gate-answer-own-ask
+        def asked(**fields: str) -> dict:
+            return self.gate("answer", "asked", **fields)
+
+        def answered(**fields: str) -> dict:
+            return self.gate("answer", "answered", **fields)
+
+        for lines, still in (
+                ([asked(ask="a"), asked(ask="b")], "answer, answer"),
+                ([asked(ask="a"), asked(ask="b"), answered(ask="b")], "answer"),
+                ([asked(ask="a"), asked(ask="b"), answered(ask="b"), answered(ask="a")], ""),
+                ([asked(ask="a"), asked(ask="b"), asked(), answered()], ""),
+                ([asked(ask="a"), asked(ask="a")], "answer"),
+                ([asked(), asked()], "answer"),
+                ([asked(), asked(ask="a"), answered(ask="a")], "answer"),
+                ([asked(), answered(ask="a")], "answer"),
+                ([self.gate("merge", "asked"), asked(ask="a"), answered()], "merge")):
+            with self.subTest(lines=lines):
+                (self.dir / "lanes/ann1-a.handoffs.jsonl").unlink(missing_ok=True)
+                self.lane("ann1-a", *lines)
+                self.assertEqual(self.notice(f"ann1-a ({still})") if still else "", self.beside("true"))
 
     def test_a_gate_line_appended_after_a_cut_off_one_is_read_whole(self) -> None:
         # spec/domains/octo-lite.spec.html#handoff-lines-json: the answer lands

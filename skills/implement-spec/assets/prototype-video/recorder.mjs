@@ -26,6 +26,7 @@ import { driver, launch } from './browser.mjs'
 import { crop, shows, verify } from './check.mjs'
 import { KEYS, walkthrough } from './mockup.mjs'
 import { ARROW, EDGE, MARK, TOUCH, overlay } from './overlay.mjs'
+import { LONG_PRESS, heldTouch } from './touch.mjs'
 
 const USAGE = 'usage: prototype-video <mockup.html> <prototype-address> [--viewport desktop|phone]... [--spool <mockup>.review]'
   + ' [--setup <sign-in module>]'
@@ -129,12 +130,13 @@ async function record(browser, url, steps, viewport, file, signIn) {
     // A phone's touches are the browser's own touch events, as Playwright's tap sends them, so one can stay down.
     const cdp = touch && await context.newCDPSession(page)
     const finger = (type, { x, y } = pointer) =>
-      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints: /End|Cancel/.test(type) ? [] : [{ x, y }] })
     const mouse = (x, y) => page.mouse.move(x, y)
     let frames = []
     let first = null // the first frame's time, where the video's own timeline starts
     let latest = 0
     let held = null // the hold still down, let go before the next action
+    let touched = null // on a phone, the touch a hold keeps down (hold)
 
     // Waits for a frame of the video, from now, that shows the pointer at its point, with `mark` its press mark too,
     // however long a loaded box takes the page to draw it. A screenshot waits for the page to draw the pointer as it is
@@ -155,6 +157,38 @@ async function record(browser, url, steps, viewport, file, signIn) {
       })
     }
 
+    // A phone's touch goes down to stay down, and the recorder sends the page what a phone's browser makes of it
+    // (touch.mjs): held as long as a long press (`due`), it opens the part's menu (`long`), once; it moves as the native
+    // drag of a part the page lets it drag, the touch then cancelled as a phone cancels a drag's, else as a touch, which
+    // opens no menu; and it lets go by dropping what it drags, else by lifting. A page that leaves for another as it is
+    // told so answers nothing.
+    const hold = async () => {
+      const inPage = await page.evaluateHandle(heldTouch)
+      const tell = (what, { x, y }) => inPage.evaluate((held, { what, at }) => held[what](at), { what, at: { x, y } }).catch(() => {})
+      await finger('touchStart')
+      const since = Date.now()
+      const from = { x: pointer.x, y: pointer.y }
+      let still = true // neither long nor moved yet
+      let drags = null
+      return {
+        due: () => still && Date.now() - since >= LONG_PRESS,
+        long: async () => {
+          await sleep(since + LONG_PRESS - Date.now())
+          still = false
+          await tell('longPress', from)
+        },
+        move: async (x, y) => {
+          still = false
+          if (drags === null) {
+            drags = Boolean(await tell('dragStart', from))
+            if (drags) await finger('touchCancel')
+          }
+          await (drags ? tell('dragOver', { x, y }) : finger('touchMove', { x, y }))
+        },
+        up: () => drags ? tell('drop', pointer) : finger('touchEnd'),
+      }
+    }
+
     // The pointer goes to the part `selector` names once it shows, the page first scrolling the whole part into view,
     // inside the frame and every scroller holding it, when any of it lies outside them, and rests on its middle, or the
     // middle of what the frame shows of a part larger than it (sight), in place of Stageshow's aim off a part's words,
@@ -165,7 +199,8 @@ async function record(browser, url, steps, viewport, file, signIn) {
     // link inside it too. The pointer rests there, judged again once it rests, as its hover may show a part over that
     // point, or the page, still drawing, may have moved the part; else it goes again. A press still down travels there
     // by `move`, first setting off toward where the part lies off the screen before the page scrolls it in, as a drag
-    // starts, so what it lifts goes along; while it waits on the part to show, it stays still. A phone's tap hovers the
+    // starts, so what it lifts goes along; while it waits on the part to show, it stays still, on a phone a long press once
+    // it has as long. A phone's tap hovers the
     // point before it presses there, so the mouse hovers it, the finger resting there as the cause of that hover.
     const reach = async (step, selector, doing, hover = false, move = !touch && mouse) => {
       const target = page.locator(selector).first()
@@ -175,7 +210,10 @@ async function record(browser, url, steps, viewport, file, signIn) {
       let setOff = false
       let over = null
       for (const by = Date.now() + WAIT.part; Date.now() < by;) {
-        let view = await look(by)
+        // A look waits for a part not in the page yet, which a touch held never does: its long press may be what puts the
+        // part there.
+        const absent = touched && !await target.count().catch(() => 0)
+        let view = absent ? null : await look(by)
         shown ||= Boolean(view)
         if (view && (!view.whole || view.over)) {
           if (view.away && !setOff && pointer.down !== null) { // the pointer, on the screen, is never at that middle
@@ -189,6 +227,7 @@ async function record(browser, url, steps, viewport, file, signIn) {
         if (view) over = view.over // as it last showed: a look the deadline cuts short sees nothing
         const point = view && { x: view.x, y: view.y }
         if (!point || !await lands(target, point, hover)) {
+          if (touched?.due()) await touched.long()
           await sleep(20)
           continue
         }
@@ -216,15 +255,19 @@ async function record(browser, url, steps, viewport, file, signIn) {
 
     // The press goes down where the pointer is, its mark drawn first, so the video shows both before the page answers
     // it, however long the page then takes to draw; with no button, the mark alone. It comes up as `up` lets go. A
-    // tap's touch ends without waiting on a page busy with its start, as Playwright's tap does.
-    const press = async (step, label, button) => {
+    // tap's touch ends without waiting on a page busy with its start, as Playwright's tap does; one that `holds` stays
+    // down as the touch a phone holds (hold).
+    const press = async (step, label, button, holds) => {
       pointer.down = Date.now()
       await show()
       await seen(step, label, true)
-      const down = button && (touch ? finger('touchStart') : await page.mouse.down({ button }))
+      if (touch && holds) touched = await hold()
+      const down = button && !touched && (touch ? finger('touchStart') : await page.mouse.down({ button }))
       return async () => {
-        if (button && touch) await Promise.all([down, finger('touchEnd')])
+        if (touched) await touched.up()
+        else if (button && touch) await Promise.all([down, finger('touchEnd')])
         else if (button) await page.mouse.up({ button })
+        touched = null
         await sleep(pointer.down + MARK.grow + MARK.full - Date.now())
         pointer.down = null
         pointer.lifted = { x: pointer.x, y: pointer.y, at: Date.now() }
@@ -272,16 +315,18 @@ async function record(browser, url, steps, viewport, file, signIn) {
       if (hover) return seen(step, label, false)
       // A select picks its option with no list open: the list a browser draws apart from the page shows in no recording.
       const select = action.kind === 'type' && await target.evaluate(el => el.localName === 'select')
-      const up = await press(step, label, select ? null : action.kind === 'menu' && !touch ? 'right' : 'left')
+      const holds = action.kind === 'hold' || (action.kind === 'menu' && touch)
+      const up = await press(step, label, select ? null : action.kind === 'menu' && !touch ? 'right' : 'left', holds)
       if (select) {
         await target.selectOption(action.text)
-      } else if (action.kind === 'hold' || (action.kind === 'menu' && touch)) {
+      } else if (holds) {
         if (!action.to) {
           held = { step, label, up }
+          await touched?.long()
           return settle(page, pending)
         }
         // Held until the part `data-to` names shows, then carried there still down and let go on it.
-        await reach(step, action.to, 'letting go', false, touch ? (x, y) => finger('touchMove', { x, y }) : mouse)
+        await reach(step, action.to, 'letting go', false, touched ? touched.move : mouse)
         await show()
         await seen(step, label, true)
       } else {

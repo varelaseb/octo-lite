@@ -1,7 +1,8 @@
 """Lockfile-SHA256 content-addressed worktree provisioning via scripts/fast-worktree
 (spec/domains/octo-lite.spec.html#roles-burst-offload,
 #acceptance-burst-offload-fast-worktree), based on the origin's current main
-(#acceptance-fast-worktree-current-main)."""
+(#acceptance-fast-worktree-current-main), or on any other base as the checkout it
+runs in reads it (#acceptance-fast-worktree-own-head)."""
 
 from __future__ import annotations
 
@@ -154,13 +155,29 @@ class FastWorktreeBaseTest(unittest.TestCase):
         self.git(self.repo, "commit", "-q", "--allow-empty", "-m", name)
         return self.git(self.repo, "rev-parse", "HEAD")
 
-    def provision(self, *base: str, **env: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([str(FAST_WT), str(self.wt), "lane", *base], env={**self.env, **env},
-                              capture_output=True, text=True)
+    def provision(self, *base: str, cwd: Path | None = None, path: str = "",
+                  **env: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([str(FAST_WT), path or str(self.wt), "lane", *base], env={**self.env, **env},
+                              cwd=cwd or self.tmp, capture_output=True, text=True)
+
+    def lane_ahead_of_main(self) -> tuple[Path, str, str]:
+        """A lane's worktree two commits past the main checkout, and those commits."""
+        lane = self.tmp / "ahead"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "ahead", str(lane))
+        commits = []
+        for name in ("lane one", "lane two"):
+            self.git(lane, "commit", "-q", "--allow-empty", "-m", name)
+            commits.append(self.git(lane, "rev-parse", "HEAD"))
+        return lane, commits[0], commits[1]
+
+    def drop_worktree(self) -> None:
+        self.git(self.repo, "worktree", "remove", "--force", str(self.wt))
+        self.git(self.repo, "branch", "-D", "lane")
 
     def assert_based_on(self, commit: str, r: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.git(self.wt, "rev-parse", "HEAD"), commit)
+        self.assertIn(commit, r.stdout.splitlines()[-1])
 
     def assert_nothing_created(self, r: subprocess.CompletedProcess[str]) -> None:
         self.assertNotEqual(r.returncode, 0)
@@ -207,6 +224,45 @@ class FastWorktreeBaseTest(unittest.TestCase):
         r = self.provision("main")
         self.assert_based_on(self.old, r)
         self.assertEqual(r.stderr.count("fast-worktree:"), 0, r.stderr)
+
+    def test_a_base_is_read_in_the_checkout_it_runs_in(self) -> None:
+        lane, first, second = self.lane_ahead_of_main()
+        for base, commit in (("HEAD", second), ("@", second), ("HEAD~1", first)):
+            for repo in (str(self.repo), ""):
+                with self.subTest(base=base, FAST_WT_REPO=repo):
+                    r = self.provision(base, cwd=lane, FAST_WT_REPO=repo)
+                    self.assert_based_on(commit, r)
+                self.drop_worktree()
+
+    def test_a_base_is_the_main_checkouts_when_run_outside_the_repository(self) -> None:
+        self.lane_ahead_of_main()
+        other = self.tmp / "other"
+        self.git(self.tmp, "init", "-q", str(other))
+        self.git(other, "commit", "-q", "--allow-empty", "-m", "other")
+        for cwd in (self.tmp, other):
+            with self.subTest(cwd=cwd.name):
+                self.assert_based_on(self.old, self.provision("HEAD", cwd=cwd))
+            self.drop_worktree()
+
+    def test_no_base_is_the_origins_main_from_a_lanes_worktree_too(self) -> None:
+        lane, _, _ = self.lane_ahead_of_main()
+        self.assert_based_on(self.new, self.provision(cwd=lane))
+
+    def test_a_relative_path_is_read_where_it_runs(self) -> None:
+        lane, _, second = self.lane_ahead_of_main()
+        sub = self.tmp / "sub"
+        sub.mkdir()
+        for cwd, commit in ((lane, second), (sub, self.old)):
+            with self.subTest(cwd=cwd.name):
+                self.wt = cwd / "nested"
+                self.assert_based_on(commit, self.provision("HEAD", cwd=cwd, path="nested"))
+            self.drop_worktree()
+
+    def test_an_existing_branch_or_folder_names_its_commit(self) -> None:
+        self.git(self.repo, "branch", "lane", self.new)
+        for state in ("branch", "folder"):
+            with self.subTest(state):
+                self.assert_based_on(self.new, self.provision("HEAD"))
 
 
 if __name__ == "__main__":

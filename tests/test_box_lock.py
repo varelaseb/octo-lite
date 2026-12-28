@@ -3,7 +3,7 @@ for, in line, merge-path jobs first, short jobs beside them, while each
 one's share of memory is free, tells a waiting job its place, the jobs
 ahead of it, and what it waits on, tells a job the commit it starts on,
 pins each job to its CPUs and tells it their count, runs it at the lowest
-CPU priority, holds each job to its memory limit, a browser it starts
+CPU priority, a merge-path job above it, holds each job to its memory limit, a browser it starts
 too, passes a stop on to its job and leaves a Ctrl-C to it however soon
 either lands, ends a job held to a limit that does not succeed whole,
 runs a nested job at once on its outer job's CPUs under its limit,
@@ -26,15 +26,13 @@ import time
 import unittest
 from pathlib import Path
 
+from tests import progress
 from tests.test_install_keys import install_command
 from tests.test_install_stageshow import CloneCase
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "scripts" / "octo-lite-lock"
 ALIAS = ROOT / "scripts" / "box-heavy"
-# Seconds a wait on an event lasts before it gives up: only a fault reaches it, however loaded the box, so its size
-# costs correct code nothing, where a wait of seconds is a clock window a correct run fails under load.
-FAULT = 600
 WAIT = re.compile(r"flock: getting lock took ([0-9.]+) seconds\n")
 USAGE = ("usage: octo-lite-lock [--cores N] [--short] [--cap RESOURCE=N] [--merge] CMD [ARG...]\n"
          "       octo-lite-lock --queue [STATE_HOME]\n")
@@ -76,6 +74,9 @@ MAIN = "1afb010"  # the lock as octo-lite ran it before one-CPU jobs ran beside 
 SCOPED = ["systemd-run", "--user", "--scope", "--quiet", "--"]
 SETTLE = 1.2  # seconds a waiting job is given to run if it wrongly would, past its first tries
 REAL = os.cpu_count()
+# Marks a test of a merge-path job's own priority, which no job started from a
+# lower one reaches, as when this suite itself runs by the test-run recipe.
+UNNICED = unittest.skipIf(os.getpriority(os.PRIO_PROCESS, 0) > 10, "this run's own CPU priority is below a merge-path job's")
 # The lock run on a box of argv[2] CPUs with the free memory in meminfo file
 # argv[3], each fake CPU pinned as a real one, CPU i as i modulo the machine's,
 # its kernel's log at TEST_KMSG where that is set, and its clock read ahead by
@@ -84,6 +85,10 @@ REAL = os.cpu_count()
 # before the lock knows its job, PREFIX.job getting the job's pid: INT, a
 # Ctrl-C, reaches the lock's process group, as at a terminal, once the job says
 # it runs in PREFIX.ran; TERM, a stop, the lock alone, as kill sends it, at once.
+# Where TEST_GONE is set, "FILE PREFIX", the job's scope goes between the lock's
+# open of the scope's FILE and its read or write of it, which so meets the
+# kernel's own ENODEV: FILE is opened while the scope surely stands, as the lock
+# first reads the scope, and handed over once the scope is gone, PREFIX.gone made.
 BOX = """
 import os, sys, time
 from importlib.machinery import SourceFileLoader
@@ -110,6 +115,23 @@ if "TEST_START" in os.environ:
         os.kill(0 if sig == "INT" else os.getpid(), signal.Signals["SIG" + sig])
         return job
     lock.subprocess = types.SimpleNamespace(**{**vars(subprocess), "Popen": started})  # the job's alone
+if "TEST_GONE" in os.environ:
+    import contextlib, io
+    name, prefix = os.environ["TEST_GONE"].split(" ", 1)
+    early = []
+    def opened(path, *args, **kwargs):
+        folder, _, file = str(path).rpartition("/")
+        if file == "memory.events":
+            early.append(open(f"{folder}/{name}", "w" if name == "cgroup.kill" else "r"))
+        if file != name:
+            return open(path, *args, **kwargs)
+        with contextlib.suppress(OSError), open(f"{folder}/cgroup.kill", "w") as kill:  # the lock may have ended it
+            kill.write("1")
+        while os.path.exists(folder):
+            time.sleep(0.02)
+        Path(prefix + ".gone").touch()
+        return early.pop()
+    io.open = opened  # as pathlib opens each file
 real, pin = os.cpu_count(), os.sched_setaffinity
 os.sched_setaffinity = lambda pid, ids: pin(pid, {i % real for i in ids})
 sys.exit(lock.main(sys.argv[4:]))
@@ -210,6 +232,7 @@ class BoxLockCase(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("OMP_") and k != "BOX_HEAVY_CORES"}
         self.env = {**env, "XDG_STATE_HOME": str(self.tmp / "state")}
+        self.mark = f"XDG_STATE_HOME={self.tmp / 'state'}"
         self.jobs: dict[str, subprocess.Popen] = {}
         self.servers: list[int] = []
         self.addCleanup(self.stop)
@@ -268,11 +291,9 @@ class BoxLockCase(unittest.TestCase):
         """The first count lines of line name's lock printed, each as its
         groups, by default the job a holder line names and how long that job
         held its CPUs, waiting until it has."""
-        deadline = time.monotonic() + 30
-        while len(lines := line.findall((self.tmp / f"{name}.out").read_text())) < count:
-            self.assertLess(time.monotonic(), deadline, f"{name} told {lines}, not {count}")
-            time.sleep(0.02)
-        return lines[:count]
+        lines = lambda: line.findall((self.tmp / f"{name}.out").read_text())
+        self.until(lambda: len(lines()) >= count, f"{name} never told {count} lines")
+        return lines()[:count]
 
     def old(self, name: str, job: str = JOB) -> subprocess.Popen:
         """Start heavy job name the old way, locking heavy.lock whole."""
@@ -286,34 +307,37 @@ class BoxLockCase(unittest.TestCase):
         for name in self.jobs:
             self.end(name)
         for proc in self.jobs.values():
-            proc.wait(60)
+            progress.ended(proc)
         for server in self.servers:
-            while alive(server):
-                time.sleep(0.02)
+            self.until(lambda: not alive(server), "a server the test ended runs on")
+
+    def until(self, check, state: str) -> None:
+        """check() true, while any process of the test, each lock, job, and
+        server carrying its state home, makes progress."""
+        progress.progressing(self.mark, check, state)
 
     def end(self, name: str) -> None:
         (self.tmp / f"{name}.end").touch()
+
+    def assert_ended(self, name: str, code: int, why: str = "as its job ended") -> None:
+        """name's lock ends with code, else its output, a crash's traceback too, is told."""
+        ended = progress.ended(self.jobs[name])
+        self.assertEqual(ended, code, f"{why}\n{(self.tmp / f'{name}.out').read_text()}")
 
     def ran(self, *names: str) -> list[str]:
         return [name for name in names if (self.tmp / f"{name}.ran").exists()]
 
     def wait_ran(self, *names: str, count: int | None = None) -> None:
         count = len(names) if count is None else count
-        deadline = time.monotonic() + 30
-        while len(self.ran(*names)) < count:
-            self.assertLess(time.monotonic(), deadline, f"{count} of {names} never ran")
-            time.sleep(0.02)
+        self.until(lambda: len(self.ran(*names)) >= count, f"{count} of {names} never ran")
 
     def wait_on(self, name: str, file: str) -> None:
         """Wait until name's lock holds, or waits for, file of the box lock's,
         as /proc/locks lists it: "1: [-> ]FLOCK ADVISORY WRITE pid dev:inode 0 EOF"."""
         path, pid = self.box / file, str(self.jobs[name].pid)
-        deadline = time.monotonic() + 30
-        while not (path.exists() and any(
-                field[-4] == pid and field[-3].endswith(f":{path.stat().st_ino}")
-                for field in map(str.split, Path("/proc/locks").read_text().splitlines()))):
-            self.assertLess(time.monotonic(), deadline, f"{name} never reached {file}")
-            time.sleep(0.02)
+        self.until(lambda: path.exists() and any(
+            field[-4] == pid and field[-3].endswith(f":{path.stat().st_ino}")
+            for field in map(str.split, Path("/proc/locks").read_text().splitlines())), f"{name} never reached {file}")
 
     def assert_waits(self, name: str, file: str = "heavy-line.lock") -> None:
         """name's lock has reached file and its job still does not run."""
@@ -331,7 +355,7 @@ class BoxLockCase(unittest.TestCase):
         """The wait name's lock printed on its own line, after only the lines
         naming where it stood, its job's output after it."""
         self.end(name)
-        self.jobs[name].wait(30)
+        progress.ended(self.jobs[name])
         out = (self.tmp / f"{name}.out").read_text()
         while STANDING.match(out):
             out = out[STANDING.match(out).end():]
@@ -446,7 +470,7 @@ class CoresTest(BoxLockCase):
 
     def test_a_server_the_job_leaves_holds_no_cpu(self):
         # #acceptance-lock-background: a box of 4 CPUs, all asked
-        self.start("first", "--cores", "4", cpus=4, job=SERVER).wait(30)
+        progress.ended(self.start("first", "--cores", "4", cpus=4, job=SERVER))
         self.servers.append(int(self.read("first", "server")))
         self.start("second", "--cores", "4", cpus=4)
         self.wait_ran("second")
@@ -456,7 +480,7 @@ class CoresTest(BoxLockCase):
         # #acceptance-lock-result, on this machine's own CPUs and memory
         run = subprocess.run([str(LOCK), "sh", "-c", "echo out; echo err >&2; exit 3"],
                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
-        self.assertEqual(run.returncode, 3)
+        self.assertEqual(run.returncode, 3, run.stderr)
         self.assertEqual(run.stdout, "out\n")
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{MAYBE_UNHELD}err\n\Z")
 
@@ -512,19 +536,41 @@ class CoresTest(BoxLockCase):
         unheld = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
         for held, env in (("held", self.env), ("unheld", unheld)):
             inner = shlex.join(self.boxed(f"{held}-inner", job=NICE))
-            run = subprocess.run(self.boxed(f"{held}-outer", job=f"{NICE} && {inner}"), env=env,
-                                 cwd=self.tmp, capture_output=True, text=True, timeout=30)
+            run = progress.run(self.boxed(f"{held}-outer", job=f"{NICE} && {inner}"), env=env, cwd=self.tmp)
             self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(self.old("old", shlex.join(self.boxed("old-inner", job=NICE))).wait(30), 0)
+        self.old("old", shlex.join(self.boxed("old-inner", job=NICE)))
+        self.assert_ended("old", 0)
         jobs = ("held-outer", "held-inner", "unheld-outer", "unheld-inner", "old-inner")
         self.assertEqual({job: self.read(job, "nice").split() for job in jobs},
                          {job: ["19", "19"] for job in jobs})
+
+    @UNNICED
+    def test_a_merge_path_job_what_it_starts_and_a_job_inside_it_run_above_every_other_heavy_job(self):
+        # #acceptance-lock-merge-share, #lock-nested, #lock-old: a merge-path
+        # job and a heavy job inside it, then a merge-path job inside an old
+        # job, each with a process it starts, at nice 10; one inside a job not
+        # merge-path keeps that job's 19
+        for outer, *ask in (("merge", "--merge"), ("other",)):
+            inner = shlex.join(self.boxed(f"{outer}-inner", *(() if ask else ("--merge",)), job=NICE))
+            run = progress.run(self.boxed(f"{outer}-outer", *ask, job=f"{NICE} && {inner}"), env=self.env, cwd=self.tmp)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        old = self.old("old", shlex.join(self.boxed("old-inner", "--merge", job=NICE)))
+        self.assertEqual(progress.ended(old), 0)
+        nices = {"merge-outer": "10", "merge-inner": "10", "old-inner": "10", "other-outer": "19", "other-inner": "19"}
+        self.assertEqual({job: self.read(job, "nice").split() for job in nices},
+                         {job: [nice, nice] for job, nice in nices.items()})
+
+    def test_a_merge_path_job_started_at_a_lower_priority_keeps_it(self):
+        # #lock-merge-share: started at nice 19, which it cannot raise
+        run = progress.run(["nice", "-n", "19", *self.boxed("merge", "--merge", job=NICE)], env=self.env, cwd=self.tmp)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(self.read("merge", "nice").split(), ["19", "19"])
 
 
 class LimitTest(BoxLockCase):
     def held(self, name: str) -> str:
         """name's output, once its lock ended, on a box that holds jobs to a limit."""
-        self.jobs[name].wait(30)
+        progress.ended(self.jobs[name])
         return self.holds(name)
 
     def holds(self, name: str) -> str:
@@ -618,19 +664,29 @@ class LimitTest(BoxLockCase):
         lock.send_signal(signal.SIGSTOP)
         self.end("mine")
         job = int(self.read("mine", "pid"))
-        while alive(job):
-            time.sleep(0.02)
+        self.until(lambda: not alive(job), "the job never ended")
         time.sleep(SETTLE)
         lock.send_signal(signal.SIGCONT)
         out = self.held("mine")
         self.assertEqual(lock.returncode, 3, out)  # as its command ended
         self.assertRegex(out, rf"\ngrew 137\n{REACHED.pattern}\Z")
 
+    def test_a_scope_gone_as_the_lock_reads_or_ends_it_leaves_the_jobs_own_end(self):
+        # #lock-recipe, #lock-close: at each file of the scope the lock opens
+        # once the job ended, the scope goes before it reads or writes it
+        for file, end, code in (("memory.events", "exit 0", 0), ("cgroup.kill", "exit 3", 3),
+                                ("cgroup.events", "kill -KILL $$", -signal.SIGKILL)):
+            with self.subTest(file=file):
+                self.env["TEST_GONE"] = f"{file} {self.tmp / file}"
+                self.start(file, job=end)
+                self.held(file)
+                self.assert_ended(file, code)
+                self.assertTrue((self.tmp / f"{file}.gone").exists(), "the scope went as the lock opened the file")
+
     def test_a_box_that_cannot_hold_a_limit_runs_the_job_and_says_why(self):
         # #acceptance-lock-limit-none: no user service manager to reach
         env = {k: v for k, v in self.env.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
-        run = subprocess.run(self.boxed("job", job=RECORD), env=env, cwd=self.tmp,
-                             capture_output=True, text=True, timeout=30)
+        run = progress.run(self.boxed("job", job=RECORD), env=env, cwd=self.tmp)
         self.assertEqual((run.returncode, run.stdout), (0, "ran\n"), run.stderr)
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{UNHELD.pattern}\Z")
 
@@ -642,9 +698,9 @@ class LimitTest(BoxLockCase):
             self.skipTest("sudo -n fails: the lock cannot run as root")
         self.box.mkdir(parents=True)  # the test's own, so it removes the files root leaves there
         self.limited()
-        run = subprocess.run(["sudo", "-n", "env", "-i", "PATH=/usr/bin:/bin", f"XDG_STATE_HOME={self.tmp / 'state'}",
-                              *self.boxed("mine", job=f'{GROW}; echo "grew $?"; {RECORD}')],
-                             cwd=self.tmp, capture_output=True, text=True, timeout=FAULT)
+        run = progress.run(["sudo", "-n", "env", "-i", "PATH=/usr/bin:/bin", f"XDG_STATE_HOME={self.tmp / 'state'}",
+                            *self.boxed("mine", job=f'{GROW}; echo "grew $?"; {RECORD}')],
+                           cwd=self.tmp)
         self.assertEqual((run.returncode, run.stdout), (0, "grew 137\nran\n"), run.stderr)  # as its command ended
         # between the lock's lines, the job's own: sh naming the kill
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}(?:Killed\n)?{REACHED.pattern}\Z")
@@ -676,10 +732,7 @@ class LimitTest(BoxLockCase):
         """Job pid ends once end() ends its lock."""
         self.servers.append(pid)  # one running on is ended, and waited for, as the test ends
         end()
-        deadline = time.monotonic() + 10
-        while alive(pid):
-            self.assertLess(time.monotonic(), deadline, "the job runs on past its lock")
-            time.sleep(0.02)
+        self.until(lambda: not alive(pid), "the job runs on past its lock")
 
     def test_a_job_ends_when_the_unit_running_its_lock_stops(self):
         self.ends_with_its_lock(["stop"])
@@ -710,7 +763,7 @@ class LimitTest(BoxLockCase):
         mine = [int(pid) for pid in self.read("mine", "pids").split()]
         other = [int(pid) for pid in self.read("other", "pids").split()]
         self.jobs["mine"].send_signal(signal.SIGTERM)
-        self.jobs["mine"].wait(30)
+        progress.ended(self.jobs["mine"])
         out = self.read("mine", "out") + "\n"
         self.assertEqual(self.jobs["mine"].returncode, 6, out)  # as its job ended
         self.assertEqual([pid for pid in mine if alive(pid)], [], "every process of the job ends")
@@ -736,10 +789,9 @@ class LimitTest(BoxLockCase):
         self.start("mine", "--cores", "4", cpus=4)
         self.assert_waits("mine")
         self.jobs["mine"].send_signal(signal.SIGTERM)
-        self.assertNotEqual(self.jobs["mine"].wait(FAULT), 0, "the command fails")
+        self.assertNotEqual(progress.ended(self.jobs["mine"]), 0, "the command fails")
         self.end("other")  # the CPUs come free
-        self.jobs["other"].wait(FAULT)
-        time.sleep(SETTLE)
+        self.until(lambda: not progress.tagged(self.mark), "a lock or a job runs on")
         self.assertEqual(self.ran("mine"), [])
 
     def test_a_job_whose_outputs_reader_is_gone_while_it_waits_never_runs_and_its_command_fails(self):
@@ -754,7 +806,7 @@ class LimitTest(BoxLockCase):
         self.assertRegex(lock.stderr.readline(), HOLDER)  # read while it waits
         lock.stderr.close()
         self.end("other")  # the CPUs come free
-        self.assertNotEqual(lock.wait(FAULT), 0, "the command fails")
+        self.assertNotEqual(progress.ended(lock), 0, "the command fails")
         self.assertEqual(self.ran("mine"), [])
 
     def service(self, name: str) -> int:
@@ -770,7 +822,7 @@ class LimitTest(BoxLockCase):
         self.holds("mine")
         service = self.service("mine")
         self.jobs["mine"].send_signal(signal.SIGTERM)
-        self.assertEqual(self.jobs["mine"].wait(FAULT), -signal.SIGTERM, "as its job, ended by the stop")
+        self.assert_ended("mine", -signal.SIGTERM, "as its job, ended by the stop")
         self.assertFalse(alive(service), "the service ends with the job")
 
     def test_a_job_cut_at_its_time_limit_ends_whole_a_service_its_test_started_included(self):
@@ -783,7 +835,7 @@ class LimitTest(BoxLockCase):
         self.holds("mine")
         service = self.service("mine")
         os.kill(int(self.read("mine", "timeout")), signal.SIGALRM)
-        self.assertEqual(self.jobs["mine"].wait(FAULT), 124, "as its job, cut")
+        self.assert_ended("mine", 124, "as its job, cut")
         self.assertFalse(alive(service), "the service ends with the job")
 
     def test_a_browser_the_job_starts_runs_held_to_its_limit_and_ends_with_it(self):
@@ -798,17 +850,14 @@ class LimitTest(BoxLockCase):
                                f'touch "$0.ran"; {UNTIL_END}')
         self.wait_ran("mine")
         self.holds("mine")
-        port, deadline = self.tmp / "mine.profile/DevToolsActivePort", time.monotonic() + FAULT
-        while not (port.exists() and port.read_text()):  # the browser up
-            self.assertIsNone(self.jobs["mine"].poll(), "the job ended before its browser listened")
-            self.assertLess(time.monotonic(), deadline, "the browser never listened")
-            time.sleep(0.02)
+        port = self.tmp / "mine.profile/DevToolsActivePort"
+        progress.progressing(self.jobs["mine"], lambda: port.exists() and port.read_text(), "the browser never listened")
         browser = naming(profile)
         self.assertTrue(browser)
         self.assertEqual({pid: Path(f"/proc/{pid}/cgroup").read_text().strip() for pid in browser},
                          dict.fromkeys(browser, self.read("mine", "cgroup")), "every process in the job's scope")
         self.jobs["mine"].send_signal(signal.SIGTERM)
-        self.jobs["mine"].wait(FAULT)
+        progress.ended(self.jobs["mine"])
         self.assertEqual([pid for pid in browser + naming(profile) if alive(pid)], [],
                          "none runs once the command ends")
 
@@ -822,7 +871,7 @@ class LimitTest(BoxLockCase):
         self.spawn("mine", [*scope, *self.boxed("mine", "--cores", "4", cpus=4)], cwd=self.tmp)
         self.wait_on("mine", "heavy-line.lock")
         self.end("other")  # the CPUs come free
-        self.assertEqual(self.jobs["mine"].wait(FAULT), -signal.SIGTERM, "as its job, ended by the stop")
+        self.assert_ended("mine", -signal.SIGTERM, "as its job, ended by the stop")
         self.assertFalse(alive(int(self.read("mine", "job"))), "no process of the job runs")
 
     def test_a_stop_as_the_job_starts_leaves_no_process_of_it_held_to_a_limit(self):
@@ -886,7 +935,7 @@ class MergeTest(BoxLockCase):
         self.assert_waits("merge")
         self.assertIsNone(running.poll(), "the running job still runs")
         self.end("running")
-        self.assertEqual(running.wait(30), 0)
+        self.assert_ended("running", 0)
         self.wait_ran("merge")
 
 
@@ -988,7 +1037,7 @@ class UpdateTest(BoxLockCase):
         for name, proc in running.items():
             self.assertIsNone(proc.poll(), f"{name} still runs")
             self.end(name)
-            self.assertEqual(proc.wait(30), 0)
+            self.assert_ended(name, 0)
         self.wait_ran("first")
         self.assert_wait("behind", "after", ran=0)
         self.end("first")
@@ -1022,8 +1071,7 @@ class CapTest(BoxLockCase):
         for ask in (["--cap", "qa-db=1", "--cap", "other=2"], ["--cores", "1", "--cores", "2"],
                     ["--merge", "--merge"], ["--short", "--short"]):
             with self.subTest(ask=ask):
-                done = subprocess.run(self.boxed("job", *ask, job='touch "$0.ran"'), env=self.env,
-                                      capture_output=True, text=True, timeout=30)
+                done = progress.run(self.boxed("job", *ask, job='touch "$0.ran"'), env=self.env)
                 self.assertEqual((done.returncode, done.stdout, done.stderr), (64, "", USAGE))
                 self.assertEqual(self.ran("job"), [])
 
@@ -1192,7 +1240,7 @@ class HeadTest(BoxLockCase):
         # #acceptance-lock-head
         folder = self.lane("repo")
         head = self.commit(folder)
-        self.start("job", cwd=folder, job=RECORD).wait(30)
+        progress.ended(self.start("job", cwd=folder, job=RECORD))
         self.assertRegex(self.read("job", "out") + "\n",
                          rf"\A{WAIT.pattern}octo-lite-lock: runs on commit {head}\n{MAYBE_UNHELD}ran\n\Z")
 
@@ -1206,7 +1254,7 @@ class HeadTest(BoxLockCase):
         self.assert_waits("mine")
         head = self.commit(folder)
         self.end("other")
-        self.assertEqual(self.jobs["mine"].wait(30), 0)
+        self.assert_ended("mine", 0)
         self.assertRegex(self.read("mine", "out") + "\n",
                          rf"\nocto-lite-lock: runs on commit {head}, lined up on commit {lined}\n{MAYBE_UNHELD}ran\n")
 
@@ -1234,7 +1282,8 @@ class AliasTest(BoxLockCase):
                                                  stdout=out, stderr=err, env=self.env, cwd=self.tmp)
         self.assert_waits("mine")
         self.end("other")
-        self.assertEqual((self.jobs["mine"].wait(FAULT), self.read("mine", "stdout")), (0, "added 3 packages"))
+        self.assert_ended("mine", 0)
+        self.assertEqual(self.read("mine", "stdout"), "added 3 packages")
         self.assertRegex(self.read("mine", "out") + "\n", rf"\A(?:{STANDING.pattern})*{WAIT.pattern}{MAYBE_UNHELD}\Z")
 
 
@@ -1264,7 +1313,8 @@ class OldWayTest(BoxLockCase):
         commands = (LOCK, ALIAS)
         inner = " && ".join(shlex.join(self.boxed(command.name, job=RECORD, command=command))
                             for command in commands)
-        self.assertEqual(self.old("old", inner).wait(30), 0)
+        self.old("old", inner)
+        self.assert_ended("old", 0)
         cpus = min(4, len(os.sched_getaffinity(0)))
         for command in commands:
             with self.subTest(command=command.name):
@@ -1282,8 +1332,7 @@ class QueueTest(BoxLockCase):
         """The lines the queue read writes, each a doctor line, read as the
         clock stands (clock); it exits 0 saying nothing else."""
         env = {k: v for k, v in self.env.items() if k != "XDG_STATE_HOME"}
-        done = subprocess.run(self.lock("--queue", str(self.tmp / "state")), env=env,
-                              capture_output=True, text=True, timeout=30)
+        done = progress.run(self.lock("--queue", str(self.tmp / "state")), env=env)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         lines = done.stdout.splitlines()
         for line in lines:
@@ -1443,7 +1492,7 @@ class SignalTest(BoxLockCase):
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_ran("job")
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C, to the command's process group
-        self.assertEqual(proc.wait(FAULT), 5)
+        self.assert_ended("job", 5)
         self.assertTrue((self.tmp / "job.cleaned").exists(), "the job finished its cleanup")
         self.assertNotIn("Traceback", (self.tmp / "job.out").read_text())
 
@@ -1457,7 +1506,7 @@ class SignalTest(BoxLockCase):
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_ran("job")
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C, to the script's process group
-        self.assertEqual(proc.wait(FAULT), -signal.SIGINT)
+        self.assert_ended("job", -signal.SIGINT)
         self.assertNotIn("second-ran", (self.tmp / "job.out").read_text())
 
     def test_a_ctrl_c_as_the_job_starts_is_the_jobs_to_end_on(self):
@@ -1470,7 +1519,7 @@ class SignalTest(BoxLockCase):
                           start_new_session=True, preexec_fn=ctrl_c_default)
         self.wait_on("mine", "heavy-line.lock")
         self.end("other")  # the CPUs come free
-        out = (lock.wait(FAULT), self.read("mine", "out"))
+        out = (progress.ended(lock), self.read("mine", "out"))
         self.assertEqual(out[0], 5, out[1])  # as its job ended
         self.assertTrue((self.tmp / "mine.cleaned").exists(), "the job finished its cleanup")
         self.assertFalse(alive(int(self.read("mine", "job"))), "no process of the job runs")
@@ -1480,7 +1529,7 @@ class SignalTest(BoxLockCase):
         command by it too (#lock-recipe: ends as the job ended)."""
         run = subprocess.run([str(LOCK), "sh", "-c", f"kill -{int(sig)} $$"],
                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
-        self.assertEqual(run.returncode, -sig)
+        self.assertEqual(run.returncode, -sig, run.stderr)
         self.assertRegex(run.stderr, rf"\A{WAIT.pattern}{MAYBE_UNHELD}\Z")
 
     def test_a_job_killed_by_sigkill_kills_the_command_by_it_too(self):
@@ -1492,8 +1541,8 @@ class SignalTest(BoxLockCase):
     def test_a_background_job_still_ignores_ctrl_c(self):
         # #lock-recipe: a script's background job ignores Ctrl-C, as with no wrapper
         job = 'grep "^SigIgn" /proc/$$/status >"$0.ignored"'
-        self.spawn("job", ["sh", "-c", '"$0" sh -c "$1" "$2" & wait',
-                           str(LOCK), job, str(self.tmp / "job")]).wait(10)
+        progress.ended(self.spawn("job", ["sh", "-c", '"$0" sh -c "$1" "$2" & wait',
+                                          str(LOCK), job, str(self.tmp / "job")]))
         ignored = int((self.tmp / "job.ignored").read_text().split()[1], 16)
         self.assertTrue(ignored & 1 << signal.SIGINT - 1, "the job ignores SIGINT")
 

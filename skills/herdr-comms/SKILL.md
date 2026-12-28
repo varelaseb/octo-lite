@@ -157,12 +157,14 @@ with (`spec/domains/herdr-transport.spec.html#transport-restart`).
 ```
 herdr-close TAB
 herdr-close SPACE
+herdr-close --leftovers
 ```
 
 The teardown step. An id with a colon (`w5:t2`) is a tab, one without (`w5`) is
-a space. Closes it, then sends TERM to every process of the caller's session
-whose environ carries `HERDR_TAB_ID=TAB` or `HERDR_WORKSPACE_ID=SPACE`, which
-catches detached children that close alone leaves running, and ends whole each
+a space. Closes it, then sends TERM to every process its agents started,
+detached ones and those whose environ names no tab included, proven as
+`spec/domains/herdr-transport.spec.html#transport-close-own` says, never one
+another agent or the box started, and ends whole each
 `herdr-await` of the caller's own pane on an agent in it, by name or pane id,
 read from `herdr agent list` before the close, sending no message (a Claude
 caller's wait prints `closed by its caller`): you closed it, so no stop reads
@@ -203,6 +205,13 @@ your `TMPDIR` when that is one: each folder or file at its top unchanged for 2
 days that no live process has, or a folder under it, as its working folder or
 `TMPDIR`, goes whole. It never delays the close or adds to its output
 (`spec/domains/disk.spec.html#scratch-age`).
+
+`herdr-close --leftovers` ends what agents closed earlier left running, by the
+same proof, in every session, a parked agent's processes kept
+(`spec/domains/herdr-transport.spec.html#transport-close-leftovers`). Prints
+`<pid> <scratch folder> <command>` for each process it ended; closes no tab,
+removes no file. Exit 69: Herdr did not say which agents are open, nothing
+ended. Exit 71: one it names on stderr outlived its kill.
 
 ## Park an idle agent
 
@@ -397,7 +406,9 @@ the line's name, role, and operating model
 names none, in the line's pane while
 Herdr still has it (`herdr pane get`), else as when its tab was closed (an
 owner, the line named after its log, in a new lane space; a worker in the
-caller's `$HERDR_WORKSPACE_ID`), gets the message, and `herdr-say` prints its
+caller's `$HERDR_WORKSPACE_ID`), `herdr-say` appends its resumed line
+(`spec/domains/octo-lite.spec.html#handoff-kind-resumed`) to that log, naming
+on stderr one it cannot write, it gets the message, and `herdr-say` prints its
 `pane=` and the `model=` it came back on; then the agent gets its goal back
 (`spec/domains/herdr-transport.spec.html#transport-wake-parked`). The message
 it resumed on ends with what it no longer has, when anything: each folder whose
@@ -487,12 +498,14 @@ carrying the link.
 The first form sends `MESSAGE` to the operator's pane (`pane` in
 `$(octo-lite-state)/operator.toml`) with `herdr-say` and, on its exit 0,
 appends one line to `$(octo-lite-state)/lanes/LANE.handoffs.jsonl`: `FIELDS`
-plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. The
-second appends the same line with `sent` `native <pane>` and sends nothing: a
-Claude sender runs it once its native send ([Send a report](#send-a-report))
-counts as sent. So an ask goes natively first, then `herdr-ask --sent`; with
-no live Claude session at the operator's pane, or a native send that failed,
-`herdr-ask` with the message.
+plus `at`, `kind` `gate`, `event` `asked`, and `sent` `herdr-say <pane>`. On a
+question, `gate` `answer`, the line also gets `ask`, a new id its answered line
+copies; to send the same question again, give its `ask` in `FIELDS`. The
+second form appends the same line with `sent` `native <pane>` and sends
+nothing: a Claude sender runs it once its native send
+([Send a report](#send-a-report)) counts as sent. So an ask goes natively
+first, then `herdr-ask --sent`; with no live Claude session at the operator's
+pane, or a native send that failed, `herdr-ask` with the message.
 
 Exit codes are `herdr-say`'s ([Send a message](#send-a-message)) plus one:
 
