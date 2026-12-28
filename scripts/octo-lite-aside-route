@@ -110,16 +110,31 @@ def say(report, code):
 
 
 def aside(*args, within=None):
-    """One call of Aside's tool, in a session of its own, so a signal to the
-    route's whole group ends no stop, and with no HERDR_* variable, so nor does
-    herdr-close, which ends each process its tab tags; a call unanswered within
-    WITHIN seconds failed."""
-    env = {name: value for name, value in os.environ.items() if not name.startswith("HERDR_")}
+    """One call of Aside's tool; one unanswered within WITHIN seconds failed."""
     try:
         return subprocess.run(["aside", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              start_new_session=True, timeout=within, env=env)
+                              start_new_session=True, timeout=within)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, 124, "", f"no answer within {within:.0f}s")
+
+
+def aside_apart(*args, within):
+    """The same, run out from under the route, so a stop outlives whatever ends
+    the route: in a session of its own, as a signal may go to the route's whole
+    group, and showing nothing herdr-close proves a process of its tab by
+    (herdr-transport.spec.html#transport-close-own), no parent, no HERDR_*
+    variable, and no TMPDIR, working folder, or open file in the agent's
+    scratch folder. The shell between leaves at once, so the call's exit code
+    comes as the last line of its stderr, and timeout keeps its bound."""
+    env = {name: value for name, value in os.environ.items() if name != "TMPDIR" and not name.startswith("HERDR_")}
+    called = subprocess.run(["sh", "-c", '{ timeout -k 1 "$@"; printf "\\n%s" "$?" >&2; } &', "sh",
+                             f"{max(within, 0.1):.1f}", "aside", *args],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True,
+                            cwd="/", env=env)
+    err, _, code = called.stderr.rpartition("\n")
+    if code in ("124", "137"):
+        err = f"no answer within {within:.0f}s"
+    return subprocess.CompletedProcess(args, int(code) if code.isdigit() else 1, called.stdout, err)
 
 
 def first_line(text):
@@ -330,7 +345,7 @@ def main():
 
     def stop(within):
         """Stop the task and end its exec: what became of it, for a report."""
-        stopped = aside("session", "stop", "--host", host, id, within=within)
+        stopped = aside_apart("session", "stop", "--host", host, id, within=within)
         end_exec()
         return ("so the route stopped it" if not stopped.returncode else
                 f"and the route could not stop it ({first_line(stopped.stderr)}): it may still run on the Mac"
