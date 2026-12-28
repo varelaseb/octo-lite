@@ -6,7 +6,9 @@ set -euo pipefail
 # ONLY when package-lock.json SHA256 changes, seeding the CAS cache for all sibling lanes.
 # A new branch starts from origin's main as just fetched, given main as [base-ref] too, unless the
 # local main holds commits origin's lacks; with no origin, from the local main. FAST_WT_NO_FETCH=1
-# skips the fetch (spec/domains/octo-lite.spec.html#roles-burst-offload).
+# skips the fetch. Any other [base-ref], such as HEAD, is read in the checkout this runs in, or in the
+# main one when run outside the repository. The last line names the commit the worktree is on
+# (spec/domains/octo-lite.spec.html#roles-burst-offload).
 
 if [ $# -lt 1 ]; then
   echo "Usage: fast-worktree <worktree-path> [branch-name] [base-ref]" >&2
@@ -14,6 +16,7 @@ if [ $# -lt 1 ]; then
 fi
 
 WT_PATH="$1"
+[[ "$WT_PATH" = /* ]] || WT_PATH="$PWD/$WT_PATH" # git -C would read it from the repository
 BRANCH="${2:-octo-lite/$(basename "$WT_PATH")}"
 EXPLICIT_BASE="${3:-}"
 
@@ -49,6 +52,8 @@ resolve_repo() {
 SRC_REPO="$(resolve_repo)"
 CAS_ROOT="${OCTO_LITE_NM_CAS:-${XDG_CACHE_HOME:-$HOME/.cache}/octo-lite/nm-cas}"
 
+common_dir() { git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
+
 if [ ! -d "$WT_PATH" ]; then
   has_ref() { git -C "$SRC_REPO" show-ref --verify --quiet "$1"; }
   ORIGIN_MAIN="refs/remotes/origin/main"
@@ -76,7 +81,9 @@ if [ ! -d "$WT_PATH" ]; then
     elif [ -z "$EXPLICIT_BASE" ] && ! has_ref refs/heads/main; then
       BASE_REF="HEAD"
     fi
-    git -C "$SRC_REPO" worktree add -b "$BRANCH" "$WT_PATH" "$BASE_REF"
+    BASE_REPO="$SRC_REPO"
+    if [ -n "$EXPLICIT_BASE" ] && [ "$(common_dir "$PWD")" = "$(common_dir "$SRC_REPO")" ]; then BASE_REPO="$PWD"; fi
+    git -C "$BASE_REPO" worktree add -b "$BRANCH" "$WT_PATH" "$BASE_REF"
   fi
 fi
 
@@ -187,4 +194,4 @@ for lf in "${lockfiles[@]}"; do
   link_nm_if_lock_matches "$(dirname "$lf")"
 done
 
-echo "[fast-worktree] Ready: $WT_PATH ($BRANCH)"
+echo "[fast-worktree] Ready: $WT_PATH ($BRANCH) at $(git -C "$WT_PATH" rev-parse HEAD)"
