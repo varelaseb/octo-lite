@@ -35,7 +35,7 @@ Then inspect:
 
 - Target repo `AGENTS.md` and validation commands.
 - Relevant specs under `spec/` and ADRs under `spec/adr/`.
-- The PR body and latest `## octo-lite handoff` comment.
+- The PR body.
 - Reviewer findings and unresolved requested changes.
 - Validation output, package manager state, env/config availability, and
   failing test logs.

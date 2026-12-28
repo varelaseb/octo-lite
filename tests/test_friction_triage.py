@@ -105,6 +105,16 @@ class FrictionTriageTest(unittest.TestCase):
         self.assertNotIn("\u2014", md)
         self.assertNotIn("\u2013", md)
 
+    def test_a_missing_subagent_tool_is_no_herdr_spawn_wiring_fault(self) -> None:
+        # spec/domains/octo-lite.spec.html#roles-one-reader: workers have no
+        # subagent tool by design, unlike a file tool a session lacks.
+        for name, text in (("a", "This session has no agent tool."), ("b", "This session has no write tool.")):
+            (self.state / f"lanes/lane-{name}.handoffs.jsonl").write_text(json.dumps(
+                {"at": "2026-12-19T10:00:00Z", "kind": "complaint", "name": name, "text": text}) + "\n")
+        report, _ = self.mod.run_triage(state_dir=self.state, dry_run=True, file_tickets=False, now=self.now)
+        [wiring] = [c for c in report["clusters"] if c["key"] == "nowrite_tools"]
+        self.assertEqual(wiring["count"], 1)
+
     def test_a_complaint_appended_after_a_cut_off_line_is_collected(self) -> None:
         # spec/domains/octo-lite.spec.html#handoff-lines-json, run as the
         # command the installer links.

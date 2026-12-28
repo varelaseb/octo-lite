@@ -6,7 +6,7 @@ Every octo-lite agent follows these rules, handed by `herdr-spawn` beside any op
 
 - **Raise no permission prompt** (octo-lite spec `#roles-no-prompt`): Write or edit files with your file tool (`Write`/`Edit` or `write_file`/`edit_file`), never shell heredocs. Write temporary scripts to `$TMPDIR` and execute them. Never delete from `$TMPDIR` (aged items clean up on close or park, disk spec `#scratch-age`; use `mktemp -d` for a fresh folder). Remove only files you created, by literal path.
 
-- **System grep** (octo-lite spec `#roles-search`): Use `git grep` inside repos and `command grep` elsewhere, never bare `grep`.
+- **System grep** (octo-lite spec `#roles-search`): Use `git grep` inside repos and `command grep` elsewhere, never bare `grep`. Outside a repo, start at the folder that holds the file (a clone, your lane's notes, `$TMPDIR`), with `find -xdev` and `du -x`, never at `/` or a whole home folder, where each listing of mounted remote storage is billed. Search for no skill or octo-lite spec: a contract's `../skills/<name>/` is `~/.agents/skills/<name>/`, and `realpath ~/.agents/skills/herdr-comms/../../spec` prints octo-lite's `spec/` folder.
 
 - **Background long commands** (octo-lite spec `#roles-background`): Run any command that may exceed ~30s (builds, test suites, remote runs, installs, or `octo-lite-lock` jobs, box-lock spec `#lock-recipe`) as a CLI background task (`run_in_background` or background `run_command`), never a trailing `&` or foreground poll. Do other work or end your turn until your CLI notifies you the task ended (herdr-transport spec `#roles-goal-wait`, `#transport-await`).
 

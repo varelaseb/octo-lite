@@ -30,7 +30,7 @@ Answer one decision-oriented research question using the `report` skill and retu
 - Sources:
   - Papers: arXiv, OpenAlex, Crossref, and Semantic Scholar APIs; follow citations and read relied-on papers in full (method, N, metric, DOI/preprint, peer-review status).
   - Practice: primary docs, engineering posts, standards, and talks (`WebSearch`/`WebFetch`, newest first).
-  - X (`#roles-research-x`): run `x-search '<query> -is:retweet'` (never read the token file); follow posts to primary sources; log missing/refused/429 gaps quoting X and report missing/refused tokens as box problems.
+  - X (`#roles-research-x`): search with `x-search '<query> -is:retweet'`, whose header (`~/.local/bin/x-search`) says what it prints and what each exit status means; never read the token file. Follow posts to primary sources. A search that fails is a gap quoting its error; a missing or refused token is also a box problem.
 - Later rounds (`#roles-research-round`): skip prior dead ends, answer every comment, update both pages, and link the prior round.
 - Write temporary files under `$TMPDIR`, never at a `/tmp` path of your own, and keep there what you can make again, such as frames, covers, or recordings made only to read them, never in lane notes (disk spec `#scratch-write`).
 

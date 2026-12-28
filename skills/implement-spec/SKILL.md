@@ -123,7 +123,10 @@ For each ready ticket:
    Name the remote test runner the target `AGENTS.md` names, or that it names
    none, for the tests the ticket's change affects: the implementer runs them
    there, else on the box outside the box lock, before it reports its commit
-   (spec `#roles-affected-run`).
+   (spec `#roles-affected-run`). Where specs are Spec Chat's, a commit that
+   touches a spec or an ADR also gets the validator of [Start](#start) step 5
+   on each spec it touches, `<base>` its merge-base with main, an ADR-only one
+   on a spec that links the ADR: name the command in the brief.
    Name the accepted mockup of each screen the ticket changes: its file in the
    spec's mockup set at the spec's accepted commit, and for a
    prototyped screen its prototype's components at that commit as where the
@@ -424,8 +427,6 @@ merge calls for, to the owner of each other open PR of the repository, out of
 draft, that now conflicts with main, naming your merged PR and the conflicting
 files, as `agents/orchestrator.md` says where the lane closes (spec
 `#delivery-main-moved`), file the PR's review notes by the
-[filing rule](../repo-health/SKILL.md#filing-rule), add to the PR body a permalink
-to each report the lane kept outside main, tear down in the close order of
-`agents/orchestrator.md` (conflict notices first, report permalinks before review
-rows, review rows before any worker close, lane record archived last; spec
-`#roles-teardown`), and stop.
+[filing rule](../repo-health/SKILL.md#filing-rule), tear down in the close order of
+`agents/orchestrator.md` (conflict notices first, review rows before any worker
+close, lane record archived last; spec `#roles-teardown`), and stop.

@@ -100,23 +100,16 @@ if [[ "$clear_model" == true ]]; then
   exit 0
 fi
 
-# Every command the installer names as a fix runs this checkout's script, the
-# one whose files this run read, with both roots and the project in full, so a
-# host with another HOME or XDG_STATE_HOME runs it on this box
-# (install.spec.html#install-check).
+# Every command the installer names as a fix runs this checkout's script with
+# this run's scope in full (install.spec.html#install-check).
 installer=("$root/scripts/install-octo-lite" --prefix "$prefix" --state-home "$state_home")
 scope=("${installer[@]}")
 [[ -z "$project" ]] || scope+=(--project "$project")
 
 # One pass judges each path by one rule, whatever the mode: install acts on
-# the verdict, --check names it, so the two cannot disagree on a path. A
-# verifying run, --check or --after-pull, names every problem it finds, one
-# line each, then `; fix: ` and the step that fixes it, and exits non-zero once
-# all are named (install.spec.html#install-check); --after-pull installs and
-# verifies in this one pass, so it names each problem once. A step one command
-# takes is that command alone, between backticks, each argument quoted as a
-# POSIX shell splits it, so a host runs it with no shell; any other is words,
-# each command in it between backticks. Most are fixed by installing again.
+# the verdict, --check names it, so the two cannot disagree on a path, and
+# --after-pull, which does both, names each problem once. A problem's line and
+# its fix: install.spec.html#install-check. Most are fixed by installing again.
 verify=false
 [[ "$check" == true || "$after_pull" == true ]] && verify=true
 quote() { if [[ "$1" =~ ^[A-Za-z0-9_@%+=:,./-]+$ ]]; then printf '%s' "$1"; else printf "'%s'" "${1//\'/\'\"\'\"\'}"; fi; }
@@ -131,16 +124,12 @@ problem() { echo "$1; fix: $2" >&2; problems=$((problems + 1)); }
 act() {
   if [[ "$check" == true ]]; then problem "$1" "$fix"; else "${@:2}"; fi
 }
-# Each call a verifying run makes to a service, or to a tool for its version,
-# starts as the run starts, where every call starts below, and runs beside the
-# rest, so the run takes about as long as its slowest call, never their sum
-# (install.spec.html#install-check-time). `call NAME COMMAND...` starts one, its
-# input empty, no onboarding lock held, and its error output kept with its output; `answer NAME` reads
-# its exit status and output into status and said. Each program a call runs
-# goes through `bounded`, which stops it, with all it started, once it has run
-# `bound` seconds, early enough that the check still answers within its host's
-# limit, such as annotateanything's box read's 12 seconds: a call so stopped
-# exits 137 and counts as not answering.
+# `call NAME COMMAND...` starts one of a verifying run's calls beside the rest
+# (install.spec.html#install-check-time), its input empty, no onboarding lock
+# held, and its error output kept with its output; `answer NAME` reads its exit
+# status and output into status and said. Each program a call runs goes through
+# `bounded`, which stops it, with all it started, once it has run `bound`
+# seconds: a call so stopped exits 137 and counts as not answering.
 bound=8
 bounded() { timeout -s KILL "$bound" "$@"; }
 declare -A calls=()
@@ -151,28 +140,18 @@ call() {
 }
 answer() { { IFS= read -r status; IFS= read -r -d '' said || true; } <&"${calls[$1]}"; }
 
-# octo-lite registers herdr-wake as Spec Chat's `wake` provider (Spec Chat owns
-# the format: review-service.spec.html#providers). Written only with Herdr on
-# the box; install and --undo touch it only while absent or exactly ours.
-# Undo leaves the wake provider in place: Spec Chat's review service depends on
-# it for the box's lifetime, and removing it breaks hand-off delivery while the
-# review service is still running (#430-gap6).
+# herdr-wake as Spec Chat's `wake` provider (install.spec.html#install-wake), in
+# the format Spec Chat owns (review-service.spec.html#providers).
 wake_file="$state_home/spec-chat/hosting/default/providers/wake.toml"
 waker="$prefix/.local/bin/herdr-wake"
 wake_toml() { printf 'check = %s\nsend = %s' "$(toml_list "$waker" check "{owner}")" \
   "$(toml_list "$waker" send "{owner}" "{artifact}" "{message}")"; }
 
 # octo-lite's restart of its agents in Herdr (install.spec.html
-# #install-herdr-restore, herdr-transport.spec.html#transport-restart), on a box
-# with Herdr: this clone's Herdr plugin, whose one step runs
-# `octo-lite-start --restore` as Herdr's server starts, linked and enabled, and
-# Herdr's own resume of agents on restart off, by the one line octo-lite writes
-# in Herdr's config file, which --undo alone removes. One verdict for the
-# plugin in every mode, as for a link: Herdr lists it, by its manifest's id,
-# enabled from this clone, or from another live clone of this repository,
-# which it adopts as link_one adopts a link into one; install links this
-# clone's when not, --check names it, and --undo unlinks it wherever it is
-# linked from. Herdr links a plugin for the box user across every Herdr
+# #install-herdr-restore). One verdict for the plugin in every mode, as for a
+# link: Herdr lists it, by its manifest's id, enabled from this clone, or from
+# another live clone of this repository, which it adopts as link_one adopts a
+# link into one. Herdr links a plugin for the box user across every Herdr
 # session. Herdr is asked about the prefix's config folder and the server
 # socket there, never those the environment names, so a run on another prefix
 # leaves the box's own Herdr alone. Herdr 0.9.0 takes a link's flags after its
@@ -273,11 +252,8 @@ except OSError:
 print(said)
 PY
 }
-# The plugin's verdict, by MODE: install links this clone's unless Herdr lists
-# octo-lite's enabled, --check names it, --undo unlinks it. --check reads
-# Herdr's list as one of its calls, and a Herdr that does not answer leaves the
-# plugin unchecked, a line on standard output and no problem
-# (#install-check-time).
+# The plugin's verdict, by MODE; a Herdr that does not answer leaves it
+# unchecked (install.spec.html#install-check-time).
 herdr_restore() {
   local status said at="" enabled="" undo_fix
   command -v herdr >/dev/null || return 0
@@ -314,26 +290,15 @@ herdr_restore() {
   fi
 }
 
-# The command-time hook (command-time.spec.html) is registered in each agent
-# CLI's hook settings, beside the operator's and other tools' entries
-# (install.spec.html#install-hooks). Each CLI reads hooks only from these files,
-# so here alone the installer edits a file instead of linking one. MODE install
-# adds, check verifies, undo removes, only the entries running the hook's link;
-# a file it cannot read as settings, or write, is left untouched and reported.
-# A verifying run names each problem with its fix and fails once all are named.
+# octo-lite's entries in each agent CLI's settings, by MODE install, check, or
+# undo: the command-time hook (install.spec.html#install-hooks) and, in Claude's,
+# the auto mode allow rules, RULES (#install-auto-mode).
 # Claude's PostToolUse and PostToolUseFailure inputs carry the command's
 # duration; Codex's PostToolUse does not, so its PreToolUse stamps the start.
-# Claude's StopFailure, a turn any API error ended, carries the stall report
-# (herdr-transport.spec.html#transport-stall-report): its matcher matches the
-# error, so its entry has none; a tool event's matches shell commands.
-# Claude's SessionStart, each start and compaction, hands the fleet operator the
-# product invariants (octo-lite.spec.html#roles-operator-invariants): no matcher.
-# Codex runs a new or changed entry only once the operator trusts it there;
-# nothing here records that trust.
-# Claude's settings also get octo-lite's auto mode allow rules, each marked by
-# its `octo-lite: ` start, beside "$defaults" and the operator's
-# (install.spec.html#install-auto-mode): install makes the marked ones exactly
-# RULES, check names those missing, undo removes them. Codex has no auto mode.
+# A tool event's matcher matches shell commands. Claude's StopFailure, which
+# carries the stall report (herdr-transport.spec.html#transport-stall-report),
+# has none, since its matcher matches the error, nor has SessionStart, which
+# hands over the product invariants (octo-lite.spec.html#roles-operator-invariants).
 hook_settings() {
   python3 -I -S - "$1" "$verify" "$prefix/.local/bin/octo-lite-command-time" "$fix" \
     "$prefix/.claude/settings.json" PostToolUse,PostToolUseFailure,StopFailure,SessionStart \
@@ -497,12 +462,8 @@ sys.exit(failed)
 PY
 }
 
-# Keys (install.spec.html#install-keys): each key or account a feature of
-# octo-lite needs, as NAME:FILE under the prefix's home:VARIABLE:CHECK. A new
-# key is one more entry and its CHECK. --onboard asks for each once and keeps
-# it; --check proves each works; --after-pull leaves keys out, since no install
-# run writes one; --undo leaves each file, the box owner's, so nothing records
-# what onboarding wrote.
+# Keys (install.spec.html#install-keys), each NAME:FILE under the prefix's
+# home:VARIABLE:CHECK. A new key is one more entry and its CHECK.
 keys=(
   "X token:.config/workbench/x.env:X_BEARER_TOKEN:x_check"
 )
@@ -513,11 +474,6 @@ each_key() {
     "$1" "$name" "$prefix/$file" "$variable" "$key_check"
   done
 }
-# A file there is adopted, never overwritten. Else the key comes from its
-# variable, else from a question asked only at a terminal, so a line a host
-# pipes in is never read as a key. Skipping writes nothing. The file, the
-# box user's alone from creation, holds only VARIABLE=key; no output names
-# the key.
 onboard_key() {
   local key="${!3:-}"
   if [[ -e "$2" ]]; then echo "$1 adopted: $2"; return; fi
@@ -529,9 +485,8 @@ onboard_key() {
   (umask 077 && mkdir -p "$(dirname "$2")" && printf '%s=%s\n' "$3" "$key" >"$2")
   echo "$1 written: $2"
 }
-# CHECK proves a key through the command its feature uses, which reads the
-# key's file itself, and fails only when the file holds no key. --onboard
-# writes only an absent file, so only then is it the fix.
+# CHECK fails only when the file holds no key. --onboard writes only an absent
+# file, so only then is it the fix.
 check_key() {
   local step="put the one line $3=<$1> in $2, mode 0600"
   "$4" "$1" "$2" && return
@@ -539,12 +494,9 @@ check_key() {
   problem "missing $1: $2" "$step"
 }
 keep_key() { [[ ! -e "$2" ]] || echo "kept $1: $2 (the box owner's to delete)"; }
-# The X token's cheapest call is the search researchers run, x-search, for a
-# word no post contains, so it reads no post against the token's cap, run with
-# the prefix as its home so it reads the file this run checks. Its 429 or no
-# answer means nothing on the box is wrong; any other error is X refusing the
-# token. Each line is x-search's own, X's answer in it, but for a search
-# stopped at the check's bound. The search is one of the check's calls.
+# The X token's proof (install.spec.html#install-x-token) searches for a word no
+# post contains, so it reads no post against the token's cap, with the prefix as
+# its home so it reads the file this run checks.
 x_search() { HOME="$prefix" bounded "$root/scripts/x-search" octolitekeycheck7f3a9c2e 2>&1 >/dev/null; }
 x_check() {
   local said status
@@ -558,18 +510,10 @@ x_check() {
   esac
 }
 
-# Aside's rails (aside.spec.html; install.spec.html#install-aside to
-# #install-aside-keep). The Aside sign-in is Aside's own, which --onboard asks
-# for once and --check proves by its cheapest call, `aside host list`. The rest
-# is the install's: the Mac the route reaches and this box's door address,
-# recorded as the [aside] table of the onboarding file, which the route reads;
-# the route, linked at the browser-job path; the door, one line octo-lite adds
-# to the box's authorized keys, marked by its start, restrict and the door
-# command, which run nothing but the door; and the signers file, holding Aside's
-# door key alone. Only --onboard sets them up and only --undo removes them, so
-# an update sets up no box (#acceptance-update-keeps-box); every other run but
-# --check keeps the route linked into this clone, and --after-pull verifies
-# none of it.
+# Aside's rails (install.spec.html#install-aside to #install-aside-keep): the Mac
+# the route reaches and this box's door address are the [aside] table of the
+# onboarding file, which the route reads; the door is one line of the box's
+# authorized keys, marked by its start, restrict and the door command.
 route_link="$state_home/octo-lite/browser-job"
 signers="$state_home/octo-lite/decision-signers"
 authorized="$prefix/.ssh/authorized_keys"
@@ -644,12 +588,9 @@ aside_setup="Set the Mac up for this box's rails (octo-lite onboarding):
 3. Answer with the one line of that key's public half, its .pub file."
 
 # --onboard (install.spec.html#install-aside-sign-in, #install-aside-door,
-# #install-aside-route): sign in, unless signed in; pick the Mac, unless the
-# one picked is still listed; record it with the door address, ASIDE_DOOR, else
-# the one recorded, else the box user at the address the box reaches the
-# internet from; link the route; and, unless the door and the signer hold one
-# key already, send Aside the setup task and add the key its answer holds.
-# Anything that stops it leaves the box not set up for Aside, saying why.
+# #install-aside-route). The door address is ASIDE_DOOR, else the one recorded,
+# else the box user at the address the box reaches the internet from. Anything
+# that stops it leaves the box not set up for Aside, saying why.
 onboard_aside() {
   local hosts email macs host n door_at key answer
   if route_another; then
@@ -702,11 +643,8 @@ onboard_aside() {
   fi
 }
 
-# --check (install.spec.html#install-aside-check): one problem line for each
-# part of the rails missing, each fixed by --onboard but a dangling route, which
-# any install links again; a Mac Aside cannot reach now is no problem, nor is
-# Aside not answering, which leaves its Macs unchecked. A route another browser
-# agent's setup put there leaves the rest unchecked.
+# --check (install.spec.html#install-aside-check). A dangling route is fixed by
+# any install, which links it again, every other part by --onboard.
 aside_check() {
   local onboard_fix status said host door_at mac key door
   if route_another; then
@@ -742,15 +680,10 @@ aside_check() {
   [[ -n "$key" ]] || problem "Aside's signer missing: $signers" "$onboard_fix"
 }
 
-# --check (install.spec.html#install-operating-model-check): each repository of
-# an open lane, read from the lane records of every Herdr session, with no
-# operating model of its own while the box's default is a file from no clone of
-# it, is one problem; which model its lanes take is the operator's call, so the
-# fix is words. A default or an entry whose file is gone, which each spawn
-# skips, is one too, and a box with no default is said on stdout. The key a record's repository, owner/name, matches is
-# octo-lite-state's, lower case. One read gives the default, each entry whose
-# file is gone, and each lane's repository with no entry; the default's own
-# repository is no problem.
+# --check (install.spec.html#install-operating-model-check). One read gives the
+# default, each entry whose file is gone, and each open lane's repository with no
+# entry, but the default's own; a record's repository, owner/name, matches
+# octo-lite-state's key in lower case.
 model_check() {
   local found default own repo gone setter clear
   mapfile -t found < <(python3 -I -S -c 'import glob, os, sys, tomllib
@@ -796,15 +729,10 @@ for repo in sorted(repos):
   done
 }
 
-# --check (install.spec.html#install-shell-model-check): the box user's shell,
-# started as a pane's shell starts, interactive and no login shell, with no
-# operating model in its environment, prints its environment once its startup
-# files have run. Each operating model variable set there is a startup file's
-# export, set in every pane over the hand-over its spawn made
-# (herdr-transport.spec.html#roles-operating-model): one problem, its fix
-# words, since the startup file is the operator's own. The shell is one of the
-# check's calls; its own error output, such as bash's job control notice with
-# no terminal, is none of the check's.
+# --check (install.spec.html#install-shell-model-check): a pane's shell starts
+# interactive and no login shell. The shell is one of the check's calls; its own
+# error output, such as bash's job control notice with no terminal, is none of
+# the check's.
 shell="${SHELL:-/bin/bash}"
 shell_model() { bounded env -u OCTO_LITE_OPERATING_MODEL -u OCTO_LITE_OPERATING_MODEL_HANDED "$shell" -ic printenv 2>/dev/null; }
 shell_check() {
@@ -847,9 +775,7 @@ is_same_origin_clone() {
 }
 
 # The standing-desk watchdog's timer (install.spec.html#install-desk-watchdog),
-# by MODE: install reloads the user manager and enables the timer, --check
-# names it not enabled, --undo disables it. Only the user manager whose home is
-# the prefix, so a run on another prefix leaves the box's own systemd alone.
+# by MODE.
 desk_timer() {
   local unit=octo-desk-watchdog.timer
   command -v systemctl >/dev/null || return 0
@@ -879,10 +805,7 @@ if [[ "$undo" == true ]]; then
   exit $((problems > 0))
 fi
 
-# Version floors (install.spec.html#install-floors): each tool octo-lite uses
-# at runtime, with the minimum version it needs and where to get it. A
-# verifying run prints each version found that meets its floor, and names each
-# tool missing or too old as a problem, fixed by getting it from its source.
+# Version floors (install.spec.html#install-floors), each TOOL:MINIMUM:SOURCE.
 floor_tools=(
   "git:2.25.0:https://git-scm.com/downloads"
   "herdr:0.9.0:https://github.com/herdrdev/herdr"
@@ -908,23 +831,10 @@ if [[ "$check" == true ]]; then
 fi
 ! command -v herdr >/dev/null || call herdr_plugins herdr_plugins
 
-# Onboarding (install.spec.html#install-onboarding): octo-lite asks no consent
-# question and keeps no answer; its one onboarding file publishes status done
-# for any reader. after_pull is the argv a host runs, no shell, after
-# fast-forwarding this clone; every run but --check, --undo, --operating-model,
-# and --clear-operating-model rewrites it from this run's scope, in the main
-# checkout (git names it first), whichever checkout ran this one, so a lane worktree's
-# teardown leaves it. commit records this clone's commit it ran at, so
-# herdr-spawn can tell the clone moved since (install.spec.html
-# #install-after-pull). check is the argv a host runs, no shell, to learn the
-# setup problems of the box this run set up (#install-setup-check); the clone's
-# own script, so a pull changes it at once. doctor is the argv a host runs, no
-# shell, to read how the box lock's queue stands, in this run's state home
-# (#install-doctor). set_operating_model is the argv a
-# host runs, no shell, with a file's path appended, to set the operating model
-# of the file's repository (#install-operating-model). Every other run keeps
-# operating_model, the box's default, and every table as found, but a
-# [consent] table an older install kept, which it drops. checkouts lists every
+# The onboarding file (install.spec.html#install-onboarding) and the commands it
+# publishes: after_pull (#install-after-pull), check (#install-setup-check),
+# doctor (#install-doctor), and set_operating_model (#install-operating-model).
+# It drops a [consent] table an older install kept. checkouts lists every
 # checkout an install ran from, read first, then written back as those still
 # there plus this run's, so a removed one drops only in the run whose prune
 # judged its links ours (#install-collision).
@@ -964,10 +874,8 @@ occupant() {
   fi
 }
 
-# --move-aside (install.spec.html#install-collision): what occupies a path
-# given that the installer links moves whole into octo-lite's aside folder,
-# one folder a run, before the run links there; it removes nothing. A path
-# given that the installer does not link is a problem, and nothing there moves.
+# --move-aside (install.spec.html#install-collision), into one folder a run,
+# before the run links there.
 linked=$'\n'
 aside_dir=""
 move_aside() {
@@ -1010,12 +918,8 @@ link_one() {
 }
 make_link() { mkdir -p "$(dirname "$2")" && ln -s "$1" "$2"; }
 
-# A dangling link whose target was inside a clone of this repository, or a
-# checkout an install ran from, is ours: install prunes it, so linking
-# links its path again, and --check names it. Any other dangling link is
-# reported, not a problem, so on standard output, and left untouched
-# (install.spec.html#install-collision, #install-check). The prune walks every
-# directory the installer links into or an earlier one did.
+# Dangling links (install.spec.html#install-collision, #install-check). The prune
+# walks every directory the installer links into or an earlier one did.
 prune() { rm -rf "$1"; echo "pruned: $1"; }
 links=()
 for d in "$prefix/.claude/skills" "$prefix/.codex/skills" "$prefix/.agents/skills" "$prefix/.gemini/config/skills" \
@@ -1040,9 +944,6 @@ while IFS= read -r -d '' f && IFS= read -r -d '' to && IFS= read -r -d '' real; 
 done < <(python3 -I -S -c 'import os, sys
 for f in sys.argv[1:]:
     print(f, os.readlink(f), os.path.realpath(f), sep="\0", end="\0")' ${links[@]+"${links[@]}"} 2>/dev/null)
-
-# Each peer links only what it owns (ADR-004). Spec Chat's installer links its
-# own skills; octo-lite does not link them.
 
 for base in "$prefix/.codex/octo-lite" "$prefix/.claude/octo-lite"; do
   link_one "$root/agents" "$base/adapters"
@@ -1164,12 +1065,8 @@ if [[ "$check" != true ]]; then
 fi
 [[ -n "$recorder_why" ]] || deps_current "$root" || recorder_why="browser driver not installed"
 
-# agents/skills holds only the pins skillfile installs (install.spec.html
-# #install-peers), each mirrored into every platform skills dir; octo-lite's own
-# skills link from skills/ alone. An earlier install's skillfile also copied
-# each own skill there and never prunes the copy, which goes stale the moment
-# the source is edited: every run that gets this far but --check removes it,
-# --check names it.
+# agents/skills holds only its pins (install.spec.html#install-peers): an earlier
+# install's skillfile also copied each own skill there and never prunes the copy.
 managed_skills=""
 if [[ -d "$root/agents/skills" ]]; then
   for source in "$root"/agents/skills/*; do
@@ -1196,11 +1093,9 @@ for source in "$root"/skills/*; do
   link_one "$source" "$prefix/.gemini/config/skills/$name"
 done
 
-# Each pin resolves to one folder from every agent CLI's skill directory
-# (install.spec.html#install-peers). link_one names a link missing, dangling,
-# or someone else's; it passes one adopted from another clone of this repo, so
-# Claude's and Codex's links resolving into two clones are named here, fixed by
-# moving both aside so the run links them again from one.
+# Each pin resolves to one folder (install.spec.html#install-peers): link_one
+# passes a link adopted from another clone of this repo, so Claude's and Codex's
+# links resolving into two clones are named here.
 if [[ "$verify" == true ]]; then
   for name in $managed_skills; do
     claude_skill="$prefix/.claude/skills/$name"
@@ -1235,13 +1130,8 @@ for source in "$root"/systemd/octo-desk-watchdog.*; do
   link_one "$source" "$prefix/.config/systemd/user/${source##*/}"
 done
 
-# Project skills: the target's AGENTS.md declares them on one line,
-# `Repo skills: a/skill, b/skill`, and they link from the given live main
-# checkout only. An existing link resolving anywhere else is stale: warn,
-# leave it, continue; a verifying run names it as a problem. Never repair it,
-# never link from another clone. One with the name of a skill octo-lite links,
-# its own or a pin, is a problem and never linked. An AGENTS.md it cannot read, the checkout gone
-# or without one, is one problem, and the run goes on.
+# Project skills (install.spec.html#install-repo-skills). An AGENTS.md it cannot
+# read, the checkout gone or without one, is one problem, and the run goes on.
 if [[ -n "$project" ]]; then
   repo_skills="$(sed -n '/^[-*[:space:]]*Repo skills:/{s///p;q;}' "$project/AGENTS.md" 2>/dev/null)" ||
     problem "project AGENTS.md not readable: $project/AGENTS.md" \

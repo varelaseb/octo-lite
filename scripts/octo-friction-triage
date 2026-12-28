@@ -38,9 +38,9 @@ BIASES: tuple[str, ...] = (
 CLUSTERS: tuple[tuple[str, str, str, str], ...] = (
     (
         "nowrite_tools",
-        "Worker sessions missing file Write/Edit or subagent tools",
+        "Worker sessions missing file Write/Edit tools",
         "Fix runtime agent tool wiring in herdr-spawn instead of adding workaround rules.",
-        r"no (file-write|write|edit)(/write|/edit| or edit| or write)? tool|has no (write|edit)|without a write tool|tool this session does not have|missing edit tool|no agent tool",
+        r"no (file-write|write|edit)(/write|/edit| or edit| or write)? tool|has no (write|edit)|without a write tool|tool this session does not have|missing edit tool",
     ),
     (
         "heredoc_classifier",
