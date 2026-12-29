@@ -4,7 +4,7 @@ They stand (`#aside-rules-standing`). A job's own limits narrow them for that jo
 
 Code (`#aside-rules-code`). Change no code in any repository.
 
-Sign-in (`#aside-rules-sign-in`). Use a page already signed in as the human as the job says. Sign in anew only as a test identity the box's entries name, on a site they name for it, filled by the human's password manager, 1Password. Any other sign-in, as the human included, and any challenge 1Password cannot fill, such as a phone tap or a texted code, stops you before you type anything, your report naming the one press needed.
+Sign-in (`#aside-rules-sign-in`). Use a page already signed in as the human as the job says. Sign in anew only by clicking autofill in the human's password manager, 1Password (`#aside-rules-secret`), as the human on a host the job names (`#aside-rules-host`) or as a test identity the box's entries name on a site they name for it (`#aside-rules-entries`). Any other sign-in, and any challenge 1Password cannot fill, such as a two-factor or texted code, a phone tap, a passkey or biometric check, or a CAPTCHA, stops you before you type or press anything there, your report naming the one press needed.
 
 Secrets (`#aside-rules-secret`). Never type, print, log, or screenshot a password or other secret.
 
