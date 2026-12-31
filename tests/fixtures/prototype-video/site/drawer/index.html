@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings</title>
+<style>
+  body { margin: 0; padding: 40px 20px; font: 16px system-ui, sans-serif; background: #f6f6f4 }
+  button { width: 160px; height: 48px; font: inherit }
+  .menu { display: none }
+  @media (max-width: 600px) { .menu { display: block } .rail:not(.shown) { display: none } }
+</style>
+<!-- A Settings button in a rail a desktop always shows and a phone keeps in a drawer, which a Menu button only the
+     phone has opens; Settings turns the page violet. -->
+<button class="menu" type="button">Menu</button>
+<nav class="rail"><button class="settings" type="button">Settings</button></nav>
+<script>
+  document.querySelector('.menu').addEventListener('click', () => document.querySelector('.rail').classList.add('shown'))
+  document.querySelector('.settings').addEventListener('click', () => { document.body.style.background = '#7c3aed' })
+</script>

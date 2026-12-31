@@ -1,5 +1,5 @@
-// octo-lite's one round video recorder (octo-lite #delivery-round-video), which every prototype worker runs and none
-// writes for its lane. It reads the screen's mockup file, loads its route on the worker's running prototype, and
+// octo-lite's one round video recorder (octo-lite #delivery-round-video), which every recording worker runs and none
+// writes for its lane. It reads the screen's mockup file, loads its route on the prototype the worker runs, and
 // reaches each walkthrough step by its actions as Spec Chat does (mockups #prototype-steps), as a person would, at the
 // pace of Stageshow's motion rules: the cursor, on a phone a touch, travels to each part an action names, the page
 // first scrolling the whole part into view and out from under any part over it, rests on its middle so its hover shows,
@@ -7,6 +7,7 @@
 // (#delivery-round-video-actions): it presses, holds, carries, right-clicks, picks an option, or only rests, with a mark
 // wherever it pressed, types one key at a time, and presses a key with its cap showing. Each change plays at the
 // product's own speed and each step's result holds before the next.
+// An action for one viewport is done in that viewport's video alone (mockup.mjs).
 // A screen with one state holds no walkthrough, so its mockup records as one still screen (mockup.mjs).
 // It checks the video as it records it, each action on a part against the frames the video shows at it (check.mjs),
 // and keeps every viewport's, with captions timed to its own frames, where Spec Chat reads them (mockups
@@ -24,14 +25,12 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { driver, launch } from './browser.mjs'
 import { crop, shows, verify } from './check.mjs'
-import { KEYS, walkthrough } from './mockup.mjs'
+import { KEYS, VIEWPORTS, stepsAt, walkthrough } from './mockup.mjs'
 import { ARROW, EDGE, MARK, TOUCH, overlay } from './overlay.mjs'
 import { LONG_PRESS, heldTouch } from './touch.mjs'
 
 const USAGE = 'usage: prototype-video <mockup.html> <prototype-address> [--viewport desktop|phone]... [--spool <mockup>.review]'
   + ' [--setup <sign-in module>]'
-// The sizes Spec Chat frames a prototype at (mockups #frame-viewports).
-const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
 // Stageshow motion.md, Pace and easing: travel's curve, and a person's timing in ms.
 const TRAVEL = [0.45, 0, 0.1, 1]
 const PACE = { open: 1200, reach: 500, rest: 400, press: 90, key: 90, hold: 1400, last: 2200 }
@@ -73,7 +72,7 @@ export async function main(argv) {
     files = viewports.map(viewport => ({ viewport, part: join(videos, `.${commit}-${viewport}.part.webm`), name: join(videos, `${commit}-${viewport}`) }))
     mkdirSync(videos, { recursive: true })
     const signIn = args.values.setup && (async page => setup(page, address))
-    for (const file of files) file.captions = await record(browser, url, steps, file.viewport, file.part, signIn)
+    for (const file of files) file.captions = await record(browser, url, stepsAt(steps, file.viewport), file.viewport, file.part, signIn)
     for (const { part, name, captions } of files) {
       writeFileSync(`${name}.vtt`, captions)
       renameSync(part, `${name}.webm`)

@@ -2,7 +2,7 @@
 records real use of a prototype, each step action as a person does it. Spec: spec/domains/octo-lite.spec.html
 #delivery-round-video, #delivery-round-video-actions; criteria #acceptance-video-unknown-action, -check, -drag, -hold,
 -hold-slide, -menu, -hover, -hover-links, -edge, -scroll-whole, -covered, -covered-fail, -key, -signed-in, -select, -busy,
--length, -stepless, and -commit. The recorder reads a mockup file in its browser, so these tests need its pinned driver
+-length, -stepless, -commit, -viewport, and -viewport-only. The recorder reads a mockup file in its browser, so these tests need its pinned driver
 and browser, as the installer adds them (install.spec.html #install-recorder): run `npm ci &&
 PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright-core install chromium` at the clone root once per clone. The check reads
 crops of frames the recorder recorded, kept as fixtures."""
@@ -280,6 +280,30 @@ class UnknownActionTest(unittest.TestCase):
             self.assertIn('step "sent" is reached by the key "Enter", which Spec Chat\'s key action does not list',
                           result.stderr)
             self.assertFalse((Path(tmp) / "export.mockup.html.review").exists())
+
+    def test_viewport_spec_chat_does_not_frame_fails_naming_its_step(self):
+        """#delivery-round-video: an action's data-viewport is desktop or phone, so any other value, an empty one too,
+        fails before any recording, at whichever viewport is recorded."""
+        for value in ("tablet", ""):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as tmp:
+                screen = Path(tmp) / "drawer.mockup.html"
+                screen.write_text(mockup("/drawer/", ("page", "The page", ""),
+                                         ("menu", "The drawer", f'<li data-press=".menu" data-viewport="{value}">')))
+                result = subprocess.run([str(RECORDER / "prototype-video"), str(screen), "http://127.0.0.1:9/"],
+                                        capture_output=True, text=True, cwd=tmp)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f'step "menu" has an action for the viewport "{value}", which Spec Chat does not frame',
+                              result.stderr)
+                self.assertFalse((Path(tmp) / "drawer.mockup.html.review").exists())
+
+    def test_unknown_action_for_one_viewport_is_named_by_its_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            screen = Path(tmp) / "drawer.mockup.html"
+            screen.write_text(mockup("/drawer/", ("menu", "The drawer", '<li data-viewport="phone" data-drag=".menu">')))
+            result = subprocess.run([str(RECORDER / "prototype-video"), str(screen), "http://127.0.0.1:9/"],
+                                    capture_output=True, text=True, cwd=tmp)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('step "menu" is reached by the action "drag"', result.stderr)
 
 
 class LaunchHintTest(unittest.TestCase):
@@ -678,6 +702,30 @@ const [tap] = of('touchStart')
 console.log(JSON.stringify({ tap: [tap.x, tap.y], closed: like(color(frames.at(-1), { x: 200, y: 400 }), '#16a34a') }))
 """)
         self.assertEqual(seen, {"tap": [362, 30], "closed": True})
+
+    def test_action_for_one_viewport_is_done_in_that_viewports_video_alone(self):
+        """#acceptance-video-viewport, #acceptance-video-viewport-only: the phone opens the drawer, then presses the
+        button in it; the desktop, which has no drawer, presses the button alone. A step whose every action is for the
+        other viewport is left out with its caption; one with no action stays in both."""
+        phone, desktop = 'data-viewport="phone"', 'data-viewport="desktop"'
+        steps = (("page", "The page", ""),
+                 ("drawer", "The drawer opens", f'<li data-press=".menu" {phone}>'),
+                 ("settings", "Settings opens", f'<li data-press=".menu" {phone}><li data-press=".settings">'),
+                 ("rail", "The rail stays", f'<li data-hover=".rail" {desktop}>'),
+                 ("rest", "The page rests", ""))
+        for viewport, press, presses, captions in (
+                ("desktop", "down", 1, ["The page", "Settings opens", "The rail stays", "The page rests"]),
+                ("phone", "touchStart", 3, ["The page", "The drawer opens", "Settings opens", "The page rests"])):
+            with self.subTest(viewport=viewport):
+                seen = self.probe(mockup("/drawer/", *steps), viewport, f"""
+const captions = readFileSync(`${{videos}}/${{readdirSync(videos).find(name => name.endsWith('{viewport}.vtt'))}}`, 'utf8')
+console.log(JSON.stringify({{
+  presses: of('{press}').length,
+  opened: like(color(frames.at(-1), {{ x: 380, y: 600 }}), '#7c3aed'),
+  captions: captions.trim().split('\\n\\n').slice(1).map(cue => cue.split('\\n')[2]),
+}}))
+""")
+                self.assertEqual(seen, {"presses": presses, "opened": True, "captions": captions})
 
     def test_phone_tap_on_a_card_a_tab_bar_covers_scrolls_it_to_the_middle_and_lands(self):
         """#acceptance-video-covered: the seventh card shows whole, its middle under the tab bar fixed to the screen's
