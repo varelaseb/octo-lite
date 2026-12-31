@@ -2741,6 +2741,7 @@ class HerdrWrapperTest(unittest.TestCase):
         later = []
         k = self.kept_park(heavy=True, line=True, behind=lambda: self.behind(later))
         self.parked_owner(k)
+        self.until(lambda: self.tagged_pids(k.tab, "herdr-close"), "nothing waits to tell the suite's end")
         r = subprocess.run([str(CLOSE), k.tab], capture_output=True, text=True, env={**self.env, "FAKE_PANE_LIST": json.dumps(
             {"result": {"panes": [{"pane_id": k.pane, "tab_id": k.tab, "workspace_id": k.space}]}})})
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -2891,7 +2892,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(rc.read_text(), "0\n")
         self.assertNotIn("agent prompt", self.calls(), "it sent before the agent went quiet")
         gate.touch()
-        self.until(lambda: not self.tagged_pids(tab, "--reload"), "the reload never ended")
+        self.reload_over(tab)
         os.set_blocking(master, False)
         shown = b""
         while True:
@@ -2903,6 +2904,14 @@ class HerdrWrapperTest(unittest.TestCase):
                 break
             shown += chunk
         return p, pane, self.calls().splitlines(), shown.decode(errors="replace")
+
+    def reload_over(self, tab):
+        # Waits out the reload left running apart in tab: first for the agent
+        # start every reload tries, none logged before it runs apart, then for
+        # its end. While a process execs its environment reads empty, so a
+        # reload not seen in tab may be one that has yet to begin.
+        self.until(lambda: re.search(r"^agent start ", self.calls(), re.M), "the reload started no agent")
+        self.until(lambda: not self.tagged_pids(tab, "--reload"), "the reload never ended")
 
     def test_reload_replaces_a_quiet_claude_in_its_own_pane_under_its_name_role_and_goal(self):
         # spec/domains/herdr-transport.spec.html#transport-reload: it returns
@@ -2987,7 +2996,7 @@ class HerdrWrapperTest(unittest.TestCase):
         r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],
                            capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.until(lambda: not self.tagged_pids(env["HERDR_TAB_ID"], "--reload"), "the reload never ended")
+        self.reload_over(env["HERDR_TAB_ID"])
         calls = self.calls().splitlines()
         self.assertEqual(calls.count(f"delivered {a.pane} write your brief"), 2)
         self.at(calls, rf"agent start ann45 --kind agy --pane {a.pane} .*")
@@ -3015,11 +3024,10 @@ class HerdrWrapperTest(unittest.TestCase):
                 r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],
                                    capture_output=True, text=True, env=env)
                 self.assertEqual(r.returncode, 0, r.stderr)
-                ended = lambda: not self.tagged_pids(env["HERDR_TAB_ID"], "--reload")
-                self.until(lambda: ended() or self.calls().count("agent wait ") > 1, "it never waited")
+                self.until(lambda: self.calls().count("agent wait ") > 1, "it never waited")
                 self.screen(agy_screen(">"))  # AGY takes in what it queued
                 gate.touch()
-                self.until(ended, "the reload never ended")
+                self.reload_over(env["HERDR_TAB_ID"])
                 calls = self.calls().splitlines()
                 self.assertEqual(calls.count(f"delivered {a.pane} write your brief"), asks)
                 self.at(calls, rf"agent start {a.name} --kind agy --pane {a.pane} .*")
@@ -3114,7 +3122,7 @@ class HerdrWrapperTest(unittest.TestCase):
         r = subprocess.run([str(SPAWN), "--reload", "--now", a.pane, "write your brief", "read your brief"],
                            capture_output=True, text=True, env=env)
         self.assertEqual((r.returncode, r.stdout), (0, f"reload name=ann45 pane={a.pane}\n"), r.stderr)
-        self.until(lambda: not self.tagged_pids(env["HERDR_TAB_ID"], "--reload"), "the reload never ended")
+        self.reload_over(env["HERDR_TAB_ID"])
         calls = self.calls().splitlines()
         self.at(calls, rf"agent start ann45 --kind agy --pane {a.pane} .*")
         self.at(calls, rf"delivered w5:p2 The reload of ann45 \({a.pane}\) failed: .*no pane.*; no agent runs there")
@@ -3915,13 +3923,17 @@ class HerdrWrapperTest(unittest.TestCase):
         self.dialog.write_text("none\n")
         return archive
 
-    def archive_runs(self, started=False):
-        # The runs so far; started, once each that a spawn has set off is one:
-        # it names the archive run in its argv till it lists its pid.
+    def archive_runs(self, started=0):
+        # The runs so far, once at least `started` have listed their pids and
+        # no process names the archive run in its argv, as one does from its
+        # start till it has listed its own. The end alone tells nothing: while
+        # a run execs its environment reads empty, so it may not be seen.
+        file = Path(self.env["ARCHIVE_RUNS"])
+        runs = lambda: file.read_text().split() if file.exists() else []
         if started:
-            self.until(lambda: not progress.tagged(self.mark, "octo-lite-archive"), "a run never started")
-        runs = Path(self.env["ARCHIVE_RUNS"])
-        return runs.read_text().split() if runs.exists() else []
+            self.until(lambda: len(runs()) >= started, "a run never started")
+            self.until(lambda: not progress.tagged(self.mark, "octo-lite-archive"), "a run never listed its pid")
+        return runs()
 
     def test_spawns_start_the_archive_run_once_a_day_apart_from_them(self):
         # spec/domains/disk.spec.html#acceptance-disk-archive-daily,
@@ -3940,7 +3952,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.addCleanup(p.kill)
             progress.ended(p, "a spawn never ended")
             self.assertEqual(p.returncode, 0, p.communicate()[1])
-        self.assertEqual(len(self.archive_runs(started=True)), 1)
+        self.assertEqual(len(self.archive_runs(started=1)), 1)
         lock = re.findall(r"^octo-lite-lock (.*)$", self.calls(), re.M)
         self.assertEqual(len(lock), 1, lock)
         self.assertRegex(lock[0], r"^--cores 1 \S*/scripts/octo-lite-archive$")
@@ -3949,7 +3961,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 os.utime(log, (time.time() - 25 * 3600,) * 2)
             r = self.spawn()
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(len(self.archive_runs(started=True)), runs, "one run a day")
+            self.assertEqual(len(self.archive_runs(started=runs)), runs, "one run a day")
 
     def test_a_box_without_an_archive_starts_no_run_and_restores_nothing(self):
         # spec/domains/disk.spec.html#acceptance-disk-archive-none,
@@ -4662,6 +4674,7 @@ class HerdrWrapperTest(unittest.TestCase):
         line = r.stdout.strip() or self.woken(r.tab, pane)
         self.assertRegex(line, r"^herdr-await: implementer-ann-1 stop=long-turn \(working for \d+ min,"
                                r" message not yet taken in\) seq=41$")
+        self.progressing(r.tab, lambda: self.sending(r.tab), "the send does not run on")
         return r.tab
 
     def sending(self, tab):
@@ -5385,12 +5398,13 @@ class HerdrWrapperTest(unittest.TestCase):
 
     def reset(self, *args, **env):
         # octo-lite-start --reload-operator args, run in a shell of the box;
-        # its result once the reload it leaves running has ended, and
-        # Herdr's calls.
+        # its result once the reload it names, if any, has ended, and Herdr's
+        # calls.
         tab = f"w-shell:t-{uuid.uuid4()}"
         r = subprocess.run([str(ROOT / "scripts/octo-lite-start"), "--reload-operator", *args],
                            capture_output=True, text=True, env=self.reset_env(tab, **env))
-        self.until(lambda: not self.tagged_pids(tab, "--reload"), "the reload never ended")
+        if "reload name=" in r.stdout:
+            self.reload_over(tab)
         return r, self.calls().splitlines()
 
     def at(self, calls, pattern):
@@ -5417,6 +5431,26 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertEqual(sorted([handover, start, first, goal]), [handover, start, first, goal])
         self.assertNotIn("sleep 60", calls, "--now waited for quiet minutes")
         self.assertFalse([c for c in calls if c.startswith(("tab ", "workspace "))], "it opened or closed a tab")
+
+    def test_reset_waits_for_a_reload_not_yet_seen_running(self):
+        # octo-lite.spec.html#acceptance-test-wait-rule: a setsid holds the
+        # reload back, its tab not in its environment, as while it execs, until
+        # a wait on it has looked and gone on waiting.
+        gate, held = self.file("gate"), self.file("bin/setsid")
+        self.addCleanup(gate.touch)
+        real = shutil.which("setsid")
+        held.write_text(f'#!/bin/sh\n[ "$1" = -f ] || exec {real} "$@"\nshift\n'
+                        f'exec env -u HERDR_TAB_ID {real} -f sh -c \'until [ -e "$0" ]; do "$FAKE_SLEEP" 0.05; done; '
+                        f'exec env HERDR_TAB_ID="$@"\' {gate} "$HERDR_TAB_ID" "$@"\n')
+        held.chmod(0o755)
+
+        def until(check, state):
+            return progress.progressing(self.mark, lambda: check() or gate.touch(), state)
+        self.until = until
+        _, pane, _, env = self.live_operator()
+        r, calls = self.reset("--now", **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.at(calls, rf"agent prompt {pane} Reloaded for a reset: .*")
 
     def test_reset_of_an_operator_started_by_hand_starts_it_as_operator_under_its_contract(self):
         # acceptance-operator-reset-hand-started: a plain Claude, its title of
@@ -5575,7 +5609,7 @@ class HerdrWrapperTest(unittest.TestCase):
                "REAL_SLEEP": shutil.which("sleep"), "CLAUDE_CODE_DISABLE_AGENT_VIEW": "1"})
         go.touch()
         self.until(rc.exists, "the reset never returned")
-        self.until(lambda: not self.tagged_pids(f"{space}:t4", "--reload"), "the reload never ended")
+        self.reload_over(f"{space}:t4")
         self.assertEqual(rc.read_text(), "0\n")
         self.assertEqual(sorted(out.read_text().splitlines()), [
             f"ended name=ops-11 pane={space}:p3", "ended name=ops-12 background=job-9",
@@ -6453,22 +6487,25 @@ class HerdrWrapperTest(unittest.TestCase):
             for p in (path, *path.rglob("*")):
                 os.utime(p, (then, then), follow_symlinks=False)
 
-    def aged_out(self):
+    def aged_out(self, *aged):
         # Once every age-out a close or park of this test's Herdr session
-        # started apart has ended.
+        # started apart has ended, and before that has removed each of aged:
+        # one that execs, its environment empty meanwhile, may not be seen.
+        self.until(lambda: not any(path.exists() for path in aged), "the age-out left what it ages out")
         mine = f"HERDR_SESSION={self.env['HERDR_SESSION']}"
         self.until(lambda: not {*progress.tagged("HERDR_CLOSE_AGEING=1")} & {*progress.tagged(mine)},
                    "the age-out never ended")
 
-    def close_worker(self, **env):
-        # The owner closes a consumed worker, which made temporary files.
+    def close_worker(self, *aged, **env):
+        # The owner closes a consumed worker, which made temporary files; its
+        # age-out removes each of aged.
         tab = f"w1:t-{uuid.uuid4()}"
         worker = self.agent_in("implementer-ann-1", tab, "w1")
         r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True, env={
             **self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1")), **env})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.closed_line(r.stdout)
-        self.aged_out()
+        self.aged_out(*aged)
         self.assertFalse(worker.exists())
 
     def test_a_close_ages_out_its_callers_own_scratch(self):
@@ -6480,7 +6517,7 @@ class HerdrWrapperTest(unittest.TestCase):
         owner = self.made(self.folder("ann45"), "old/frames/1.png", "old.log", "today/old.log", "today/deep/new.log")
         self.stale(owner / "old", owner / "old.log", owner / "today")
         (owner / "today/deep/new.log").write_text("today")
-        self.close_worker(TMPDIR=str(owner))
+        self.close_worker(owner / "old", owner / "old.log", TMPDIR=str(owner))
         self.assertEqual(self.tree(owner), {"today": None, "today/deep": None, "today/deep/new.log": "today",
                                             "today/old.log": "made"})
 
@@ -6494,7 +6531,7 @@ class HerdrWrapperTest(unittest.TestCase):
         suite = subprocess.Popen(["sleep", "600"], start_new_session=True,
                                  env={**self.env, "TMPDIR": str(owner / "tmp.run")})
         self.addCleanup(lambda: (suite.kill(), suite.wait()))
-        self.close_worker(TMPDIR=str(owner))
+        self.close_worker(owner / "old", TMPDIR=str(owner))
         self.assertEqual(self.tree(owner), {"site": None, "site/public": None, "site/public/index.html": "made",
                                             "tmp.run": None, "tmp.run/x": "made"})
         self.assertEqual(self.answer(server, port, "index.html"), "made")
@@ -6519,7 +6556,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.stale(ops / "old", owner / "old")
         p, r, *_ = self.park(name="ann45", agent="orchestrator", TMPDIR=str(ops))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.aged_out()
+        self.aged_out(ops / "old")
         self.assertEqual(self.tree(ops), {})
         self.assertEqual(self.tree(owner), {"old": None, "old/run.log": "made"})
 
@@ -6740,7 +6777,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertRegex(message, rf"^go on \[.*{owner}.*: frames, plan\.md\b")
         for kept in ("fresh.log", "site", "not installed"):
             self.assertNotIn(kept, message)
-        self.close_worker(TMPDIR=str(owner))
+        self.close_worker(owner / "plan.md", owner / "frames", TMPDIR=str(owner))
         self.assertEqual(sorted(p.name for p in owner.iterdir()), ["fresh.log", "site"])
 
     def test_a_resumed_owner_with_much_stale_scratch_gets_its_count_and_a_file_listing_it(self):
