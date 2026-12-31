@@ -8,9 +8,10 @@
 // An action the recorder does not know, a key Spec Chat's key action does not list, or a viewport it does not frame,
 // fails here, naming its step and the action, key, or viewport, before any recording starts (octo-lite
 // #delivery-round-video), so no video skips one.
-// A screen with one state holds no walkthrough (mockups #walkthrough), so a file with no step reads as one step the
-// route reaches as it loads, named and captioned by the screen's name, its <title> before Spec Chat's " - mockup"
-// (octo-lite #delivery-round-video): the recorder holds it as a last step's result, one still screen.
+// A screen with one state holds no walkthrough (mockups #walkthrough), so a viewport with no step, the file's or left
+// for it, gets one step the route reaches as it loads, named and captioned by the screen's name, its <title> before
+// Spec Chat's " - mockup" (octo-lite #delivery-round-video): the recorder holds it as a last step's result, one still
+// screen.
 
 // The keys Spec Chat's key action lists (mockups #step-action-key), each with the cap Stageshow's act.key shows for it.
 export const KEYS = { Escape: 'esc' }
@@ -19,10 +20,13 @@ export const KEYS = { Escape: 'esc' }
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } }
 
 // The steps of one viewport's video: each with its actions for that viewport, without a step whose every action is for
-// the other (mockups #prototype-steps).
-export const stepsAt = (steps, viewport) => steps
-  .map(step => ({ ...step, actions: step.actions.filter(action => (action.viewport ?? viewport) === viewport) }))
-  .filter((step, n) => step.actions.length || !steps[n].actions.length)
+// the other (mockups #prototype-steps); with none, the still screen of the screen's `name`.
+export function stepsAt({ name, steps }, viewport) {
+  const left = steps
+    .map(step => ({ ...step, actions: step.actions.filter(action => (action.viewport ?? viewport) === viewport) }))
+    .filter((step, n) => step.actions.length || !steps[n].actions.length)
+  return left.length ? left : [{ name, caption: name, actions: [] }]
+}
 
 export async function walkthrough(browser, html) {
   const page = await browser.newPage()
@@ -32,10 +36,8 @@ export async function walkthrough(browser, html) {
   } finally {
     await page.close()
   }
-  const { route, name } = read
-  if (!route) throw new Error('the mockup file names no route in <meta name="mockup-prototype">')
-  const steps = read.steps.length ? read.steps : [{ name, caption: name, actions: [] }]
-  for (const step of steps) {
+  if (!read.route) throw new Error('the mockup file names no route in <meta name="mockup-prototype">')
+  for (const step of read.steps) {
     const unknown = step.actions.find(action => action.unknown)
     if (unknown) throw new Error(`step "${step.name}" is reached by the action "${unknown.unknown}", which the recorder does not know`)
     const key = step.actions.find(action => action.kind === 'key' && !Object.hasOwn(KEYS, action.key))
@@ -43,7 +45,7 @@ export async function walkthrough(browser, html) {
     const other = step.actions.find(action => action.viewport !== null && !Object.hasOwn(VIEWPORTS, action.viewport))
     if (other) throw new Error(`step "${step.name}" has an action for the viewport "${other.viewport}", which Spec Chat does not frame`)
   }
-  return { route, steps }
+  return read
 }
 
 // Runs in the browser, which parses the file as Spec Chat's page does.

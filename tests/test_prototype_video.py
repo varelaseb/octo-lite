@@ -727,6 +727,20 @@ console.log(JSON.stringify({{
 """)
                 self.assertEqual(seen, {"presses": presses, "opened": True, "captions": captions})
 
+    def test_viewport_left_with_no_step_records_one_still_screen(self):
+        """#delivery-round-video: every step is for the phone, so the desktop has no walkthrough and records as a screen
+        with none does: the route as it loads, nothing pressed, the screen's name its one caption."""
+        screen = "<title>Drawer - mockup</title>\n" + mockup(
+            "/drawer/", ("drawer", "The drawer opens", '<li data-press=".menu" data-viewport="phone">'))
+        seen = self.probe(screen, "desktop", """
+const captions = readFileSync(`${videos}/${readdirSync(videos).find(name => name.endsWith('desktop.vtt'))}`, 'utf8')
+console.log(JSON.stringify({ presses: of('down').length, cues: captions.trim().split('\\n\\n').slice(1).map(cue => cue.split('\\n')) }))
+""")
+        self.assertEqual(seen["presses"], 0)
+        self.assertEqual([(cue[0], cue[2]) for cue in seen["cues"]], [("Drawer", "Drawer")])
+        held = seen["cues"][0][1].split(" --> ")[1].split(":")
+        self.assertGreaterEqual(float(held[2]) + 60 * int(held[1]), 3)
+
     def test_phone_tap_on_a_card_a_tab_bar_covers_scrolls_it_to_the_middle_and_lands(self):
         """#acceptance-video-covered: the seventh card shows whole, its middle under the tab bar fixed to the screen's
         bottom; the page scrolls the card to the middle of the screen, and the touch taps its middle there, which opens

@@ -65,14 +65,14 @@ export async function main(argv) {
   try {
     const setup = args.values.setup && (await import(pathToFileURL(resolve(args.values.setup)).href)).default
     browser = await launch()
-    const { route, steps } = await walkthrough(browser, readFileSync(mockup, 'utf8'))
+    const screen = await walkthrough(browser, readFileSync(mockup, 'utf8'))
     const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
-    const url = new URL(route.replace(/^\/+/, ''), address.replace(/\/*$/, '/')).href
+    const url = new URL(screen.route.replace(/^\/+/, ''), address.replace(/\/*$/, '/')).href
     const videos = join(args.values.spool ?? `${realpathSync(mockup)}.review`, 'videos')
     files = viewports.map(viewport => ({ viewport, part: join(videos, `.${commit}-${viewport}.part.webm`), name: join(videos, `${commit}-${viewport}`) }))
     mkdirSync(videos, { recursive: true })
     const signIn = args.values.setup && (async page => setup(page, address))
-    for (const file of files) file.captions = await record(browser, url, stepsAt(steps, file.viewport), file.viewport, file.part, signIn)
+    for (const file of files) file.captions = await record(browser, url, stepsAt(screen, file.viewport), file.viewport, file.part, signIn)
     for (const { part, name, captions } of files) {
       writeFileSync(`${name}.vtt`, captions)
       renameSync(part, `${name}.webm`)

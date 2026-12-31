@@ -788,9 +788,17 @@ class LaneRecordTests(unittest.TestCase):
                   "names, and show each fix the same way")
         self.assertIn(checks, worker)
         # spec #delivery-show-first, #acceptance-show-first-(small, checked): shown and sent before any check starts.
-        steps = ("answer small notes first, each on its own", "load its route afresh from the build with no error, commit, "
-                 "publish the built folder", "send the owner the SHA", "Once the last note is shown", checks)
+        # Each publish replaces the whole folder, so every one holds the lane branch's fixes.
+        steps = ("answer small notes first, each on its own", "commit it, merge the lane branch in",
+                 "build that commit, load its route afresh from the build with no error, publish the built folder",
+                 "send the owner the SHA", "Once the last note is shown", checks)
         self.assertEqual(sorted(steps, key=worker.index), list(steps))
+        # #acceptance-show-first-checked: one commit, holding every worker's fixes, is published, checked, and recorded.
+        for phrase in ("run from your worktree on the mockup file in the lane worktree",
+                       "when the owner says yours is the last worker, close the round. Merge the lane branch in, then "
+                       "publish, check as above, and record that one commit, skipping only what last ran on that same "
+                       "prototype code, again after any fix, then send its SHA"):
+            self.assertIn(phrase, worker)
         self.assertIn("Repo tests run in delivery, never during shaping, but for the checks a prototype round runs "
                       "(spec `#delivery-show-first`).",
                       " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split()))
@@ -805,6 +813,9 @@ class LaneRecordTests(unittest.TestCase):
                        "No review link or reply waits on a video or a check",
                        "register `--prototype <address>` in place of `--prototype-dir`, again after each merge, once it answers",
                        "spawn a recording worker, another `implementer` in its own worktree",
+                       "and the mockup file's path in the lane worktree",
+                       "every other prototype worker is closed, its last commit merged, tell it that it is the last",
+                       "all stand on the one commit you name, whose prototype code is the lane head's",
                        "close a recording worker still at work"):
             self.assertIn(phrase, rounds)
         self.assertIn("remove review rows, which ends the published prototype, stop any prototype you run, and close "
