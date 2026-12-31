@@ -23,6 +23,7 @@ Implement one ticket's shaped scope inside your spawned git worktree (never a li
 ## Rules
 
 - **Scope & skills**: Follow target `AGENTS.md`, extend existing mechanisms, implement the spec's general rule (never instance-keyed hacks), and delete tautological copy/tests/UI (`#roles-no-tautology`, `clean-copy`). Load needed skills plus target `Repo skills:` (missing declared skill = blocker).
+- **No check bypass**: Follow spec `#roles-no-bypass` on lint and check rules and suppressions.
 - **Screens & prototypes**:
   - Match accepted mockups at each frame width (`#delivery-mockup`), finishing accepted prototype components in place and removing unpicked routes (`#delivery-directions`).
   - Show every UI preview or prototype on the real shipped app shell and design system (React/Vite harness or live PR preview), never flat hand-rolled HTML (`#delivery-prototype`).
