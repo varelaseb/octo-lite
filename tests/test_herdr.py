@@ -3923,13 +3923,17 @@ class HerdrWrapperTest(unittest.TestCase):
         self.dialog.write_text("none\n")
         return archive
 
-    def archive_runs(self, started=False):
-        # The runs so far; started, once each that a spawn has set off is one:
-        # it names the archive run in its argv till it lists its pid.
+    def archive_runs(self, started=0):
+        # The runs so far, once at least `started` have listed their pids and
+        # no process names the archive run in its argv, as one does from its
+        # start till it has listed its own. The end alone tells nothing: while
+        # a run execs its environment reads empty, so it may not be seen.
+        file = Path(self.env["ARCHIVE_RUNS"])
+        runs = lambda: file.read_text().split() if file.exists() else []
         if started:
-            self.until(lambda: not progress.tagged(self.mark, "octo-lite-archive"), "a run never started")
-        runs = Path(self.env["ARCHIVE_RUNS"])
-        return runs.read_text().split() if runs.exists() else []
+            self.until(lambda: len(runs()) >= started, "a run never started")
+            self.until(lambda: not progress.tagged(self.mark, "octo-lite-archive"), "a run never listed its pid")
+        return runs()
 
     def test_spawns_start_the_archive_run_once_a_day_apart_from_them(self):
         # spec/domains/disk.spec.html#acceptance-disk-archive-daily,
@@ -3948,7 +3952,7 @@ class HerdrWrapperTest(unittest.TestCase):
             self.addCleanup(p.kill)
             progress.ended(p, "a spawn never ended")
             self.assertEqual(p.returncode, 0, p.communicate()[1])
-        self.assertEqual(len(self.archive_runs(started=True)), 1)
+        self.assertEqual(len(self.archive_runs(started=1)), 1)
         lock = re.findall(r"^octo-lite-lock (.*)$", self.calls(), re.M)
         self.assertEqual(len(lock), 1, lock)
         self.assertRegex(lock[0], r"^--cores 1 \S*/scripts/octo-lite-archive$")
@@ -3957,7 +3961,7 @@ class HerdrWrapperTest(unittest.TestCase):
                 os.utime(log, (time.time() - 25 * 3600,) * 2)
             r = self.spawn()
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(len(self.archive_runs(started=True)), runs, "one run a day")
+            self.assertEqual(len(self.archive_runs(started=runs)), runs, "one run a day")
 
     def test_a_box_without_an_archive_starts_no_run_and_restores_nothing(self):
         # spec/domains/disk.spec.html#acceptance-disk-archive-none,
@@ -6483,22 +6487,25 @@ class HerdrWrapperTest(unittest.TestCase):
             for p in (path, *path.rglob("*")):
                 os.utime(p, (then, then), follow_symlinks=False)
 
-    def aged_out(self):
+    def aged_out(self, *aged):
         # Once every age-out a close or park of this test's Herdr session
-        # started apart has ended.
+        # started apart has ended, and before that has removed each of aged:
+        # one that execs, its environment empty meanwhile, may not be seen.
+        self.until(lambda: not any(path.exists() for path in aged), "the age-out left what it ages out")
         mine = f"HERDR_SESSION={self.env['HERDR_SESSION']}"
         self.until(lambda: not {*progress.tagged("HERDR_CLOSE_AGEING=1")} & {*progress.tagged(mine)},
                    "the age-out never ended")
 
-    def close_worker(self, **env):
-        # The owner closes a consumed worker, which made temporary files.
+    def close_worker(self, *aged, **env):
+        # The owner closes a consumed worker, which made temporary files; its
+        # age-out removes each of aged.
         tab = f"w1:t-{uuid.uuid4()}"
         worker = self.agent_in("implementer-ann-1", tab, "w1")
         r = subprocess.run([str(CLOSE), tab], capture_output=True, text=True, env={
             **self.env, "FAKE_AGENT_LIST": self.listing(("implementer-ann-1", tab, "w1")), **env})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.closed_line(r.stdout)
-        self.aged_out()
+        self.aged_out(*aged)
         self.assertFalse(worker.exists())
 
     def test_a_close_ages_out_its_callers_own_scratch(self):
@@ -6510,7 +6517,7 @@ class HerdrWrapperTest(unittest.TestCase):
         owner = self.made(self.folder("ann45"), "old/frames/1.png", "old.log", "today/old.log", "today/deep/new.log")
         self.stale(owner / "old", owner / "old.log", owner / "today")
         (owner / "today/deep/new.log").write_text("today")
-        self.close_worker(TMPDIR=str(owner))
+        self.close_worker(owner / "old", owner / "old.log", TMPDIR=str(owner))
         self.assertEqual(self.tree(owner), {"today": None, "today/deep": None, "today/deep/new.log": "today",
                                             "today/old.log": "made"})
 
@@ -6524,7 +6531,7 @@ class HerdrWrapperTest(unittest.TestCase):
         suite = subprocess.Popen(["sleep", "600"], start_new_session=True,
                                  env={**self.env, "TMPDIR": str(owner / "tmp.run")})
         self.addCleanup(lambda: (suite.kill(), suite.wait()))
-        self.close_worker(TMPDIR=str(owner))
+        self.close_worker(owner / "old", TMPDIR=str(owner))
         self.assertEqual(self.tree(owner), {"site": None, "site/public": None, "site/public/index.html": "made",
                                             "tmp.run": None, "tmp.run/x": "made"})
         self.assertEqual(self.answer(server, port, "index.html"), "made")
@@ -6549,7 +6556,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.stale(ops / "old", owner / "old")
         p, r, *_ = self.park(name="ann45", agent="orchestrator", TMPDIR=str(ops))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.aged_out()
+        self.aged_out(ops / "old")
         self.assertEqual(self.tree(ops), {})
         self.assertEqual(self.tree(owner), {"old": None, "old/run.log": "made"})
 
@@ -6770,7 +6777,7 @@ class HerdrWrapperTest(unittest.TestCase):
         self.assertRegex(message, rf"^go on \[.*{owner}.*: frames, plan\.md\b")
         for kept in ("fresh.log", "site", "not installed"):
             self.assertNotIn(kept, message)
-        self.close_worker(TMPDIR=str(owner))
+        self.close_worker(owner / "plan.md", owner / "frames", TMPDIR=str(owner))
         self.assertEqual(sorted(p.name for p in owner.iterdir()), ["fresh.log", "site"])
 
     def test_a_resumed_owner_with_much_stale_scratch_gets_its_count_and_a_file_listing_it(self):
