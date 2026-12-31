@@ -129,7 +129,7 @@ Then:
 
 ## Publishing
 
-Proof serves the folder, each page as a host of Spec Chat's comment layer, at the report's address, under Proof's address, the evidence address the box's operating model names:
+Proof serves the folder, each page as a host of Spec Chat's comment layer, at the report's address, under Proof's address, the evidence address your operating model names:
 
 - A lane report: `<Proof's address>/reports/<lane record name>/<question>/`. Proof reads it from the lane's notes, else from their archive, so the address outlives the lane.
 - Outside any lane: `<Proof's address>/research/<name>/`.

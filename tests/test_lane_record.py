@@ -193,6 +193,12 @@ class LaneRecordTests(unittest.TestCase):
             r"standing acceptance .* before the spec head exists is recorded the same way, at once, "
             r"when the owner sends you that spec's review link or head, quoting the human's standing words",
         )
+        # One naming repositories is read from the fleet operator's own model.
+        self.assertRegex(
+            OPERATOR.read_text(encoding="utf-8"),
+            r"Standing acceptance naming repositories.* Read it only from the operating model you run with\. "
+            r"It holds only in the repositories and for the work its words name",
+        )
 
     def test_addendum_receipt_recorded_by_operator_as_spec_example(self) -> None:
         # spec #gates-addendum, #acceptance-receipt-addendum-example: the owner
