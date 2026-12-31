@@ -784,13 +784,52 @@ class LaneRecordTests(unittest.TestCase):
         worker = " ".join((ROOT / "agents/implementer.md").read_text(encoding="utf-8").split())
         self.assertIn("imported or copied, never redrawn, a shared part of the design system the target root "
                       "`AGENTS.md` names always imported, never copied", worker)
-        checks = ("Before each commit you send the owner, run the code checks that design system names and fix in "
-                  "the prototype what they fail (spec `#delivery-prototype`).")
+        checks = ("run the project's type check, lint, and tests of the prototype and the code checks its design system "
+                  "names, and show each fix the same way")
         self.assertIn(checks, worker)
-        self.assertLess(worker.index(checks), worker.index("Then commit, and before you record"))
-        self.assertIn("Repo tests run in delivery, never during shaping, but for the design system's checks a "
-                      "prototype round runs (spec `#delivery-implement`).",
+        # spec #delivery-show-first, #acceptance-show-first-(small, checked): shown and sent before any check starts.
+        # Each publish replaces the whole folder, so every one holds the lane branch's fixes.
+        steps = ("answer small notes first, each on its own", "commit it, merge the lane branch in",
+                 "build that commit, load its route afresh from the build with no error, publish the built folder",
+                 "send the owner the SHA", "Once the last note is shown", checks)
+        self.assertEqual(sorted(steps, key=worker.index), list(steps))
+        # #acceptance-show-first-checked: one commit, holding every worker's fixes, is published, checked, and recorded.
+        for phrase in ("run from your worktree on the mockup file in the lane worktree",
+                       "when the owner says yours is the last worker, close the round. Merge the lane branch in, then "
+                       "publish, check as above, and record that one commit, skipping only what last ran on that same "
+                       "prototype code, again after any fix, then send its SHA"):
+            self.assertIn(phrase, worker)
+        self.assertIn("Repo tests run in delivery, never during shaping, but for the checks a prototype round runs "
+                      "(spec `#delivery-show-first`).",
                       " ".join((ROOT / "skills/implement-spec/SKILL.md").read_text(encoding="utf-8").split()))
+
+    def test_owner_shows_a_prototype_before_its_video_and_publishes_only_the_build(self) -> None:
+        # spec #delivery-prototype, #delivery-show-first, #acceptance-prototype-stays, #acceptance-show-first-video: the
+        # copy the review service keeps outlives every process of the lane, and all of it is public.
+        raw = (ROOT / "agents/orchestrator.md").read_text(encoding="utf-8")
+        rounds = raw.split("\n- **Prototypes & UI previews**", 1)[1].split("\n- ", 1)[0]
+        for phrase in ("--prototype-dir <built folder> <spec path in the lane worktree>`",
+                       "never a source folder: every file in it is public",
+                       "No review link or reply waits on a video or a check",
+                       "register `--prototype <address>` in place of `--prototype-dir`, again after each merge, once it answers",
+                       "spawn a recording worker, another `implementer` in its own worktree",
+                       "and the mockup file's path in the lane worktree",
+                       "every other prototype worker is closed, its last commit merged, tell it that it is the last",
+                       "all stand on the one commit you name, whose prototype code is the lane head's",
+                       "close a recording worker still at work"):
+            self.assertIn(phrase, rounds)
+        self.assertIn("remove review rows, which ends the published prototype, stop any prototype you run, and close "
+                      "workers, in that order (`#roles-teardown`", raw)
+
+    def test_prototype_data_comes_from_the_products_read(self) -> None:
+        # spec #delivery-prototype-data, #acceptance-prototype-read, -read-check, -read-review.
+        worker = (ROOT / "agents/implementer.md").read_text(encoding="utf-8")
+        for phrase in ("never write by hand what a read returns, and add a read the product lacks to its read code",
+                       "names no prototype check, add one: it fails naming each prototype file that writes what a read returns"):
+            self.assertIn(phrase, worker)
+        self.assertIn("A prototype file that writes by hand what the product's read returns is a blocker naming that file "
+                      "and that read (`#delivery-prototype-data`).",
+                      (ROOT / "agents/code-reviewer.md").read_text(encoding="utf-8"))
 
     def test_integrator_works_in_the_lane_worktree_holding_its_branch(self) -> None:
         # ANN-2144 item 5: a branch is checked out in one worktree, so the
@@ -1275,7 +1314,7 @@ class LaneRecordTests(unittest.TestCase):
         self.assertIn("`reports/self-improvement/`", report)
         # Written as the owner-side rule says, never restated: one scope-row recipe in the contract.
         self.assertIn("as Research says for a report you write yourself", report)
-        self.assertEqual(owner.count("review-host register"), 1)
+        self.assertEqual(owner.count("review-host register --slug <issue key, lowercase, hyphen removed>"), 1)
         for phrase in ("once the log holds its `eval` line", "at every keep", "before the stop report",
                        "before the merge ask", "`experiments.jsonl`", "leads with the gain",
                        "`data-answers=\"Let it run, Stop\"`", "is the human's stop",
