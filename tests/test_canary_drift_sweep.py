@@ -202,7 +202,7 @@ class CanaryDriftSweepUnitTest(unittest.TestCase):
             "move_settings": [],
             "vertex_usage": [],
         }
-        findings, _ = self.mod.evaluate_prod_db(payload, self.now, dict)
+        findings, _ = self.mod.evaluate_prod_db(payload, self.now, lambda: None, lambda keys: {})
         cats = [f["category"] for f in findings]
         self.assertIn("rollout_graduated_no_winner", cats)
         self.assertIn("rollout_stuck", cats)
@@ -222,7 +222,44 @@ key = "vertex-judge"
 paused_at_zero = "matching.daily_stop_usd"
 [[pipelines]]
 key = "vertex-plain"
+[[pipelines]]
+key = "vertex-switched"
+paused_at_off = "ACME_LOOK"
 """
+# A rollout registry over several files, as the repo's is: folder, then file by file.
+REGISTRY = {
+    "config": {
+        "accountSwitches.js": (
+            "const { ENDED_ROLLOUT_DEFS } = require('./ended');\n"
+            "const ROLLOUTS = { ...require('./filed'), [require('../../shared/cards.cjs').KEY]: {} };\n"
+            "module.exports = { rollouts: () => ROLLOUTS, ENDED_ROLLOUT_DEFS };\n"
+        ),
+        "filed.js": "module.exports = { blue_door: { versions: ['a', 'b'] }, slow_door: {} };\n",
+        "ended.js": (
+            "module.exports = { ENDED_ROLLOUT_DEFS: {\n"
+            "  red_door: { versions: ['a', 'b'], winner: 'b' }, old_door: {}, tied_door: { versions: ['a', 'b'] },\n"
+            "} };\n"
+        ),
+    },
+    "shared": {"cards.cjs": "module.exports = { KEY: 'card_door' };\n"},
+}
+
+
+def registry(files: dict[str, dict[str, str]] = REGISTRY) -> dict[tuple[str, ...], str]:
+    """GitHub's answer holding these files, by the sweep's call for it."""
+    folders = {"config": "tools/prospect-report/src/config", "shared": "tools/prospect-report/shared"}
+    repository = {
+        name: {
+            "entries": [
+                {"path": f"{folder}/{file}", "object": {"text": text}} for file, text in files[name].items()
+            ] + [{"path": f"{folder}/a-folder", "object": {}}]
+        }
+        for name, folder in folders.items()
+    }
+    owner, name = REPO.split("/")
+    query = load_sweeper().REGISTRY_QUERY
+    call = ("gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"query={query}")
+    return {call: json.dumps({"data": {"repository": repository}})}
 
 
 def gcloud(project: str, *args: str) -> tuple[str, ...]:
@@ -356,6 +393,94 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
                 off = [] if raised else ["vertex-judge (gemini): matching.daily_stop_usd is 0"]
                 self.assertEqual(report["checks"]["prod_db"]["off_on_purpose"], off)
                 self.assertEqual("## Off on Purpose" in markdown, not raised)
+
+    def test_idle_pipeline_raises_unless_its_own_switch_is_off(self) -> None:
+        files = {config("pipeline-paid-operations.toml"): PIPELINES_TOML, config("app.toml"): ""}
+
+        def env(service: list[dict], job: list[dict]) -> dict[tuple[str, ...], str]:
+            pod = {"containers": [{"image": "app"}, {"env": [{"name": "OTHER", "value": "on"}, *service]}]}
+            inner = {"template": {"spec": {"containers": [{"env": job}]}}}
+            return {
+                gcloud("prod", *SERVICES): json.dumps([{"spec": {"template": {"spec": pod}}}]),
+                gcloud("prod", "run", "jobs", "list", "--format=json"): json.dumps(
+                    [{"spec": {"template": {"spec": inner}}}]
+                ),
+            }
+
+        def setting(value: str) -> list[dict]:
+            return [{"name": "ACME_LOOK", "value": value}]
+
+        unset = env([], [])
+        for name, stored, answers, raised, errors in (
+            ("stored off", {"ACME_LOOK": "off"}, {}, False, 0),
+            ("stored undo", {"ACME_LOOK": "undo"}, {}, False, 0),
+            ("stored on", {"ACME_LOOK": "40"}, unset, True, 0),
+            ("stored on, environment off", {"ACME_LOOK": "40"}, env(setting("off"), []), True, 0),
+            ("set nowhere", {"OTHER": "on"}, unset, False, 0),
+            ("no stored switch at all", None, unset, False, 0),
+            ("a service turns it off", {}, env(setting("off"), []), False, 0),
+            ("a service turns it on", {}, env(setting("40"), []), True, 0),
+            ("a job turns it on", {}, env(setting("off"), setting("40")), True, 0),
+            ("its value is not shown", {}, env([{"name": "ACME_LOOK", "valueFrom": {}}], []), True, 0),
+            ("environment unreadable", {}, {}, True, 1),
+        ):
+            with self.subTest(name):
+                pipe = {"pipeline_key": "vertex-switched", "model": "gemini", "activated_at": ago(600), "calls_24h": 0}
+                db = {**CLEAN_DB, "active_pipelines": [pipe], "switches": stored}
+                report, markdown, pinged = self._report(db, {**files, **answers})
+                cats = [f["category"] for f in report["findings"]]
+                self.assertEqual(cats, ["canary_pipeline_zero_calls"] if raised else [])
+                self.assertEqual(len(report["probe_errors"]), errors, report["probe_errors"])
+                self.assertEqual(pinged, raised)
+                off = [] if raised else ["vertex-switched (gemini): ACME_LOOK is off"]
+                self.assertEqual(report["checks"]["prod_db"]["off_on_purpose"], off)
+                self.assertEqual("## Off on Purpose" in markdown, not raised)
+
+    def test_rollout_row_raises_only_while_the_code_holds_it_open(self) -> None:
+        full = {"stage": "full", "winner": None}
+        stuck = {"stage": "early_testers", "auto": True, "since": ago(4 * 24 * 60)}
+        held = {"stage": "early_testers", "hold": ago(4 * 24 * 60)}
+
+        def without(folder: str, file: str) -> dict[str, dict[str, str]]:
+            return {**REGISTRY, folder: {name: text for name, text in REGISTRY[folder].items() if name != file}}
+
+        def with_file(file: str, text: str) -> dict[str, dict[str, str]]:
+            return {**REGISTRY, "config": {**REGISTRY["config"], file: text}}
+
+        no_winner, is_stuck = "rollout_graduated_no_winner", "rollout_stuck"
+        for name, door, value, answers, expected, errors in (
+            ("ended, its winner in the code", "red_door", full, registry(), None, 0),
+            ("ended, never a comparison", "old_door", full, registry(), None, 0),
+            ("ended, its row left at a stage", "old_door", stuck, registry(), None, 0),
+            ("ended, no winner in the code either", "tied_door", full, registry(), no_winner, 0),
+            ("current, at Full with no winner", "blue_door", full, registry(), no_winner, 0),
+            ("current, stuck", "slow_door", stuck, registry(), is_stuck, 0),
+            ("current, past its hold", "slow_door", held, registry(), "rollout_past_hold", 0),
+            ("current, from the shared folder", "card_door", stuck, registry(), is_stuck, 0),
+            ("no longer in the code, stuck", "gone_door", stuck, registry(), "leftover", 0),
+            ("no longer in the code, at Full", "gone_door", full, registry(), "leftover", 0),
+            ("registry unreadable", "red_door", full, {}, no_winner, 1),
+            ("a registry file gone", "red_door", full, registry(without("config", "filed.js")), no_winner, 1),
+            ("a shared file gone", "gone_door", stuck, registry(without("shared", "cards.cjs")), is_stuck, 1),
+            ("no current rollout", "gone_door", stuck,
+             registry(with_file("accountSwitches.js", "exports.rollouts = () => ({});\n"
+                                "exports.ENDED_ROLLOUT_DEFS = { red_door: {} };\n")), is_stuck, 1),
+            ("no ended rollout", "red_door", full,
+             registry(with_file("ended.js", "exports.ENDED_ROLLOUT_DEFS = {};\n")), no_winner, 1),
+            ("ended list renamed", "red_door", full, registry(with_file("ended.js", "exports.ENDED = {};\n")),
+             no_winner, 1),
+        ):
+            with self.subTest(name):
+                row = {"key": f"rollout_stage:{door}", "updated_at": ago(5), "value_jsonb": value}
+                report, markdown, pinged = self._report({**CLEAN_DB, "rollouts": [row]}, answers)
+                leftover = expected == "leftover"
+                raised = expected is not None and not leftover
+                self.assertEqual([f["category"] for f in report["findings"]], [expected] if raised else [])
+                self.assertEqual(pinged, raised)
+                self.assertEqual(len(report["probe_errors"]), errors, report["probe_errors"])
+                self.assertEqual("rollout registry unread" in markdown, bool(errors))
+                self.assertEqual(report["checks"]["prod_db"]["leftover_rollouts"], [row["key"]] if leftover else [])
+                self.assertEqual("## Leftover Rows" in markdown, leftover)
 
     def test_clean_sweep_exits_zero_and_stays_quiet(self) -> None:
         gh_json = json.dumps([{"name": "RELEASES_PAUSED", "value": "false", "updatedAt": "2026-12-19T18:00:00Z"}])

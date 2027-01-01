@@ -8,10 +8,12 @@ Runs strictly read-only checks (0 mutations, exits 0 cleanly):
 3. Non-Spot qa-* VMs in topicfinder-ci living >12h.
 4. Production DB (prod-psql --ro) checks on app_settings & usage_events:
    (a) rollouts stuck >48h past hold/canary or graduated with winner: null,
+       unless the repo's rollout registry has settled the rollout; the row of
+       one it no longer names is listed apart,
    (b) waiting_for_go / needed=true background trim/drain stuck at 0 rows,
    (c) Vertex/canary pipeline moves with 0 live calls over 24h; a pipeline
-       whose own limit in the repo's config is 0 is listed apart as off on
-       purpose.
+       whose own limit in the repo's config is 0, or whose own switch is off,
+       is listed apart as off on purpose.
 
 Writes canary-drift-latest.json and canary-drift-latest.md to the octo-lite
 state directory and pings the live operator pane via herdr-say ONLY when
@@ -29,6 +31,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 from typing import Any
@@ -48,6 +51,35 @@ RELEASE_WINDOW = timedelta(minutes=30)
 # Delete this once the app drops the key.
 TRIM_OFF_FOR_GOOD = "ai_pipeline_backfill_subject_trim"
 PIPELINE_CONFIG_DIR = "tools/prospect-report/config"
+
+ROLLOUT_KEY = "rollout_stage:"
+# The repo's rollout registry is code, over several files: both folders it reads
+# come in one call, so from one commit, and the registry itself answers. One that
+# moves or reads past them fails to load.
+REGISTRY_MODULE = "tools/prospect-report/src/config/accountSwitches"
+REGISTRY_QUERY = """
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    config: object(expression: "HEAD:tools/prospect-report/src/config") { ...files }
+    shared: object(expression: "HEAD:tools/prospect-report/shared") { ...files }
+  }
+}
+fragment files on Tree { entries { path object { ... on Blob { text } } } }
+""".strip()
+# Every rollout the code names, each with whether it is still open: a current
+# one, or an ended one that compared versions and names no winner.
+REGISTRY_JS = """
+const { rollouts, ENDED_ROLLOUT_DEFS } = require(process.argv[1]);
+const current = Object.keys(rollouts());
+const ended = Object.entries(ENDED_ROLLOUT_DEFS);
+if (!current.length || !ended.length) throw new Error('the registry names no rollout');
+console.log(JSON.stringify(Object.fromEntries([
+  ...ended.map(([key, entry]) => [key, Boolean(entry.versions && !entry.winner)]),
+  ...current.map((key) => [key, true]),
+])));
+"""
+# What a switch that is off holds; undo is off too, and also takes back what it did.
+SWITCH_OFF = ("off", "undo")
 
 PROD_DB_SQL = """
 WITH rollouts AS (
@@ -96,6 +128,7 @@ SELECT json_build_object(
   'trim_drain', coalesce((SELECT json_agg(row_to_json(t)) FROM trim_drain t), '[]'::json),
   'move_settings', coalesce((SELECT json_agg(row_to_json(m)) FROM move_settings m), '[]'::json),
   'active_pipelines', coalesce((SELECT json_agg(row_to_json(p)) FROM active_pipelines p), '[]'::json),
+  'switches', (SELECT value_jsonb FROM app_settings WHERE key = 'ingestion_operator_switches'),
   'vertex_usage', coalesce((SELECT json_agg(row_to_json(u)) FROM vertex_usage u), '[]'::json)
 )::text;
 """.strip()
@@ -365,28 +398,37 @@ def _report_needs_work(report: Any) -> tuple[bool, int]:
     return needed, est_rows
 
 
-def paused_pipelines(pipelines: dict[str, Any], app: dict[str, Any]) -> dict[str, str]:
-    """Pipelines whose own limit is 0, by key, each with the limit's app.toml name.
+def paused_pipelines(
+    rows: list[dict[str, Any]],
+    app: dict[str, Any],
+    read_switch: Callable[[str], list[str | None]],
+) -> dict[str, str]:
+    """Pipelines that are off on purpose, by key, each with why.
 
     paused_at_zero reads as in Turbo-Outreach's src/lib/aiPipelineRegistry.js.
+    read_switch gives every value a switch is set to, none when it is set
+    nowhere: that one is off, since paused_at_off names only switches that ship off.
     """
     paused = {}
-    for row in pipelines.get("pipelines", []):
-        limit = row.get("paused_at_zero")
-        if not limit:
-            continue
-        section, _, field = limit.partition(".")
+    for row in rows:
+        section, _, field = row.get("paused_at_zero", "").partition(".")
+        switch = row.get("paused_at_off")
         if app.get(section, {}).get(field) == 0:
-            paused[row["key"]] = limit
+            paused[row["key"]] = f"{section}.{field} is 0"
+        elif switch and all(value in SWITCH_OFF for value in read_switch(switch)):
+            paused[row["key"]] = f"{switch} is off"
     return paused
 
 
 def evaluate_prod_db(
     payload: dict[str, Any],
     now: datetime,
-    read_paused: Callable[[], dict[str, str]],
+    read_open_rollouts: Callable[[], dict[str, bool] | None],
+    read_paused: Callable[[set[str]], dict[str, str]],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    findings: list[dict[str, Any]] = []
+    """read_open_rollouts says of each rollout the code names whether it is open, None when unread."""
+    # What each rollout row alone would report.
+    suspects: dict[str, dict[str, Any]] = {}
 
     rollouts = payload.get("rollouts") or []
     for row in rollouts:
@@ -401,25 +443,21 @@ def evaluate_prod_db(
 
         if stage == "full":
             if has_winner and winner is None:
-                findings.append(
-                    {
-                        "category": "rollout_graduated_no_winner",
-                        "summary": f"{key} graduated to stage=full with winner=null",
-                    }
-                )
+                suspects[key] = {
+                    "category": "rollout_graduated_no_winner",
+                    "summary": f"{key} graduated to stage=full with winner=null",
+                }
             continue
 
         hold_dt = _extract_hold_timestamp(val.get("hold"))
         if hold_dt is not None and (now - hold_dt) > timedelta(hours=48):
-            findings.append(
-                {
-                    "category": "rollout_past_hold",
-                    "summary": (
-                        f"{key} ({stage}) stuck {fmt_age(now - hold_dt)} "
-                        f"past hold ({hold_dt.strftime('%Y-%m-%dT%H:%MZ')})"
-                    ),
-                }
-            )
+            suspects[key] = {
+                "category": "rollout_past_hold",
+                "summary": (
+                    f"{key} ({stage}) stuck {fmt_age(now - hold_dt)} "
+                    f"past hold ({hold_dt.strftime('%Y-%m-%dT%H:%MZ')})"
+                ),
+            }
             continue
 
         since_dt = parse_iso_utc(val.get("since")) or parse_iso_utc(row.get("updated_at"))
@@ -427,15 +465,23 @@ def evaluate_prod_db(
             age = now - since_dt
             if age > timedelta(hours=48):
                 winner_note = ", winner=null" if (has_winner and winner is None) else ""
-                findings.append(
-                    {
-                        "category": "rollout_stuck",
-                        "summary": (
-                            f"{key} (auto=true, stage={stage}{winner_note}) "
-                            f"stuck {fmt_age(age)} (>48h)"
-                        ),
-                    }
-                )
+                suspects[key] = {
+                    "category": "rollout_stuck",
+                    "summary": (
+                        f"{key} (auto=true, stage={stage}{winner_note}) "
+                        f"stuck {fmt_age(age)} (>48h)"
+                    ),
+                }
+
+    open_rollouts = read_open_rollouts() if suspects else None
+    findings: list[dict[str, Any]] = []
+    leftover_rollouts: list[str] = []
+    for key, finding in suspects.items():
+        name = key.removeprefix(ROLLOUT_KEY)
+        if open_rollouts is None or open_rollouts.get(name):
+            findings.append(finding)
+        elif name not in open_rollouts:
+            leftover_rollouts.append(key)
 
     trim_rows = payload.get("trim_drain") or []
     for row in trim_rows:
@@ -491,11 +537,11 @@ def evaluate_prod_db(
         activated_dt = parse_iso_utc(pipe.get("activated_at"))
         if calls == 0 and (activated_dt is None or (now - activated_dt) > timedelta(hours=1)):
             idle.append((str(pipe.get("pipeline_key") or ""), str(pipe.get("model") or "")))
-    paused = read_paused() if idle else {}
+    paused = read_paused({pkey for pkey, _ in idle}) if idle else {}
     off_on_purpose: list[str] = []
     for pkey, model in idle:
         if pkey in paused:
-            off_on_purpose.append(f"{pkey} ({model}): {paused[pkey]} is 0")
+            off_on_purpose.append(f"{pkey} ({model}): {paused[pkey]}")
             continue
         findings.append(
             {
@@ -533,6 +579,7 @@ def evaluate_prod_db(
         "vertex_canary_pipelines_checked": len(active_pipelines),
         "vertex_calls_24h": total_vertex_calls,
         "off_on_purpose": off_on_purpose,
+        "leftover_rollouts": leftover_rollouts,
     }
 
 
@@ -648,7 +695,54 @@ def read_repo_toml(repo: str, name: str) -> dict[str, Any]:
         raise ValueError(f"{path} invalid TOML: {exc}") from exc
 
 
-def probe_prod_db(repo: str, now: datetime) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+def load_open_rollouts(repo: str) -> dict[str, bool]:
+    owner, _, name = repo.partition("/")
+    rc, out, err = run_cmd(
+        ["gh", "api", "graphql", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"query={REGISTRY_QUERY}"],
+        timeout=30.0,
+    )
+    if rc != 0:
+        raise ValueError(f"gh api graphql failed (rc={rc}): {err.strip()}")
+    with tempfile.TemporaryDirectory(prefix="octo-sweep-") as tmp:
+        for folder in json.loads(out)["data"]["repository"].values():
+            for entry in folder["entries"]:
+                text = (entry["object"] or {}).get("text")
+                if text is not None:
+                    path = Path(tmp, entry["path"])
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text, encoding="utf-8")
+        rc, out, err = run_cmd(["node", "-e", REGISTRY_JS, str(Path(tmp, REGISTRY_MODULE))])
+    if rc != 0:
+        reason = next((line for line in err.splitlines() if "Error" in line), err.strip())
+        raise ValueError(f"{REGISTRY_MODULE} did not load (rc={rc}): {reason}")
+    return json.loads(out)
+
+
+def read_cloud_run_env(account: str, project: str) -> list[dict[str, Any]]:
+    """Every environment entry of every Cloud Run service and job."""
+    env: list[dict[str, Any]] = []
+    for kind in ("services", "jobs"):
+        rc, out, err = run_cmd(
+            [
+                "gcloud", f"--account={account}", f"--project={project}", "--quiet",
+                "run", kind, "list", "--format=json",
+            ],
+            timeout=14.0,
+        )
+        items = json.loads(out or "[]") if rc == 0 else []
+        if not items:
+            raise ValueError(f"gcloud run {kind} list gave none (rc={rc}): {err.strip()}")
+        for item in items:
+            pod = item["spec"]["template"]["spec"]
+            # A job's containers sit one template deeper than a service's.
+            pod = pod.get("template", {}).get("spec", pod)
+            env += [entry for container in pod["containers"] for entry in container.get("env", [])]
+    return env
+
+
+def probe_prod_db(
+    repo: str, account: str, project: str, now: datetime
+) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
     rc, out, err = run_cmd(
         ["prod-psql", "--ro", "-At", "-v", "ON_ERROR_STOP=1", "-c", PROD_DB_SQL],
         timeout=14.0,
@@ -664,17 +758,36 @@ def probe_prod_db(repo: str, now: datetime) -> tuple[list[dict[str, Any]], dict[
         return [], {}, f"prod-psql --ro invalid JSON: {exc}"
     errors: list[str] = []
 
-    def read_paused() -> dict[str, str]:
+    def read_open_rollouts() -> dict[str, bool] | None:
+        try:
+            return load_open_rollouts(repo)
+        except (ValueError, LookupError, TypeError) as exc:
+            errors.append(f"rollout registry unread: {exc}")
+            return None
+
+    def read_switch(name: str) -> list[str | None]:
+        stored = payload.get("switches") or {}
+        if name in stored:
+            return [stored[name]]
+        try:
+            env = read_cloud_run_env(account, project)
+        except (ValueError, LookupError) as exc:
+            errors.append(f"pipeline switch {name} unread: {exc}")
+            return [None]
+        return [entry.get("value") for entry in env if entry["name"] == name]
+
+    def read_paused(keys: set[str]) -> dict[str, str]:
         with ThreadPoolExecutor(max_workers=2) as pool:
             pipelines = pool.submit(read_repo_toml, repo, "pipeline-paid-operations.toml")
             app = pool.submit(read_repo_toml, repo, "app.toml")
             try:
-                return paused_pipelines(pipelines.result(), app.result())
+                rows = [row for row in pipelines.result().get("pipelines", []) if row["key"] in keys]
+                return paused_pipelines(rows, app.result(), read_switch)
             except ValueError as exc:
                 errors.append(f"pipeline limits unread: {exc}")
                 return {}
 
-    findings, meta = evaluate_prod_db(payload, now, read_paused)
+    findings, meta = evaluate_prod_db(payload, now, read_open_rollouts, read_paused)
     return findings, meta, "; ".join(errors) or None
 
 
@@ -702,12 +815,13 @@ def format_markdown(report: dict[str, Any]) -> str:
         for item in findings:
             lines.append(f"- `[{item['category']}]` {item['summary']}")
         lines.append("")
-    off_on_purpose = report["checks"]["prod_db"].get("off_on_purpose")
-    if off_on_purpose:
-        lines.append("## Off on Purpose")
-        for item in off_on_purpose:
-            lines.append(f"- {item}")
-        lines.append("")
+    for field, heading in (
+        ("off_on_purpose", "## Off on Purpose"),
+        ("leftover_rollouts", "## Leftover Rows, No Rollout in the Code"),
+    ):
+        items = report["checks"]["prod_db"].get(field)
+        if items:
+            lines += [heading, *(f"- {item}" for item in items), ""]
     if errors:
         lines.append("## Probe Errors")
         for err in errors:
@@ -757,7 +871,7 @@ def run_sweep(
         f_gh = pool.submit(probe_releases_paused, repo, now_dt)
         f_run = pool.submit(probe_cloud_run, gcp_account, gcp_project, now_dt)
         f_vm = pool.submit(probe_ci_vms, gcp_account, ci_project, now_dt)
-        f_db = pool.submit(probe_prod_db, repo, now_dt)
+        f_db = pool.submit(probe_prod_db, repo, gcp_account, gcp_project, now_dt)
 
         gh_find, gh_meta, gh_err = f_gh.result()
         run_find, run_meta, run_err = f_run.result()
@@ -814,7 +928,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Run all live read-only probes, write summary files, print output, and skip herdr-say.",
     )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON report to stdout.")
-    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repo for RELEASES_PAUSED and pipeline limits.")
+    parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repo for RELEASES_PAUSED, rollouts, and pipeline limits.")
     parser.add_argument("--gcp-account", default=DEFAULT_GCP_ACCOUNT, help="GCP service account email.")
     parser.add_argument("--gcp-project", default=DEFAULT_GCP_PROJECT, help="GCP prod project for Cloud Run.")
     parser.add_argument("--ci-project", default=DEFAULT_CI_PROJECT, help="GCP CI project for qa-* VMs.")
