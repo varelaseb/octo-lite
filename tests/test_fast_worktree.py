@@ -258,6 +258,25 @@ class FastWorktreeBaseTest(unittest.TestCase):
                 self.assert_based_on(commit, self.provision("HEAD", cwd=cwd, path="nested"))
             self.drop_worktree()
 
+    def test_help_or_an_unknown_option_prints_the_usage_and_makes_nothing(self) -> None:
+        def state() -> tuple[list[Path], str, str]:
+            # The refs hold origin's main as last fetched, one commit behind, so a fetch shows too.
+            return (sorted(self.tmp.iterdir()), self.git(self.repo, "for-each-ref"),
+                    self.git(self.repo, "worktree", "list"))
+
+        wt = str(self.wt)
+        for args, code in ((("--help",), 0), (("-h",), 0), (("--help", "lane", "main"), 0),
+                           (("--bogus",), 64), (("-x", "lane"), 64), ((wt, "--help"), 64),
+                           ((wt, "lane", "--bogus"), 64), ((wt, "lane", "main", "--bogus"), 64)):
+            with self.subTest(args=args):
+                before = state()
+                r = subprocess.run([str(FAST_WT), *args], env=self.env, cwd=self.tmp, capture_output=True, text=True)
+                self.assertEqual(state(), before)
+                self.assertEqual(r.returncode, code)
+                usage, other = (r.stderr, r.stdout) if code else (r.stdout, r.stderr)
+                self.assertTrue(usage.startswith("Usage: fast-worktree <worktree-path> [branch-name] [base-ref]\n"), usage)
+                self.assertEqual(other, "")
+
     def test_an_existing_branch_or_folder_names_its_commit(self) -> None:
         self.git(self.repo, "branch", "lane", self.new)
         for state in ("branch", "folder"):
