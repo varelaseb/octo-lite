@@ -397,7 +397,7 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
     def test_idle_pipeline_raises_unless_its_own_switch_is_off(self) -> None:
         files = {config("pipeline-paid-operations.toml"): PIPELINES_TOML, config("app.toml"): ""}
 
-        def env(service: list[dict], job: list[dict]) -> dict[tuple[str, ...], str]:
+        def env(service: list[dict], job: list[dict] | None) -> dict[tuple[str, ...], str]:
             pod = {"containers": [{"image": "app"}, {"env": [{"name": "OTHER", "value": "on"}, *service]}]}
             inner = {"template": {"spec": {"containers": [{"env": job}]}}}
             return {
@@ -423,6 +423,7 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
             ("a job turns it on", {}, env(setting("off"), setting("40")), True, 0),
             ("its value is not shown", {}, env([{"name": "ACME_LOOK", "valueFrom": {}}], []), True, 0),
             ("environment unreadable", {}, {}, True, 1),
+            ("a container's environment is null", {}, env([], None), True, 1),
         ):
             with self.subTest(name):
                 pipe = {"pipeline_key": "vertex-switched", "model": "gemini", "activated_at": ago(600), "calls_24h": 0}
@@ -460,6 +461,11 @@ class CanaryDriftSweepCLITest(unittest.TestCase):
             ("no longer in the code, stuck", "gone_door", stuck, registry(), "leftover", 0),
             ("no longer in the code, at Full", "gone_door", full, registry(), "leftover", 0),
             ("registry unreadable", "red_door", full, {}, no_winner, 1),
+            ("repository null", "red_door", full,
+             {call: '{"data": {"repository": null}}' for call in registry()}, no_winner, 1),
+            ("registry reads outside its folders", "red_door", full,
+             registry(with_file("filed.js", f"require('fs').readFileSync({str(SWEEPER)!r});\n"
+                                "module.exports = { blue_door: {} };\n")), no_winner, 1),
             ("a registry file gone", "red_door", full, registry(without("config", "filed.js")), no_winner, 1),
             ("a shared file gone", "gone_door", stuck, registry(without("shared", "cards.cjs")), is_stuck, 1),
             ("no current rollout", "gone_door", stuck,

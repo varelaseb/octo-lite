@@ -80,6 +80,8 @@ console.log(JSON.stringify(Object.fromEntries([
 """
 # What a switch that is off holds; undo is off too, and also takes back what it did.
 SWITCH_OFF = ("off", "undo")
+# What a failed read, or an answer of another shape than expected, raises.
+UNREAD = (ValueError, LookupError, TypeError, AttributeError)
 
 PROD_DB_SQL = """
 WITH rollouts AS (
@@ -711,7 +713,10 @@ def load_open_rollouts(repo: str) -> dict[str, bool]:
                     path = Path(tmp, entry["path"])
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(text, encoding="utf-8")
-        rc, out, err = run_cmd(["node", "-e", REGISTRY_JS, str(Path(tmp, REGISTRY_MODULE))])
+        # The repo's code reads these files alone: nothing else on the box, no write, no child process.
+        rc, out, err = run_cmd(
+            ["node", "--permission", f"--allow-fs-read={tmp}", "-e", REGISTRY_JS, str(Path(tmp, REGISTRY_MODULE))]
+        )
     if rc != 0:
         reason = next((line for line in err.splitlines() if "Error" in line), err.strip())
         raise ValueError(f"{REGISTRY_MODULE} did not load (rc={rc}): {reason}")
@@ -761,7 +766,7 @@ def probe_prod_db(
     def read_open_rollouts() -> dict[str, bool] | None:
         try:
             return load_open_rollouts(repo)
-        except (ValueError, LookupError, TypeError) as exc:
+        except UNREAD as exc:
             errors.append(f"rollout registry unread: {exc}")
             return None
 
@@ -771,7 +776,7 @@ def probe_prod_db(
             return [stored[name]]
         try:
             env = read_cloud_run_env(account, project)
-        except (ValueError, LookupError) as exc:
+        except UNREAD as exc:
             errors.append(f"pipeline switch {name} unread: {exc}")
             return [None]
         return [entry.get("value") for entry in env if entry["name"] == name]
