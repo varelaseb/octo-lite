@@ -10,10 +10,19 @@ set -euo pipefail
 # main one when run outside the repository. The last line names the commit the worktree is on
 # (spec/domains/octo-lite.spec.html#roles-burst-offload).
 
-if [ $# -lt 1 ]; then
-  echo "Usage: fast-worktree <worktree-path> [branch-name] [base-ref]" >&2
-  exit 64
-fi
+usage() {
+  echo "Usage: fast-worktree <worktree-path> [branch-name] [base-ref]
+  worktree-path  the folder to make, or an existing worktree to link packages into
+  branch-name    its branch, made if missing; octo-lite/<folder name> if not given
+  base-ref       what a new branch starts from; origin's main if not given"
+  exit "$1"
+}
+
+case "${1:-}" in -h | --help) usage 0 ;; esac
+[ $# -gt 0 ] || usage 64 >&2
+for arg; do
+  [[ "$arg" != -* ]] || usage 64 >&2
+done
 
 WT_PATH="$1"
 [[ "$WT_PATH" = /* ]] || WT_PATH="$PWD/$WT_PATH" # git -C would read it from the repository
