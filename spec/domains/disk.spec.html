@@ -164,7 +164,7 @@ An agent resumed in a new tab, as one whose pane was gone, has the scratch folde
 An agent is parked from its <a href="./octo-lite.spec.html#handoff-kind-parked">parked line</a> until a later line of that log shows it resumed or its lane closes and archives the log, its tab open or closed, since a message still resumes it with its files.
 A close ends each agent it closes, parked or not, so its parked line keeps nothing from that close; a later sweep, which reads the log alone, leaves such a folder until its lane closes.
 An agent started, resumed, or reloaded under a closed one's name owns the folder from that start, before its tab opens.
-When Herdr does not answer for every session, or a hand-off log or a line in it cannot be read, no folder is known to be nobody's, so none is removed.</p>
+When Herdr does not answer for every session, or an open lane's hand-off log or a line in it cannot be read, no folder is known to be nobody's, so none is removed.</p>
 <p data-anchor="scratch-write" id="scratch-write">An agent writes its temporary files under <code>$TMPDIR</code>, never at a path of its own in <code>/tmp</code>, and keeps there anything it can make again, such as frames drawn from a recording to read it.
 What must outlive the agent goes where it is kept: a report in the lane's <a href="./octo-lite.spec.html#delivery-notes">notes</a>, work in its worktree and the PR.
 The role contracts say so where agents write.</p>
